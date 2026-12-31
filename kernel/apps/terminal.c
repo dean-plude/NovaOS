@@ -9,6 +9,7 @@
 #include "../ke/prof.h"
 #include "../wm/clipboard.h"
 #include "apps.h"
+#include "settings_pages.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -61,7 +62,7 @@ static void mirror(const char *s, int n)
 }
 
 /* A command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_SETTINGS_CHECK } JobKind;
+typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE } JobKind;
 
 typedef struct {
     JobKind kind;
@@ -623,13 +624,8 @@ static void cmd_start(Term *t, int argc, char **argv)
         terr(t, "Usage: start notepad|explorer|settings|calendar|browser|terminal|PROGRAM [file|args]");
         return;
     }
-    if (argc >= 3 && id == APP_SETTINGS) {        /* "settings display", "settings check" */
-        if (!strcmp(argv[2], "check")) {         /* (in the background: JOB_SETTINGS_CHECK) */
-            if (!SettingsCheck()) { terr(t, "Settings is busy checking already."); return; }
-            Job *j = &t->job;
-            memset(j, 0, sizeof(*j));
-            j->kind = JOB_SETTINGS_CHECK;
-        } else if (!SettingsOpenUri(argv[2])) terr(t, "Settings has no such page; it opened System.");
+    if (argc >= 3 && id == APP_SETTINGS) {        /* "settings display" */
+        if (!SettingsOpenUri(argv[2])) terr(t, "Settings has no such page; it opened System.");
         return;
     }
     if (argc >= 3 && (id == APP_NOTEPAD || id == APP_EXPLORER)) {
@@ -1097,13 +1093,6 @@ static bool term_tick_files(WND *w)
             return true;
         }
         return changed;
-    }
-    if (j->kind == JOB_SETTINGS_CHECK) {
-        int pass, fail;
-        if (!SettingsCheckDone(&pass, &fail)) return false;
-        tprintf(t, "settings check: %d passed, %d failed", pass, fail);
-        job_end(t);
-        return true;
     }
     if (j->kind == JOB_UPDATE) {
         UpdateStatus st;

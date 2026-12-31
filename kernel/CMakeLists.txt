@@ -221,6 +221,7 @@ set(KERNEL_C_SOURCES
     um/um_crash.c
     um/um_eventlog.c
     um/um_setup.c
+    um/um_system.c
     um/um_security.c
     ke/main.c
     ke/version.c
@@ -300,6 +301,7 @@ set(KERNEL_C_SOURCES
     wm/desktop.c
     wm/logon.c
     wm/consent.c
+    wm/themes.c
     wm/wallpaper.c
     wm/clipboard.c
     wm/input.c
@@ -310,11 +312,7 @@ set(KERNEL_C_SOURCES
     apps/ui.c
     apps/appinfo.c
     apps/glyphs.c
-    apps/settings.c
-    apps/settings_firewall.c
-    apps/settings_bluetooth.c
-    apps/settings_update.c
-    apps/settings_apps.c
+    apps/netprompt.c
     apps/iconset.c
     apps/store.c
     lib/string.c

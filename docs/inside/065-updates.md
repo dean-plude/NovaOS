@@ -1,6 +1,6 @@
 - **Updates**: an installed NovaOS updates itself from an update channel
   ([updates.md](updates.md)). Settings' NovaOS Update page
-  (`kernel/apps/settings_update.c`, `ms-settings:windowsupdate`; or the
+  (`userland/programs/novasettings/update.c`, `ms-settings:windowsupdate`; or the
   Terminal's `update`) downloads the new kernel and bootloader, the next
   restart starts them, and NovaOS goes back to the old ones if the new
   kernel does not reach the desktop. A NovaOS built with the release key

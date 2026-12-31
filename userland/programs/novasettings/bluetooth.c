@@ -1,5 +1,5 @@
 /*
- * settings_bluetooth.c — Settings' Bluetooth page (Windows 11's
+ * bluetooth.c — Settings' Bluetooth page (Windows 11's
  * "Bluetooth & devices")
  *
  * The radio (its name, address and whether it is discoverable), the
@@ -9,16 +9,15 @@
  * (or Enter), which pairs it and switches its services on as Windows does
  * once a device pairs, so a mouse moves and a headset plays without
  * another step; a paired one gets "Remove device" (or Delete), which
- * forgets it.  The work runs in the background through NovaOS's
- * Bluetooth host (kernel/nt/bthport.c: BthJobStart), the same code
- * bthprops.cpl's BluetoothAuthenticateDeviceEx and BluetoothRemoveDevice
- * reach.  What happens is logged ("[SETTINGS] Bluetooth: ...").
+ * forgets it.  The work runs in the background (radio.c), through
+ * bthprops.cpl's functions.  What happens is logged ("[SETTINGS] Bluetooth: ...").
  */
 
-#include "apps.h"
-#include "../lib/string.h"
-#include "../ke/printf.h"
-#include "../nt/bthport.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pages.h"
+#include "sys.h"
 
 #define CARD_H   72
 #define HEAD_GAP 16
@@ -26,23 +25,24 @@
 #define ROW_H    56
 #define MAX_SHOWN 16
 
-static BthDevView g_dev[MAX_SHOWN];
+static SysBthDevice g_dev[MAX_SHOWN];
 static int  g_n, g_paired;              /* the devices shown; how many of them are paired */
 static bool g_radio;                    /* a radio is up */
-static BthRadioView g_rv;
+static SysBthRadio g_rv;
 static bool g_scanned;                  /* a search has run since the page opened */
-static int  g_job;                      /* the job running (BTH_JOB_*), or 0 */
+static int  g_job;                      /* the job running (SYS_BTH_*), or 0 */
 static char g_job_name[64];             /* ... the device it is about */
 static UINT64 g_sel;                    /* the device chosen (its address), or 0 */
 static char g_note[160];                /* what the last job did, when it failed */
+static UINT64 g_looked;                 /* when the radio was asked last (PageEvery) */
 static UINT32 g_sig;                    /* what was shown, as last drawn */
 static int  g_dy[MAX_SHOWN];            /* each row's top, from the page's (as drawn) */
 static int  g_add_dy, g_btn_dy = -1;    /* "Add device"'s top; the chosen row's button's (-1: none) */
 
 static void refresh(void)
 {
-    g_radio = BthViewRadio(&g_rv);
-    g_n = g_radio ? BthViewDevices(g_dev, MAX_SHOWN) : 0;
+    g_radio = SysBluetooth(&g_rv);
+    g_n = g_radio ? SysBthDevices(g_dev, MAX_SHOWN) : 0;
     g_paired = 0;
     for (int i = 0; i < g_n; i++) g_paired += g_dev[i].paired;
 }
@@ -53,11 +53,11 @@ static int sel_index(void)
     return -1;
 }
 
-static void dev_name(const BthDevView *d, char *out, int cap)
+static void dev_name(const SysBthDevice *d, char *out, int cap)
 {
-    if (d->name[0]) { strncpy(out, d->name, (size_t)cap - 1); out[cap - 1] = '\0'; return; }
+    if (d->name[0]) { snprintf(out, (size_t)cap, "%s", d->name); return; }
     UINT64 a = d->addr;
-    ksnprintf(out, (size_t)cap, "%02X:%02X:%02X:%02X:%02X:%02X", (UINT32)(a >> 40) & 0xFF, (UINT32)(a >> 32) & 0xFF,
+    snprintf(out, (size_t)cap, "%02X:%02X:%02X:%02X:%02X:%02X", (UINT32)(a >> 40) & 0xFF, (UINT32)(a >> 32) & 0xFF,
               (UINT32)(a >> 24) & 0xFF, (UINT32)(a >> 16) & 0xFF, (UINT32)(a >> 8) & 0xFF, (UINT32)a & 0xFF);
 }
 
@@ -76,46 +76,45 @@ static const char *dev_kind(UINT32 cod)
     return "Device";
 }
 
-static void start(int job, const BthDevView *d)
+static void start(int job, const SysBthDevice *d)
 {
     if (g_job) return;
-    if (!BthJobStart(job, d ? d->addr : 0)) { strcpy(g_note, "Bluetooth is busy; try again."); return; }
+    if (!SysBthStart(job, d ? d->addr : 0)) { strcpy(g_note, "Bluetooth is busy; try again."); return; }
     g_job = job;
     g_note[0] = '\0';
     if (d) dev_name(d, g_job_name, sizeof(g_job_name));
 }
 
-static void scan(void)                 { if (g_radio) start(BTH_JOB_SCAN, NULL); }
+static void scan(void)                 { if (g_radio) start(SYS_BTH_SCAN, NULL); }
 static void pair_chosen(void)
 {
     int i = sel_index();
-    if (i >= 0 && !g_dev[i].paired) start(BTH_JOB_PAIR, &g_dev[i]);
+    if (i >= 0 && !g_dev[i].paired) start(SYS_BTH_PAIR, &g_dev[i]);
 }
 static void remove_chosen(void)
 {
     int i = sel_index();
-    if (i >= 0 && g_dev[i].paired) start(BTH_JOB_REMOVE, &g_dev[i]);
+    if (i >= 0 && g_dev[i].paired) start(SYS_BTH_REMOVE, &g_dev[i]);
 }
 
 /* A background job finished: true if the page changed */
 static bool poll(void)
 {
-    NT_STATUS st;
-    UINT32 n;
-    if (!g_job || !BthJobDone(&st, &n)) return false;
+    unsigned err, n;
+    if (!g_job || !SysBthDone(&err, &n)) return false;
     int job = g_job;
     g_job = 0;
-    if (job == BTH_JOB_SCAN) {
+    if (job == SYS_BTH_SCAN) {
         g_scanned = true;
-        if (st < 0) ksnprintf(g_note, sizeof(g_note), "The search for devices failed (0x%08x).", (UINT32)st);
-        kprintf("[SETTINGS] Bluetooth: %u device(s) found\n", n);
-    } else if (st >= 0) {
-        kprintf("[SETTINGS] Bluetooth: %s %s\n", job == BTH_JOB_PAIR ? "paired with" : "removed", g_job_name);
-        if (job == BTH_JOB_REMOVE) g_sel = 0;
+        if (err) snprintf(g_note, sizeof(g_note), "The search for devices failed (error %u).", err);
+        UiLog("[SETTINGS] Bluetooth: %u device(s) found\n", n);
+    } else if (!err) {
+        UiLog("[SETTINGS] Bluetooth: %s %s\n", job == SYS_BTH_PAIR ? "paired with" : "removed", g_job_name);
+        if (job == SYS_BTH_REMOVE) g_sel = 0;
     } else {
-        ksnprintf(g_note, sizeof(g_note), job == BTH_JOB_PAIR ? "Couldn't pair with %s (0x%08x). Make sure it is on and "
-                  "ready to pair, then try again." : "Couldn't remove %s (0x%08x).", g_job_name, (UINT32)st);
-        kprintf("[SETTINGS] Bluetooth: %s\n", g_note);
+        snprintf(g_note, sizeof(g_note), job == SYS_BTH_PAIR ? "Couldn't pair with %s (error %u). Make sure it is on and "
+                  "ready to pair, then try again." : "Couldn't remove %s (error %u).", g_job_name, err);
+        UiLog("[SETTINGS] Bluetooth: %s\n", g_note);
     }
     return true;
 }
@@ -124,7 +123,7 @@ static UINT32 view_sig(void)
 {
     UINT32 h = 2166136261u ^ (g_radio ? 1u : 0) ^ (g_rv.discoverable ? 2u : 0) ^ (UINT32)g_job << 4 ^ (g_scanned ? 8u : 0);
     for (int i = 0; i < g_n; i++) {
-        const BthDevView *d = &g_dev[i];
+        const SysBthDevice *d = &g_dev[i];
         h = (h ^ (UINT32)d->addr ^ (UINT32)(d->addr >> 32)) * 16777619u;
         h = (h ^ (d->paired | d->connected << 1 | d->hid << 2 | d->audio << 3) ^ (UINT32)d->name[0] << 8) * 16777619u;
     }
@@ -136,7 +135,7 @@ static GdiRect r_btn(int x, int y, int w) { return RECT(x + w - 16 - 136, y, 136
 
 static int row(int x, int y, int w, int i)
 {
-    const BthDevView *d = &g_dev[i];
+    const SysBthDevice *d = &g_dev[i];
     bool sel = g_sel && d->addr == g_sel;
     char name[64], line[128];
     dev_name(d, name, sizeof(name));
@@ -144,10 +143,10 @@ static int row(int x, int y, int w, int i)
     GdiRoundRect(RECT(x, y, w, ROW_H - 8), 8, sel ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
     AppDrawGlyph(GL_BLUETOOTH, x + 14, y + 12, 22, d->connected ? UI_ACCENT : UI_TEXT2);
     GdiTextBold(x + 52, y + 6, name, UI_TEXT);
-    const char *state = g_job && g_job != BTH_JOB_SCAN && !strcmp(g_job_name, name)
-                        ? (g_job == BTH_JOB_PAIR ? "Pairing..." : "Removing...")
+    const char *state = g_job && g_job != SYS_BTH_SCAN && !strcmp(g_job_name, name)
+                        ? (g_job == SYS_BTH_PAIR ? "Pairing..." : "Removing...")
                         : d->connected ? "Connected" : d->paired ? "Paired" : "Not paired";
-    ksnprintf(line, sizeof(line), "%s  -  %s%s", dev_kind(d->cod), state,
+    snprintf(line, sizeof(line), "%s  -  %s%s", dev_kind(d->cod), state,
               d->paired && d->audio ? "  -  Audio" : d->paired && d->hid ? "  -  Input" : "");
     GdiTextT(x + 52, y + 26, line, UI_TEXT2);
     if (sel && !g_job) {
@@ -159,7 +158,7 @@ static int row(int x, int y, int w, int i)
 
 int BluetoothPagePaint(int x, int y, int w)
 {
-    refresh();
+    if (!g_looked) refresh();
     g_sig = view_sig();
     int y0 = y;
     g_btn_dy = -1;
@@ -168,7 +167,7 @@ int BluetoothPagePaint(int x, int y, int w)
     GdiTextBold(x + 46, y + 14, "Bluetooth", UI_TEXT);
     char state[128];
     if (!g_radio) strcpy(state, "No Bluetooth radio found");
-    else ksnprintf(state, sizeof(state), "On  -  %s as \"%s\" (%s)", g_rv.discoverable ? "Discoverable" : "Connectable",
+    else snprintf(state, sizeof(state), "On  -  %s as \"%s\" (%s)", g_rv.discoverable ? "Discoverable" : "Connectable",
                    g_rv.name, g_rv.addr);
     GdiColor dot = g_radio ? GDI_C(0x2E, 0xB8, 0x5C) : GDI_C(0xD0, 0x40, 0x40);
     GdiRoundRect(RECT(x + 46, y + 44, 10, 10), 5, dot, GDI_TRANSPARENT);
@@ -179,7 +178,7 @@ int BluetoothPagePaint(int x, int y, int w)
         return y + CARD_H + HEAD_GAP + GDI_FONT_H;
     }
     g_add_dy = 20;
-    UiButton(r_add(x, y, w), g_job == BTH_JOB_SCAN ? "Searching..." : "Add device", true);
+    UiButton(r_add(x, y, w), g_job == SYS_BTH_SCAN ? "Searching..." : "Add device", true);
     y += CARD_H + HEAD_GAP;
     GdiTextBold(x, y, "Paired devices", UI_TEXT);
     y += TITLE_H;
@@ -189,7 +188,7 @@ int BluetoothPagePaint(int x, int y, int w)
     GdiTextBold(x, y, "Devices in range", UI_TEXT);
     y += TITLE_H;
     if (g_n == g_paired) {
-        GdiTextT(x + 16, y, g_job == BTH_JOB_SCAN || !g_scanned ? "Looking for devices..."
+        GdiTextT(x + 16, y, g_job == SYS_BTH_SCAN || !g_scanned ? "Looking for devices..."
                             : "No other devices found. Make sure yours is on and ready to pair, then Add device.", UI_TEXT2);
         y += TITLE_H;
     }
@@ -200,22 +199,21 @@ int BluetoothPagePaint(int x, int y, int w)
     return y;
 }
 
-bool BluetoothPageMouse(int px, int py, int pw, int x, int y)
+void BluetoothPageMouse(int px, int py, int pw, int x, int y)
 {
-    if (!g_radio) return false;
-    if (UiHit(r_add(px, py, pw), x, y)) { scan(); return true; }
+    if (!g_radio) return;
+    if (UiHit(r_add(px, py, pw), x, y)) { scan(); return; }
     int s = sel_index();
     if (s >= 0 && g_btn_dy >= 0 && UiHit(r_btn(px, py + g_btn_dy, pw), x, y)) {
         if (g_dev[s].paired) remove_chosen(); else pair_chosen();
-        return true;
+        return;
     }
     for (int i = 0; i < g_n; i++)
         if (UiHit(RECT(px, py + g_dy[i], pw, ROW_H - 8), x, y)) {
             g_sel = g_sel == g_dev[i].addr ? 0 : g_dev[i].addr;
             g_note[0] = '\0';
-            return true;
+            return;
         }
-    return false;
 }
 
 /* Up and Down choose a device, Enter pairs the one chosen, Delete removes
@@ -237,6 +235,7 @@ bool BluetoothPageKey(const KeyEvent *k)
 bool BluetoothPageTick(void)
 {
     bool changed = poll();
+    if (!PageEvery(&g_looked, 50) && !changed) return false;
     refresh();
     if (g_radio && !g_scanned && !g_job) scan();
     return changed || view_sig() != g_sig;
@@ -244,6 +243,7 @@ bool BluetoothPageTick(void)
 
 void BluetoothPageReset(void)
 {
+    g_looked = 0;
     g_scanned = false;                  /* (it searches again when it opens) */
     g_sel = 0;
     g_note[0] = '\0';

@@ -200,18 +200,25 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Update) and, on the live media, Install NovaOS.
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
-    (`welcome.exe`) and Install NovaOS (`novasetup.exe`) are programs of
-    their own on `novaui.dll`; the others follow them out of the kernel
+    (`welcome.exe`), Settings (`novasettings.exe`) and Install NovaOS
+    (`novasetup.exe`) are programs of their own on `novaui.dll`; the
+    others follow them out of the kernel
     ([design/small-kernel.md](design/small-kernel.md)).
-  - Settings (`kernel/apps/settings.c`): one table of pages (each with its
-    name, icon, Windows' `ms-settings:` names, search words and its
-    drawing, mouse, keyboard and refresh hooks) behind one frame: the
+  - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
+    table of pages (each with its name, icon, Windows' `ms-settings:`
+    names, search words and its drawing, mouse, keyboard and refresh
+    hooks) behind one frame: the
     sidebar with **Find a setting** (only the pages' icons in a narrow
     window), and a content area that scrolls whenever a page is taller
     than the window.  Every page change goes one way, which closes the
     page's forms and wipes what was typed.  Start's search lists the same
-    pages; `start ms-settings:NAME` opens one; `settings check` draws every
-    page at three window sizes and checks each (the core self-tests run it).
+    pages; `start ms-settings:NAME` opens one; `novasettings /check` draws
+    every page at three window sizes and checks each (the core self-tests
+    run it).  What it shows and changes goes through the functions any
+    Windows program calls (user32's display modes, the registry, netapi32,
+    bthprops.cpl), and `novasys.h` for what Windows has none for.  An
+    administrator's Settings has the administrator's rights; a standard
+    user's says when a change needs an administrator.
   - Task Manager (`taskmgr.exe`, a Windows program in System32;
     Ctrl+Shift+Esc, Start's right-click menu or search): Processes with
     End task, Performance (each logical processor, memory, disk and
@@ -398,7 +405,7 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Viewer (`eventvwr.exe`) shows them.
 - **Updates**: an installed NovaOS updates itself from an update channel
   ([updates.md](updates.md)). Settings' NovaOS Update page
-  (`kernel/apps/settings_update.c`, `ms-settings:windowsupdate`; or the
+  (`userland/programs/novasettings/update.c`, `ms-settings:windowsupdate`; or the
   Terminal's `update`) downloads the new kernel and bootloader, the next
   restart starts them, and NovaOS goes back to the old ones if the new
   kernel does not reach the desktop. A NovaOS built with the release key

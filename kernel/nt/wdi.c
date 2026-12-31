@@ -1315,21 +1315,6 @@ bool WlanGetInfo(int i, WlanInfo *out)
     return true;
 }
 
-bool WlanPeekInfo(int i, WlanInfo *out)
-{
-    for (int k = 0, n = 0; k < WDI_MAX_ADAPTERS; k++) {
-        WdiHost *w = &g_hosts[k];
-        if (!w->used || !w->adapter || n++ != i) continue;
-        INT64 now = 0;
-        if (nt_KeWaitForSingleObject(&w->cmd_lock, 0, 0, 0, &now) != 0) return false;   /* (STATUS_TIMEOUT: busy) */
-        bool ok = w->adapter != NULL;
-        if (ok) *out = w->info;
-        unlock(w);
-        return ok;
-    }
-    return false;
-}
-
 /* OID_WDI_TASK_SCAN on the station port (the caller holds the command
  * lock): every BSS (the wildcard BSSID and SSID) on every channel, live */
 static NDIS_STATUS scan_locked(WdiHost *w, UINT8 *buf)
@@ -1862,94 +1847,4 @@ int WlanDisconnect(int i, UINT32 *status)
     if (w) unlock(w);
     kfree(buf);
     return r;
-}
-
-/* -----------------------------------------------------------------------
- * A scan or a connection in the background, for netsh (the Terminal does
- * not wait): one at a time
- * ----------------------------------------------------------------------- */
-enum { BG_SCAN, BG_CONNECT, BG_DISCONNECT };
-static volatile bool g_bg_busy, g_bg_done;
-static int           g_bg_kind, g_bg_adapter, g_bg_n;
-static UINT32        g_bg_status;
-static char          g_bg_ssid[33], g_bg_key[EAP_NAME_MAX], g_bg_user[EAP_NAME_MAX];
-static WlanBss       g_scan_bss[WLAN_MAX_BSS];
-
-static void bg_thread(void *arg)
-{
-    (void)arg;
-    UINT32 st = 0;
-    if (g_bg_kind == BG_SCAN) g_bg_n = WlanScan(g_bg_adapter, g_scan_bss, WLAN_MAX_BSS, &st);
-    else if (g_bg_kind == BG_CONNECT)
-        g_bg_n = WlanConnectAs(g_bg_adapter, g_bg_ssid, g_bg_key, g_bg_user[0] ? g_bg_user : NULL, &st);
-    else g_bg_n = WlanDisconnect(g_bg_adapter, &st);
-    memset(g_bg_key, 0, sizeof(g_bg_key));             /* (the passphrase is not kept) */
-    memset(g_bg_user, 0, sizeof(g_bg_user));
-    g_bg_status = st;
-    __atomic_store_n(&g_bg_done, true, __ATOMIC_RELEASE);
-}
-
-static bool bg_start(int kind, int i)
-{
-    /* (a result nobody collected, its netsh stopped with Ctrl+C: dropped) */
-    if (__atomic_load_n(&g_bg_done, __ATOMIC_ACQUIRE)) {
-        g_bg_done = false;
-        __atomic_store_n(&g_bg_busy, false, __ATOMIC_RELEASE);
-    }
-    if (i < 0 || i >= WlanCount() || __atomic_exchange_n(&g_bg_busy, true, __ATOMIC_ACQ_REL)) return false;
-    g_bg_kind = kind;
-    g_bg_adapter = i;
-    g_bg_done = false;
-    if (!sched_create_thread("wlanop", bg_thread, NULL, PRIO_SERVICE)) {
-        g_bg_busy = false;
-        return false;
-    }
-    return true;
-}
-
-static bool bg_done(int kind)
-{
-    if (g_bg_kind != kind || !__atomic_load_n(&g_bg_done, __ATOMIC_ACQUIRE)) return false;
-    g_bg_done = false;
-    __atomic_store_n(&g_bg_busy, false, __ATOMIC_RELEASE);
-    return true;
-}
-
-bool WlanScanStart(int i) { return bg_start(BG_SCAN, i); }
-
-bool WlanScanDone(WlanBss *out, int max, int *n, UINT32 *status)
-{
-    if (g_bg_kind != BG_SCAN || !__atomic_load_n(&g_bg_done, __ATOMIC_ACQUIRE)) return false;
-    *n = g_bg_n < max ? g_bg_n : max;
-    if (*n > 0) memcpy(out, g_scan_bss, (size_t)*n * sizeof(*out));
-    if (status) *status = g_bg_status;
-    return bg_done(BG_SCAN);
-}
-
-bool WlanConnectStart(int i, const char *ssid, const char *key)
-{
-    return WlanConnectStartAs(i, ssid, key, NULL);
-}
-
-bool WlanConnectStartAs(int i, const char *ssid, const char *key, const char *user)
-{
-    if (__atomic_load_n(&g_bg_busy, __ATOMIC_ACQUIRE) && !__atomic_load_n(&g_bg_done, __ATOMIC_ACQUIRE)) return false;
-    if (ssid) {
-        strncpy(g_bg_ssid, ssid, sizeof(g_bg_ssid) - 1);
-        g_bg_ssid[sizeof(g_bg_ssid) - 1] = 0;
-        memset(g_bg_key, 0, sizeof(g_bg_key));
-        if (key) strncpy(g_bg_key, key, sizeof(g_bg_key) - 1);
-        memset(g_bg_user, 0, sizeof(g_bg_user));
-        if (user) strncpy(g_bg_user, user, sizeof(g_bg_user) - 1);
-    }
-    return bg_start(ssid ? BG_CONNECT : BG_DISCONNECT, i);
-}
-
-bool WlanConnectDone(int *result, UINT32 *status)
-{
-    int kind = g_bg_kind;
-    if (kind == BG_SCAN || !__atomic_load_n(&g_bg_done, __ATOMIC_ACQUIRE)) return false;
-    *result = g_bg_n;
-    if (status) *status = g_bg_status;
-    return bg_done(kind);
 }

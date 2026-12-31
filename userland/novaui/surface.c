@@ -123,6 +123,7 @@ void nui_key(WND *w, const NuiKey *k)
 }
 
 int   nui_tick(WND *w)                 { return w->on_tick && w->on_tick(w); }
+void  nui_open(WND *w, const char *what) { if (w->on_open) w->on_open(w, what); }
 void  nui_active(WND *w, int on)       { w->active = on != 0; }
 void  nui_scale(WND *w, int scale)     { w->scale = scale; idle(scale); }
 int   nui_wants_moves(const WND *w)    { return w->hover; }

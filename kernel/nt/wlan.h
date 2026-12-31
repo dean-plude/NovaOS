@@ -47,17 +47,9 @@ typedef struct {
 /* How many Wi-Fi adapters are open; the @i'th one's details */
 int  WlanCount(void);
 bool WlanGetInfo(int i, WlanInfo *out);
-/* The same without waiting: false while a scan or connection holds the
- * adapter (a window's paint or tick must not wait seconds for one) */
-bool WlanPeekInfo(int i, WlanInfo *out);
 /* Scan with the @i'th adapter (OID_WDI_TASK_SCAN): up to @max access points
  * it found, strongest first, or -1 if the scan failed (*@status says why) */
 int  WlanScan(int i, WlanBss *out, int max, UINT32 *status);
-/* The same in the background (netsh's and Settings' Wi-Fi page): start
- * one (false if there is no such adapter or a scan is running), then poll
- * for its outcome (false while it runs; then *@n is WlanScan's answer) */
-bool WlanScanStart(int i);
-bool WlanScanDone(WlanBss *out, int max, int *n, UINT32 *status);
 
 /* Connect the @i'th adapter to network @ssid (OID_WDI_TASK_CONNECT, with the
  * access points its last scan heard, scanning first if none had that SSID);
@@ -88,11 +80,6 @@ int  WlanConnect(int i, const char *ssid, const char *key, UINT32 *status);
  * handshake starts from the PMK the sign-in gives */
 int  WlanConnectAs(int i, const char *ssid, const char *key, const char *user, UINT32 *status);
 int  WlanDisconnect(int i, UINT32 *status);
-/* The same in the background (netsh's and Settings'), sharing the scan's: @ssid NULL
- * disconnects; then poll for the answer */
-bool WlanConnectStart(int i, const char *ssid, const char *key);
-bool WlanConnectStartAs(int i, const char *ssid, const char *key, const char *user);
-bool WlanConnectDone(int *result, UINT32 *status);
 /* Whether a Wi-Fi adapter is the stack's adapter now (ipconfig's "Wireless LAN adapter") */
 bool WlanCarriesNet(void);
 

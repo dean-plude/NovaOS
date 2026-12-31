@@ -33,6 +33,7 @@ struct WND {
     void (*on_key)(WND *w, const KeyEvent *k);
     bool (*on_tick)(WND *w);                  /* ten times a second: true to be drawn again */
     void (*on_close)(WND *w);                 /* the window is going: free `user` */
+    void (*on_open)(WND *w, const char *what);   /* WmActivateOpenWith's text, from another start of the app */
     void *hwnd;                               /* novaui's, from here on */
     GdiColor bg;
     int   scale;
@@ -56,6 +57,10 @@ void    WmClientOrigin(const WND *w, int *x, int *y);
 /* An app with one window calls this first: if a window with this title is
  * open already it comes to the front, and the app should end */
 bool    WmActivateOpen(const char *title);
+/* The same, and gives the open window @what to show (its on_open) */
+bool    WmActivateOpenWith(const char *title, const char *what);
+/* A client area of @w x @h logical pixels from now on (not a maximized one) */
+void    WmSetClientSize(WND *w, int cw, int ch);
 /* Runs until the last window closes; the program's exit code */
 int     WmRun(void);
 

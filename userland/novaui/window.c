@@ -16,6 +16,8 @@ typedef struct WND WND;
 #define CLASS_NAME  L"NovaUI"
 #define TICK_TIMER  1
 #define TICK_MS     100
+#define OPEN_ID     0x4E55494Fu          /* WmActivateOpenWith's WM_COPYDATA: UTF-8 text */
+#define OPEN_TEXT_MAX   1024
 enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
 __declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
 
@@ -159,6 +161,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == TICK_TIMER && nui_tick(w)) InvalidateRect(h, NULL, FALSE);
         return 0;
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *d = (const COPYDATASTRUCT *)lp;
+        char what[OPEN_TEXT_MAX];
+        if (!d || d->dwData != OPEN_ID || d->cbData >= sizeof(what)) return FALSE;
+        memcpy(what, d->lpData, d->cbData);
+        what[d->cbData] = 0;
+        nui_open(w, what);
+        InvalidateRect(h, NULL, FALSE);
+        return TRUE;
+    }
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)lp;
         nui_scale(w, scale_of(LOWORD(wp)));
@@ -267,7 +279,10 @@ void WmClientOrigin(const WND *w, int *x, int *y)
     *y = p.y / s;
 }
 
-bool WmActivateOpen(const char *title)
+bool WmActivateOpenWith(const char *title, const char *what);
+bool WmActivateOpen(const char *title) { return WmActivateOpenWith(title, NULL); }
+
+bool WmActivateOpenWith(const char *title, const char *what)
 {
     WCHAR t[128];
     wide(title, t, 128);
@@ -275,7 +290,21 @@ bool WmActivateOpen(const char *title)
     if (!h) return false;
     if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
     SetForegroundWindow(h);
+    if (what) {
+        COPYDATASTRUCT d = { OPEN_ID, (DWORD)strlen(what), (PVOID)what };
+        DWORD_PTR r;
+        SendMessageTimeoutW(h, WM_COPYDATA, 0, (LPARAM)&d, SMTO_ABORTIFHUNG, 5000, &r);
+    }
     return true;
+}
+
+void WmSetClientSize(WND *w, int cw, int ch)
+{
+    HWND h = nui_hwnd(w);
+    int s = nui_scale_of(w);
+    RECT r = { 0, 0, cw * s, ch * s };
+    AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE), GetDpiForWindow(h));
+    SetWindowPos(h, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 int WmRun(void)

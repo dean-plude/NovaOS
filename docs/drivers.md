@@ -562,14 +562,14 @@ HID Profile's virtual cable reconnection), which the host gives to its
 on the device's link. A headset that connects gets its hands-free and
 A2DP channels opened at once instead of at the next 10-second retry.
 
-**Settings > Bluetooth & devices** (`kernel/apps/settings_bluetooth.c`)
+**Settings > Bluetooth & devices** (`userland/programs/novasettings/bluetooth.c`)
 shows the radio (its name, address, and whether it is discoverable), the
 paired devices with their state, and the devices a search found. A search
 runs when the page opens and on **Add device** (F5); choosing a device in
 range and **Pair** (Enter) pairs it and switches its services on, as
 Windows does, so a mouse moves and a headset plays at once; **Remove
-device** (Delete) forgets a paired one. It runs the same host code as
-`bthprops.cpl` (`BthJobStart` in `bthport.c`), in the background.
+device** (Delete) forgets a paired one. It calls `bthprops.cpl`'s
+functions, as any program does, on a thread in the background.
 
 ![Settings > Bluetooth & devices](screenshots/settings-bluetooth.png)
 

@@ -680,7 +680,7 @@ bool um_account_signin_required(void)
 enum {
     ACCT_LIST, ACCT_GET, ACCT_FIND, ACCT_ADD, ACCT_DELETE, ACCT_SET_PASSWORD, ACCT_CHANGE_PASSWORD,
     ACCT_LOGON, ACCT_LOAD_PROFILE, ACCT_LOCK, ACCT_DELETE_PROFILE, ACCT_SESSION, ACCT_SIGN_OUT, ACCT_SESSIONS, ACCT_ELEVATE,
-    ACCT_RENAME,
+    ACCT_RENAME, ACCT_SET_FLAGS, ACCT_SET_PICTURE,
 };
 
 /* ACCT_ELEVATE (shell32's "runas", Windows' AppInfo service): in_p is a
@@ -806,6 +806,14 @@ static UINT64 sys_nova_account(UINT64 op, UINT64 in_p, UINT64 in_len, UINT64 out
         st = !admin ? ST_ACCESS_DENIED : !um_account_get(rq->rid, &a) ? ST_NO_SUCH_USER
            : um_account_rename(rq->rid, rq->name) ? ST_SUCCESS
            : um_account_name_ok(rq->name) ? ST_USER_EXISTS : ST_INVALID_ACCOUNT_NAME;
+        break;
+    case ACCT_SET_FLAGS:
+        st = !admin ? ST_ACCESS_DENIED : um_account_set_flags(rq->rid, rq->flags & (UM_ACCT_ADMIN | UM_ACCT_DISABLED));
+        break;
+    case ACCT_SET_PICTURE:                                          /* Password: the picture's path; own, or any for an administrator */
+        if (rq->rid != um_caller_rid() && !admin) { st = ST_ACCESS_DENIED; break; }
+        if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }
+        um_account_set_picture(rq->rid, rq->password);
         break;
     case ACCT_CHANGE_PASSWORD: {                                    /* the user changes it, with the old one */
         if (!um_account_get(rq->rid, &a)) { st = ST_NO_SUCH_USER; break; }

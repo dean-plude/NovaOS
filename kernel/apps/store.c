@@ -21,7 +21,7 @@
  * page scrolls with the built-in apps' scroll bar (UiScroll, as File
  * Explorer's).  The Updates page lists the installed apps the catalog has
  * a newer version of (each row's Update); NovaOS itself updates from
- * Settings' NovaOS Update page (settings_update.c).
+ * Settings' NovaOS Update page (userland/programs/novasettings/update.c).
  *
  * Runtimes (Mesa 3D, DXVK, .NET...) have no page of their own: a program's
  * "requires" names them, and Get or Install first fetches and installs

@@ -656,10 +656,10 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   `CreateContainer`), framework packages and the package graph, a signed
   bundle, a Store-layout bundle whose packages are signed by themselves,
   remove), Settings: `start ms-settings:display` opens Display, its
-  search box (Ctrl+F, "printer", Enter) goes to Printers; `settings
-  check` draws every page at three window sizes, at its top and scrolled
-  to its end, `painttest` (standard and common controls paint into the
-  DC in WM_PAINT's wParam, as VCL's double buffering needs; a
+  search box (Ctrl+F, "printer", Enter) goes to Printers; `novasettings
+  /check` draws every page at three window sizes, at its top and
+  scrolled to its end, `painttest` (standard and common controls paint
+  into the DC in WM_PAINT's wParam, as VCL's double buffering needs; a
   self-invalidating window's frames reach the screen; 64- and 32-bit),
   `oledlgtest` (the Insert Object dialog: insertable classes, Create
   New, Create from File, the hook, the ANSI version, the argument

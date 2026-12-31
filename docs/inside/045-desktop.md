@@ -21,18 +21,25 @@
     Update) and, on the live media, Install NovaOS.
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
-    (`welcome.exe`) and Install NovaOS (`novasetup.exe`) are programs of
-    their own on `novaui.dll`; the others follow them out of the kernel
+    (`welcome.exe`), Settings (`novasettings.exe`) and Install NovaOS
+    (`novasetup.exe`) are programs of their own on `novaui.dll`; the
+    others follow them out of the kernel
     ([design/small-kernel.md](design/small-kernel.md)).
-  - Settings (`kernel/apps/settings.c`): one table of pages (each with its
-    name, icon, Windows' `ms-settings:` names, search words and its
-    drawing, mouse, keyboard and refresh hooks) behind one frame: the
+  - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
+    table of pages (each with its name, icon, Windows' `ms-settings:`
+    names, search words and its drawing, mouse, keyboard and refresh
+    hooks) behind one frame: the
     sidebar with **Find a setting** (only the pages' icons in a narrow
     window), and a content area that scrolls whenever a page is taller
     than the window.  Every page change goes one way, which closes the
     page's forms and wipes what was typed.  Start's search lists the same
-    pages; `start ms-settings:NAME` opens one; `settings check` draws every
-    page at three window sizes and checks each (the core self-tests run it).
+    pages; `start ms-settings:NAME` opens one; `novasettings /check` draws
+    every page at three window sizes and checks each (the core self-tests
+    run it).  What it shows and changes goes through the functions any
+    Windows program calls (user32's display modes, the registry, netapi32,
+    bthprops.cpl), and `novasys.h` for what Windows has none for.  An
+    administrator's Settings has the administrator's rights; a standard
+    user's says when a change needs an administrator.
   - Task Manager (`taskmgr.exe`, a Windows program in System32;
     Ctrl+Shift+Esc, Start's right-click menu or search): Processes with
     End task, Performance (each logical processor, memory, disk and

@@ -39,9 +39,6 @@ void DesktopRun(void *arg);
  * from any thread: the desktop loop does it.  False: there is none. */
 bool DesktopOpenPath(const char *path);
 
-/* Save drive C: and restart the PC */
-void DesktopRestart(void);
-
 /* Shut down, restart or sleep from any thread: the desktop loop saves
  * drive C: and does it (NtShutdownSystem, ExitWindowsEx, SetSuspendState).
  * POWER_SLEEP waits until the machine is awake again and returns whether
@@ -86,14 +83,9 @@ bool DesktopAvailable(void);
  * is open, or @r reaches the dock (or its tooltips).  Desktop lock. */
 bool DesktopOverlayCovers(GdiRect r);
 
-/* Wallpaper / colour themes (Settings > Personalization) */
-int         DesktopThemeCount(void);
-const char *DesktopThemeName(int i);
-int         DesktopTheme(void);
+/* Wallpaper / colour themes (themes.h; Settings > Personalization) */
 bool        DesktopAurora(void);          /* native apps may adapt to the Aurora palette */
-void        DesktopSetTheme(int i);
+bool        DesktopSetTheme(int i);       /* false: there is no such theme */
 /* Draw the picture at C: path @path (a PNG, wallpaper.h) as the wallpaper:
- * the Aurora theme with it in place of the city */
+ * the Aurora theme with it in place of its scene */
 void        DesktopSetPicture(const char *path);
-/* A miniature of theme @i's wallpaper in @r */
-void        DesktopDrawThemePreview(int i, GdiRect r);

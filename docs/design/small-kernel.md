@@ -183,7 +183,7 @@ connection point and takes 14,769 lines out.
 7. The Terminal's network commands, each a program: `ping`, `nslookup` and
    `ipconfig`, `curl` and `wget`, and the rest of `netsh`. `certutil`
    waits for the Wi-Fi sign-in's certificates (stage 2)
-8. Settings, page by page behind the same frame
+8. Settings, with `novasys.h` for what a service of stage 2 will answer
 9. App Store, on `winhttp`, which has TLS of its own outside the kernel
 10. Terminal, as the console host. The pseudo console it needs exists
     (`CreatePseudoConsole`). `libvterm` stays in the kernel for the

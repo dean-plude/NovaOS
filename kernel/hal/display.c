@@ -819,13 +819,6 @@ const char *DisplayHeadName(int head)
     return h ? h->name : NULL;
 }
 
-int DisplayHeadModeCount(int head)
-{
-    if (head == 0) return DisplayModeCount();
-    Head *h = head_of(head);
-    return h ? h->nmodes : 0;
-}
-
 bool DisplayHeadModeAt(int head, int i, DisplayMode *out)
 {
     if (head == 0) return DisplayModeAt(i, out);

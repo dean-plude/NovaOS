@@ -27,6 +27,7 @@ int   nui_glass(const struct WND *w);     /* its colour behind the glass | 1 << 
 int   nui_scale_of(const struct WND *w);
 void  nui_key(struct WND *w, const NuiKey *k);
 int   nui_tick(struct WND *w);
+void  nui_open(struct WND *w, const char *what);
 void  nui_active(struct WND *w, int on);
 void  nui_scale(struct WND *w, int scale);
 int   nui_wants_moves(const struct WND *w);

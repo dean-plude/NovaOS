@@ -74,6 +74,8 @@ bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *
 /* ... one of the desktop's own (Welcome, Install NovaOS): as administrator
  * without asking when one is signed in; a standard user is asked */
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
+/* ... Settings: the same, but a standard user's runs as that user, unasked */
+bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as a service: in no account's sign-in, so a sign-out leaves it running */
 bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* That one ended five seconds ago (true once): start it again */
@@ -257,6 +259,8 @@ void   EvLogReport(const char *log, UINT16 type, const char *source, UINT32 id, 
 UINT64 UmEventLogCtl(UINT64 arg, UINT64 ptr);
 /* NtNovaGuiCtl(SETUP_CTL): the installer, for its window (um_setup.c) */
 UINT64 UmSetupCtl(UINT64 op, UINT64 ptr);
+/* NtNovaGuiCtl(SYSTEM_CTL): what Settings asks (um_system.c) */
+UINT64 UmSystemCtl(UINT64 op, UINT64 ptr);
 void   EvLogBoot(void);                      /* Kernel-General 12, once the registry is up */
 /* Any-type value access, for kernel-mode Zw* registry calls (nt/zw.c) */
 int  um_registry_get_value(const char *path, const char *name, UINT32 *type, void *out, int cap);

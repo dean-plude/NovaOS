@@ -3201,7 +3201,9 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
      * The prompt waits for the person, so the desktop lock is let go
      * meanwhile (@yield; without it, the Store starting an installer,
      * nobody can be asked and it runs elevated as before) */
-    if (elevate == UM_ELEVATE_OWN) elevate = p->token && um_token_split(p->token) ? UM_ELEVATE_SILENT : UM_ELEVATE_ASK;
+    if (elevate == UM_ELEVATE_OWN || elevate == UM_ELEVATE_FULL)
+        elevate = p->token && um_token_split(p->token) ? UM_ELEVATE_SILENT
+                : elevate == UM_ELEVATE_OWN ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST;
     int level = p->token && !um_token_elevated(p->token) ? um_pe_exec_level(exe) : UM_EXEC_AS_INVOKER;
     if (level == UM_EXEC_AS_INVOKER && p->token && !um_token_elevated(p->token) && installer_detected(exe)) {
         level = UM_EXEC_REQUIRE_ADMIN;
@@ -3817,6 +3819,11 @@ bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
     return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_OWN) != NULL;
+}
+
+bool UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd)
+{
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_FULL) != NULL;
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)

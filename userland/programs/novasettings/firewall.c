@@ -1,31 +1,19 @@
 /*
- * settings_firewall.c — Settings' Firewall page and the new-network prompt
+ * firewall.c — Settings' Firewall page
  *
- * The page (Windows' "Firewall & network protection" with Network &
- * internet's "Network profile type"): the network the PC is on and whether
- * it is Public or Private, the firewall on or off for the Domain, Private
- * and Public profiles (the one in force marked active), and the rules,
- * each switched on or off where it is listed.  Changing them needs an
- * administrator, as on Windows.  The firewall is kernel/net/firewall.c.
- *
- * The prompt: a network the PC joins for the first time is Public, and,
- * as in Windows 11, nothing pops up by itself: the question whether the
- * PC may be discoverable there waits until the person opens the network
- * icon in the tray, which then shows it in a small window at the bottom
- * right (or they pick Public or Private on this page).  Yes makes the
- * network Private, No (or no answer within a minute) leaves it Public.
- * The window never takes the keyboard focus, not even when the window
- * under it closes.  The NewNetworkWindowOff key
- * (HKLM\SYSTEM\CurrentControlSet\Control\Network) turns the question off.
+ * Windows' "Firewall & network protection" with Network & internet's
+ * "Network profile type": the network the PC is on and whether it is
+ * Public or Private, the firewall on or off for the Domain, Private and
+ * Public profiles (the one in force marked active), and the rules, each
+ * switched on or off where it is listed.  Changing them needs an
+ * administrator, as on Windows.  The firewall is kernel/net/firewall.c; a
+ * new network's question is kernel/apps/netprompt.c.
  */
-
-#include "apps.h"
-#include "../lib/string.h"
-#include "../ke/printf.h"
-#include "../ke/scheduler.h"
-#include "../mm/vmm.h"
-#include "../net/wfp.h"
-#include "../um/um.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pages.h"
+#include "sys.h"
 
 #define PROF_H   48                     /* a profile's row */
 #define RULE_H   40                     /* a rule's row */
@@ -36,18 +24,20 @@ static char g_ids[RULES_SHOWN][48];     /* the rules shown (their ids), for clic
 static int  g_nshown;
 static char g_note[96];                 /* why the last click did nothing */
 
-static bool can_change(void)
+static UINT32 fw(UINT32 op, void *req, long long *result) { return SysFirewall(op, req, result); }
+
+/* The network the PC is on; false: none now */
+static bool network(NovaFwNetwork *n)
 {
-    UmAccount me;
-    return um_account_get(um_session_rid(), &me) && (me.flags & UM_ACCT_ADMIN);
+    memset(n, 0, sizeof(*n));
+    return !fw(NOVAFWC_NETWORK_GET, n, NULL) && n->connected;
 }
 
-static UINT32 fw(UINT32 op, void *req, INT64 *result)
+static UINT32 profiles(void)
 {
-    INT64 r = 0;
-    UINT32 hr = FwCtl(true, op, 0, req, &r);
-    if (result) *result = r;
-    return hr;
+    long long r = 0;
+    fw(NOVAFWC_CURRENT, NULL, &r);
+    return (UINT32)r;
 }
 
 /* A Windows 11 toggle switch, 40 x 20 */
@@ -80,7 +70,7 @@ static void rule_detail(const NovaFwRule *r, char *out, int cap)
                         r->protocol == 58 ? "ICMPv6" : r->protocol == 256 ? "" : "IP";
     char ports[64] = "";
     const char *pl = r->dir == 1 ? r->lports : r->rports;
-    if (pl[0] && strcmp(pl, "*")) ksnprintf(ports, sizeof(ports), " %s", pl);
+    if (pl[0] && strcmp(pl, "*")) snprintf(ports, sizeof(ports), " %s", pl);
     char profs[40] = "";
     if ((r->profiles & 7) == 7) strcpy(profs, "All profiles");
     else {
@@ -91,25 +81,25 @@ static void rule_detail(const NovaFwRule *r, char *out, int cap)
     const char *app = r->app[0] ? r->app : "";
     const char *base = app;
     for (const char *s = app; *s; s++) if (*s == '\\' || *s == '/') base = s + 1;
-    ksnprintf(out, (size_t)cap, "%s  -  %s  -  %s%s%s%s", r->dir == 1 ? "Inbound" : "Outbound",
+    snprintf(out, (size_t)cap, "%s  -  %s  -  %s%s%s%s", r->dir == 1 ? "Inbound" : "Outbound",
               r->action ? "Allow" : "Block", proto[0] ? proto : "Any protocol", ports,
               base[0] ? "  -  " : "", base);
     int n = (int)strlen(out);
-    if (n < cap - 8) ksnprintf(out + n, (size_t)(cap - n), "  -  %s", profs);
+    if (n < cap - 8) snprintf(out + n, (size_t)(cap - n), "  -  %s", profs);
 }
 
 int FirewallPagePaint(int x, int y, int w)
 {
     NovaFwNetwork net;
-    bool connected = FwGetNetwork(&net);
-    UINT32 cur = FwCurrentProfiles();
+    bool connected = network(&net);
+    UINT32 cur = profiles();
 
     /* the network and its profile type */
     GdiRoundRect(RECT(x, y, w, NET_CARD_H), 8, UI_CARD, GDI_TRANSPARENT);
     AppDrawGlyph(GL_NETWORK, x + 16, y + 16, 20, UI_TEXT);
     GdiTextBold(x + 48, y + 16, connected ? net.name : "Not connected", UI_TEXT);
     char line[128];
-    if (connected) ksnprintf(line, sizeof(line), "%s network",
+    if (connected) snprintf(line, sizeof(line), "%s network",
                              net.category == 2 ? "Domain" : net.category == 1 ? "Private" : "Public");
     else strcpy(line, "Public network rules apply until the PC joins a network");
     GdiTextT(x + 48, y + 40, line, UI_TEXT2);
@@ -132,7 +122,7 @@ int FirewallPagePaint(int x, int y, int w)
         int ry = prof_y(y, i);
         GdiRoundRect(RECT(x, ry, w, PROF_H), 8, UI_CARD, GDI_TRANSPARENT);
         char name[48];
-        ksnprintf(name, sizeof(name), "%s%s", g_prof_names[i], (cur & (1u << i)) ? "  (active)" : "");
+        snprintf(name, sizeof(name), "%s%s", g_prof_names[i], (cur & (1u << i)) ? "  (active)" : "");
         GdiTextT(x + 16, ry + 6, name, UI_TEXT);
         const char *state = !p.enabled ? "Off: this PC is not protected on these networks" :
                             p.block_all ? "On, blocking all incoming connections" :
@@ -144,14 +134,14 @@ int FirewallPagePaint(int x, int y, int w)
 
     /* the rules */
     int ry = rules_y(y);
-    INT64 count = 0;
+    long long count = 0;
     fw(NOVAFWC_RULE_COUNT, NULL, &count);
     char head[48];
-    ksnprintf(head, sizeof(head), "Allowed apps and rules (%d)", (int)count);
+    snprintf(head, sizeof(head), "Allowed apps and rules (%d)", (int)count);
     GdiTextBold(x, ry - 28, head, UI_TEXT);
     UiButton(r_restore(x, y, w), "Restore defaults", false);
     g_nshown = 0;
-    NovaFwRule *r = kmalloc(sizeof(*r));
+    NovaFwRule *r = malloc(sizeof(*r));
     for (int i = 0; r && i < RULES_SHOWN && i < count; i++) {
         memset(r, 0, sizeof(*r));
         r->index = i;
@@ -166,12 +156,12 @@ int FirewallPagePaint(int x, int y, int w)
         strcpy(g_ids[i], r->id);
         g_nshown = i + 1;
     }
-    kfree(r);
+    free(r);
     int ny = ry + g_nshown * (RULE_H + 4) + 4;
     if (!count) { GdiTextT(x + 16, ny, "No rules: only what this PC starts is let through.", UI_TEXT2); ny += 22; }
     else if (count > g_nshown) {
         char more[96];
-        ksnprintf(more, sizeof(more), "and %d more (netsh advfirewall firewall show rule name=all)", (int)count - g_nshown);
+        snprintf(more, sizeof(more), "and %d more (netsh advfirewall firewall show rule name=all)", (int)count - g_nshown);
         GdiTextT(x + 16, ny, more, UI_TEXT2);
         ny += 22;
     }
@@ -179,23 +169,23 @@ int FirewallPagePaint(int x, int y, int w)
     return ny;
 }
 
-bool FirewallPageMouse(int px, int py, int pw, int x, int y)
+void FirewallPageMouse(int px, int py, int pw, int x, int y)
 {
     g_note[0] = 0;
     bool hit = false;
     NovaFwNetwork net;
-    bool connected = FwGetNetwork(&net);
+    bool connected = network(&net);
     for (int i = 0; i < 2 && connected && net.category != 2; i++) if (UiHit(r_category(px, py, pw, i), x, y)) hit = true;
     for (int i = 0; i < 3; i++) if (UiHit(r_prof_toggle(px, py, pw, i), x, y)) hit = true;
     for (int i = 0; i < g_nshown; i++) if (UiHit(r_rule_toggle(px, py, pw, i), x, y)) hit = true;
     if (UiHit(r_restore(px, py, pw), x, y)) hit = true;
-    if (!hit) return false;
-    if (!can_change()) {
+    if (!hit) return;
+    if (!SysIsAdmin()) {
         strcpy(g_note, "Only an administrator can change the firewall.");
-        return true;
+        return;
     }
     for (int i = 0; i < 2 && connected && net.category != 2; i++)
-        if (UiHit(r_category(px, py, pw, i), x, y)) { FwSetCategory(i); FwPromptAnswered(); return true; }
+        if (UiHit(r_category(px, py, pw, i), x, y)) { net.category = i; fw(NOVAFWC_NETWORK_SET, &net, NULL); return; }
     for (int i = 0; i < 3; i++) {
         if (!UiHit(r_prof_toggle(px, py, pw, i), x, y)) continue;
         NovaFwProfile p = { .profile = 1u << i };
@@ -203,116 +193,49 @@ bool FirewallPageMouse(int px, int py, int pw, int x, int y)
             p.enabled = !p.enabled;
             fw(NOVAFWC_PROFILE_SET, &p, NULL);
         }
-        return true;
+        return;
     }
     for (int i = 0; i < g_nshown; i++) {
         if (!UiHit(r_rule_toggle(px, py, pw, i), x, y)) continue;
-        NovaFwRule *r = kzalloc(sizeof(*r));
-        if (!r) return true;
+        NovaFwRule *r = calloc(1, sizeof(*r));
+        if (!r) return;
         strcpy(r->id, g_ids[i]);
         if (!fw(NOVAFWC_RULE_GET, r, NULL)) {
             r->enabled = !r->enabled;
-            if (fw(NOVAFWC_RULE_SET, r, NULL)) ksnprintf(g_note, sizeof(g_note), "The rule could not be changed: %s", r->desc);
+            if (fw(NOVAFWC_RULE_SET, r, NULL)) snprintf(g_note, sizeof(g_note), "The rule could not be changed: %s", r->desc);
         }
-        kfree(r);
-        return true;
+        free(r);
+        return;
     }
     fw(NOVAFWC_RESTORE_DEFAULTS, NULL, NULL);
-    return true;
 }
 
-/* Something to show again: a change in the registry (where the firewall
- * keeps its state) or in the network */
+/* Something to show again: the network, a profile or a rule changed */
 bool FirewallPageTick(void)
 {
+    static UINT64 looked;
     static UINT32 sig;
+    if (!PageEvery(&looked, 50)) return false;
     NovaFwNetwork net;
-    bool c = FwGetNetwork(&net);
-    UINT32 s = um_registry_generation() ^ (c ? 0x80000000u : 0) ^ ((UINT32)net.category << 28) ^ FwCurrentProfiles() << 24;
+    bool c = network(&net);
+    UINT32 cur = profiles();
+    UINT32 s = PageHash(PageHash(PageHash(0, &c, sizeof(c)), &net, sizeof(net)), &cur, sizeof(cur));
+    for (int i = 0; i < 3; i++) {
+        NovaFwProfile p = { .profile = 1u << i };
+        fw(NOVAFWC_PROFILE_GET, &p, NULL);
+        s = PageHash(s, &p, sizeof(p));
+    }
+    long long count = 0;
+    fw(NOVAFWC_RULE_COUNT, NULL, &count);
+    s = PageHash(s, &count, sizeof(count));
+    NovaFwRule *r = calloc(1, sizeof(*r));
+    for (int i = 0; r && i < RULES_SHOWN && i < count; i++) {
+        memset(r, 0, sizeof(*r));
+        r->index = i;
+        if (!fw(NOVAFWC_RULE_AT, r, NULL)) s = PageHash(s, r, sizeof(*r));
+    }
+    free(r);
     if (s == sig) return false;
     sig = s;
-    return true;
-}
-
-/* ---------------------------------------------------------------------------
- * The new-network prompt
- * ------------------------------------------------------------------------- */
-#define PROMPT_W 360
-#define PROMPT_H 176
-static WND *g_prompt;
-static UINT64 g_prompt_until;
-
-static GdiRect r_yes(GdiRect c) { return RECT(c.x + 16, c.y + c.h - 44, (c.w - 40) / 2, 30); }
-static GdiRect r_no(GdiRect c)  { return RECT(c.x + 24 + (c.w - 40) / 2, c.y + c.h - 44, (c.w - 40) / 2, 30); }
-
-static void prompt_paint(WND *w)
-{
-    GdiRect c = WmClientRect(w);
-    NovaFwNetwork net;
-    FwGetNetwork(&net);
-    GdiTextBold(c.x + 16, c.y + 12, net.name[0] ? net.name : "Network", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 38, "Do you want to allow your PC to be", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 56, "discoverable by other PCs and devices", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 74, "on this network?", UI_TEXT);
-    GdiTextT(c.x + 16, c.y + 98, "Yes on your home and work networks,", UI_TEXT3);
-    GdiTextT(c.x + 16, c.y + 114, "not on public ones.", UI_TEXT3);
-    UiButton(r_yes(c), "Yes", true);
-    UiButton(r_no(c), "No", false);
-}
-
-static void prompt_answer(int category)
-{
-    if (category >= 0) {
-        if (can_change()) FwSetCategory(category);
-        else kprintf("[FIREWALL] the network stays Public: only an administrator can change it\n");
-    }
-    FwPromptAnswered();
-    if (g_prompt) { WND *w = g_prompt; g_prompt = NULL; WmDestroyWindow(w); }
-}
-
-static void prompt_mouse(WND *w, WmMouseMsg msg, int x, int y)
-{
-    if (msg != WM_MOUSE_DOWN) return;
-    GdiRect c = WmClientRect(w);
-    c.x = c.y = 0;
-    if (UiHit(r_yes(c), x, y)) prompt_answer(1);
-    else if (UiHit(r_no(c), x, y)) prompt_answer(0);
-}
-
-static bool prompt_tick(WND *w)
-{
-    (void)w;
-    if (sched_ticks() >= g_prompt_until || !FwPromptPending()) prompt_answer(-1);   /* (stays as it is) */
-    return false;
-}
-
-static void prompt_close(WND *w)
-{
-    (void)w;
-    if (g_prompt) { g_prompt = NULL; FwPromptAnswered(); }
-}
-
-void NetworkPromptPoll(void)
-{
-    FwPoll();
-}
-
-bool NetworkPromptOpen(void)
-{
-    if (g_prompt) return true;
-    if (!FwPromptPending()) return false;
-    GdiRect work = WmWorkArea();
-    int fw_ = PROMPT_W + 2, fh = PROMPT_H + WM_TITLEBAR_H + 1;
-    GdiRect frame = RECT(work.x + work.w - fw_ - 12, work.y + work.h - fh - 12, fw_, fh);
-    g_prompt = WmCreateWindowEx("Networks", frame, WS_TOOLWINDOW, UI_BG, UI_ACCENT, prompt_paint, NULL, false);
-    if (!g_prompt) return false;
-    g_prompt->no_activate = true;
-    g_prompt->on_mouse = prompt_mouse;
-    g_prompt->on_tick = prompt_tick;
-    g_prompt->on_close = prompt_close;
-    g_prompt_until = sched_ticks() + 60 * 100;
-    NovaFwNetwork net;
-    FwGetNetwork(&net);
-    kprintf("[FIREWALL] asking whether this PC may be discoverable on \"%s\"\n", net.name);
     return true;
 }

@@ -506,8 +506,9 @@ UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsol
  * is let go meanwhile; see um.c), then finish under the caller's locks */
 /* @elevate: UM_ELEVATE_MANIFEST as the program's manifest asks, UM_ELEVATE_ASK
  * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking,
- * UM_ELEVATE_OWN that for an administrator's sign-in and the prompt for a standard user's */
-enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_OWN };
+ * UM_ELEVATE_OWN that for an administrator's sign-in and the prompt for a standard user's,
+ * UM_ELEVATE_FULL that and as its manifest asks for a standard user's */
+enum { UM_ELEVATE_MANIFEST, UM_ELEVATE_ASK, UM_ELEVATE_SILENT, UM_ELEVATE_OWN, UM_ELEVATE_FULL };
 UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield, int elevate, char *err, int err_cap);
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
                            char *err, int err_cap);

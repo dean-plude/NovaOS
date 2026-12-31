@@ -1,40 +1,44 @@
 /*
- * settings.c — Settings: live system, display, sound, personalization,
- *               Bluetooth (settings_bluetooth.c), apps (settings_apps.c), storage, network, Wi-Fi, firewall (settings_firewall.c),
- *               accounts, time & language, printers, NovaOS Update (settings_update.c) and about pages
- *               (System has Recovery: Reset this PC and Advanced startup)
+ * novasettings.exe — Settings: live system, display, sound,
+ *   personalization, Bluetooth (novasettings/bluetooth.c), apps (apps.c),
+ *   storage, network, Wi-Fi, firewall (firewall.c), accounts, time &
+ *   language, printers, NovaOS Update (update.c) and about pages (System
+ *   has Recovery: Reset this PC and Advanced startup)
  *
- * Every page is an entry of g_pages (its name, glyph, ms-settings: names,
- * search words and hooks); one frame draws them all: the sidebar (a search
- * box, then the pages; glyphs only in a narrow window), the page's title,
- * and its content, which scrolls (a scroll bar, the wheel, Page Up/Down)
- * whenever it is taller than the window.  go() is the one way to another
- * page: it closes the page's forms, wipes what was typed and logs
- * "[SETTINGS] Page: NAME".  "settings check" in the Terminal draws every
- * page at three window sizes and checks that each one draws something and
- * scrolls within its range (SettingsCheck).
+ *   novasettings [PAGE [/add]]     a page by its name or one of its
+ *                                  ms-settings: names (/add: Accounts' form)
+ *   novasettings /check            the check below; exits with 1 if it fails
+ *
+ * What the pages show and change goes through novasettings/sys.h, which
+ * calls Windows' functions, and novasettings/pictures.h.  A second start
+ * gives its page to the window that is open.  An administrator's Settings
+ * is started with the administrator's own token by the shell, so that it
+ * changes the machine without asking; a standard user's says who may.
+ *
+ * Every page is an entry of g_pages (its glyph and hooks; its name,
+ * ms-settings: names and search words are in kernel/apps/settings_pages.h,
+ * which Start's search reads too); one frame draws them all: the sidebar (a
+ * search box, then the pages; glyphs only in a narrow window), the page's
+ * title, and its content, which scrolls (a scroll bar, the wheel, Page
+ * Up/Down) whenever it is taller than the window.  go() is the one way to
+ * another page: it closes the page's forms, wipes what was typed and logs
+ * "[SETTINGS] Page: NAME".  /check draws every page at three window sizes
+ * and checks that each one draws something and scrolls within its range.
  */
 
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../mm/pmm.h"
-#include "../ke/version.h"
-#include "../ke/printf.h"
-#include "../ke/timezone.h"
-#include "../net/net.h"
-#include "../nt/wlan.h"
-#include "../wm/desktop.h"
-#include "../wm/kbdlayout.h"
-#include "../fs/persist.h"
-#include "../fs/recovery.h"
-#include "../fs/reset.h"
-#include "../hal/display.h"
-#include "../um/um.h"
-#include "../drivers/audio.h"
-#include "../wm/wallpaper.h"
-#include "../ke/scheduler.h"
-#include "iconset.h"
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../kernel/apps/settings_pages.h"
+#include "../../kernel/wm/themes.h"
+#include "novasettings/sys.h"
+#include "novasettings/pages.h"
+#include "novasettings/pictures.h"
+#include "welcome/system.h"
+
+#define SETTINGS_TITLE "Settings"
+#define BAD_TEXT GDI_C(0xE0, 0x60, 0x60)
 
 #define SIDE_W     200
 #define SIDE_SLIM  56                /* the sidebar with glyphs only (a window narrower than SLIM_BELOW) */
@@ -54,7 +58,7 @@ typedef struct {
     GdiRect  r;
     PHitKind kind;
     int      i;                      /* the tab or theme */
-    char     path[RAMFS_PATH_MAX];   /* the picture, folder or set (C: path without "C:") */
+    PicPath  path;                   /* the picture, folder or set */
 } PHit;
 #define PHITS_MAX 48
 
@@ -73,42 +77,43 @@ typedef struct {
     char net_text[5][16];            /* ... address, mask, gateway, two DNS servers */
     char net_err[96];                /* ... why Save was refused */
     int ptab;                        /* Personalization: Background (0) or Icons (1) */
-    UINT32 thumbs_gen;               /* ... the wallpaper thumbnails shown (repainted when more are ready) */
     int nhits;                       /* ... what a click there does (set_paint records it) */
     PHit hits[PHITS_MAX];
     int acc_form;                    /* Accounts: the form open (ACC_*), or 0 */
     UINT32 acc_rid;                  /* ... the account it is about */
     int acc_focus;                   /* ... the field typed into */
     bool acc_admin;                  /* ... the account type chosen */
-    char acc_text[3][UM_PASSWORD_MAX + 1];   /* ... its fields (wiped when it closes) */
+    char acc_text[3][SYS_PASSWORD_MAX + 1];   /* ... its fields (wiped when it closes) */
     char acc_err[96];                /* ... why it was refused */
     char acc_note[96];               /* ... what the last change did */
     bool rec_ask;                    /* System, Recovery: "Reset this PC" waits for its confirmation */
     char rec_note[96];               /* ... why a button did nothing */
-    UINT32 prn_gen;                  /* Printers: the registry generation shown */
+    UINT32 prn_sig;                  /* Printers: the ones shown */
     bool prn_focus;                  /* ... typing an address to add */
     char prn_text[160];              /* ... the address */
     char prn_err[96];                /* ... why it was refused */
     int wifi_job;                    /* Wi-Fi: 0, or the scan (1) or connection (2, 3 disconnect) running */
     bool wifi_scanned;               /* ... a scan has run since the page opened */
     int wifi_n, wifi_sel;            /* ... the networks heard; the one chosen (-1 none) */
-    WlanBss wifi_bss[WLAN_MAX_BSS];
+    NovaWlanBss wifi_bss[NOVAWLAN_MAX_BSS];
     char wifi_ssid[33];              /* ... the network being joined */
     char wifi_key[64];               /* ... its passphrase, as typed (wiped once used) */
     char wifi_user[64];              /* ... an Enterprise network's user name, as typed */
     int wifi_field;                  /* ... which box typing goes to on an Enterprise network: 0 user, 1 password */
     char wifi_note[160];             /* ... what the last connection did */
-    WlanInfo wifi_info;              /* ... the adapter, as last seen (WlanPeekInfo: never waits) */
+    bool wifi_have;                  /* ... there is an adapter */
+    NovaWlanIf wifi_info;            /* ... as last seen (SysWlan never waits for a scan) */
+    int wifi_personal;               /* ... certificates it can sign in with */
     UiScroll sb;                     /* the page's content: pixels down */
     UiScroll nb;                     /* the sidebar's pages: pixels down (in a short window) */
     UINT32 live;                     /* System, Storage: the second shown (repainted each second) */
     bool find;                       /* the search box has the keyboard */
     char query[32];                  /* ... what is typed in it */
-    int check;                       /* SettingsCheck: the step drawn last (0: not checking) */
+    UINT64 looked;                   /* a page's slower look at what it shows (PageEvery) */
+    bool again;                      /* the content got shorter: draw it again in range */
+    int check;                       /* /check: the step drawn last (0: not checking) */
     int check_drawn, check_bottom;   /* ... the step set_paint drew, and its content's height */
     int check_pass, check_fail;
-    GdiRect check_frame;             /* ... the window as it was */
-    bool check_close;                /* ... the check opened the window (it closes it again) */
 } Settings;
 
 /* A labelled row inside a card: "Label ........ value" */
@@ -126,29 +131,22 @@ static void bar(int x, int y, int w, UINT64 used, UINT64 total)
     if (fw > 0) GdiRoundRect(RECT(x, y, fw < 8 ? 8 : fw, 8), 4, UI_ACCENT, GDI_TRANSPARENT);
 }
 
-static void ramdisk_usage(RamNode *d, UINT64 *bytes, int *files)
-{
-    for (RamNode *c = d->child; c; c = c->next) {
-        if (c->dir) ramdisk_usage(c, bytes, files);
-        else { *bytes += c->size; (*files)++; }
-    }
-}
-
 static int page_system(int x, int y, int w)
 {
-    char cpu[64], up[32], mem[48];
-    AppCpuName(cpu, sizeof(cpu));
-    AppUptime(up, sizeof(up));
-    uint64_t total, free_p, used;
-    pmm_stats(&total, &free_p, &used);
-    ksnprintf(mem, sizeof(mem), "%u MB (%u MB in use)",
-              (unsigned)(total * 4 / 1024), (unsigned)(used * 4 / 1024));
+    char cpu[64], up[32], mem[64];
+    NovaSysInfo info;
+    U64 total, used;
+    SysInfo(&info);
+    SysCpuName(cpu, sizeof(cpu));
+    SysUptime(up, sizeof(up));
+    SysMemory(&total, &used);
+    snprintf(mem, sizeof(mem), "%u MB (%u MB in use)", (unsigned)(total >> 20), (unsigned)(used >> 20));
 
     GdiRoundRect(RECT(x, y, w, 96), 8, UI_CARD, GDI_TRANSPARENT);
     GdiRoundGradV(RECT(x + 20, y + 20, 88, 56), 6, GDI_C(0x3A, 0x8A, 0xF0), GDI_C(0x2A, 0xC8, 0xC8));
     GdiTextLarge(x + 128, y + 20, "NOVA-PC", UI_TEXT);
     char ver[64];
-    ksnprintf(ver, sizeof(ver), "NovaOS %s  -  desktop", NovaVersion());
+    snprintf(ver, sizeof(ver), "NovaOS %s  -  desktop", info.version);
     GdiTextT(x + 128, y + 54, ver, UI_TEXT2);
     y += 112;
     row(x, y, w, "Processor", cpu);           y += 50;
@@ -201,13 +199,14 @@ static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
 {
     if (UiHit(r_rec_restart(px, py, pw), x, y)) {
         st->rec_ask = false;
-        if (RecoveryRequestMenu()) DesktopPowerRequest(POWER_RESTART);
-        else ksnprintf(st->rec_note, sizeof(st->rec_note), "Advanced startup needs NovaOS installed on a disk.");
+        if (!SysRestartMenu())
+            snprintf(st->rec_note, sizeof(st->rec_note), "Advanced startup needs NovaOS installed on a disk.");
     } else if (UiHit(r_rec_reset(px, py, pw), x, y)) {
         if (!st->rec_ask) { st->rec_ask = true; st->rec_note[0] = '\0'; return; }
         st->rec_ask = false;
-        if (ResetRequest()) DesktopPowerRequest(POWER_RESTART);
-        else ksnprintf(st->rec_note, sizeof(st->rec_note), "Drive C: is not kept on a disk: there is nothing to reset.");
+        if (SysReset()) SysRestart();
+        else snprintf(st->rec_note, sizeof(st->rec_note), "%s", SysIsAdmin() ? "Drive C: is not kept on a disk: there is nothing to reset."
+                                                                            : "Only an administrator can reset this PC.");
     } else if (st->rec_ask && UiHit(r_rec_cancel(px, py, pw), x, y)) {
         st->rec_ask = false;
     }
@@ -224,7 +223,25 @@ static void recovery_click(Settings *st, int x, int y, int px, int py, int pw)
 #define ARR_DY   26
 #define SNAP     48                  /* logical px: edges this close line up */
 
-static bool multi(void) { return GdiMonitorCount() > 1; }
+static bool multi(void) { return SysMonitors() > 1; }
+static SysMonitor mon_at(int i) { SysMonitor m; SysMonitorAt(i, &m); return m; }
+static GdiRect mon_rect(int i) { SysMonitor m = mon_at(i); return RECT(m.x, m.y, m.w, m.h); }
+
+/* The modes of monitor @mon (read again after a second) */
+typedef struct { int n, w[64], h[64]; } Modes;
+static const Modes *head_modes(int mon)
+{
+    static Modes m;
+    static int of = -1;
+    static UINT64 when;
+    if (of != mon || !when || UiTicks() - when > 100) {
+        of = mon;
+        when = UiTicks() | 1;
+        m.n = SysHeadModes(mon);
+        for (int i = 0; i < m.n; i++) SysHeadMode(mon, i, &m.w[i], &m.h[i]);
+    }
+    return &m;
+}
 
 static int modes_dy(void) { return multi() ? ARR_DY + ARR_H + 16 + 26 + 50 + 26 : 26 + 50 + 50 + 26; }
 
@@ -233,7 +250,7 @@ static int chip_cols(int w);
  * their top, below the resolution chips (page coordinates) */
 static int dpi_chips_dy(int mon, int w)
 {
-    int cols = chip_cols(w), n = DisplayHeadModeCount(mon);
+    int cols = chip_cols(w), n = head_modes(mon)->n;
     return modes_dy() + ((n + cols - 1) / cols) * (CHIP_H + CHIP_GAP) + 18 + 26;
 }
 
@@ -243,7 +260,7 @@ static int chip_cols(int w)
     return n < 1 ? 1 : n;
 }
 
-static int chosen(Settings *st) { return st->mon >= 0 && st->mon < GdiMonitorCount() ? st->mon : 0; }
+static int chosen(Settings *st) { return st->mon >= 0 && st->mon < SysMonitors() ? st->mon : 0; }
 
 /* The arrangement: the virtual desktop scaled into the card at @top (page
  * coordinates x, w), with room around for a monitor to be dragged */
@@ -252,7 +269,15 @@ typedef struct { int ox, oy, num, den; GdiRect v; } Arr;
 static Arr arr_of(int x, int top, int w)
 {
     Arr a;
-    a.v = GdiVirtualRect();
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;                      /* the rectangle around every monitor */
+    for (int i = 0; i < SysMonitors(); i++) {
+        GdiRect m = mon_rect(i);
+        if (m.x < x0) x0 = m.x;
+        if (m.y < y0) y0 = m.y;
+        if (m.x + m.w > x1) x1 = m.x + m.w;
+        if (m.y + m.h > y1) y1 = m.y + m.h;
+    }
+    a.v = RECT(x0, y0, x1 - x0, y1 - y0);
     GdiRect v = a.v;
     int bw = v.w + 2 * 1280 / 2, bh = v.h + 400;             /* the desktop and a margin */
     a.num = 1; a.den = 1;
@@ -271,33 +296,35 @@ static GdiRect arr_rect(const Arr *a, GdiRect m)
 
 static int page_display(Settings *st, int x, int y, int w)
 {
-    char res[96], scale[48], s1[32];
+    char res[160], scale[64], s1[32];
     int mon = chosen(st);
-    DisplayMode cur = DisplayHeadMode(mon);
+    struct { int w, h; } cur;
+    NovaSysInfo info;
+    SysInfo(&info);
+    SysHeadMode(mon, -1, &cur.w, &cur.h);
+    SysMonitor at = mon_at(mon);
     int top = y;
     if (multi()) {
         GdiTextBold(x, y, "Arrange displays", UI_TEXT);
         GdiRoundRect(RECT(x, y + ARR_DY, w, ARR_H), 8, UI_CARD, GDI_TRANSPARENT);
         Arr a = arr_of(x, y + ARR_DY, w);
-        for (int i = 0; i < GdiMonitorCount(); i++) {
-            GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+        for (int i = 0; i < SysMonitors(); i++) {
+            GdiRect r = arr_rect(&a, mon_rect(i));
             if (st->drag && i == mon) { r.x = st->drag_x; r.y = st->drag_y - st->sb.pos; }
             GdiRoundRect(RECT(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 4, i == mon ? UI_ACCENT : UI_HOVER,
                          i == mon ? GDI_WHITE : UI_LINE);
-            ksnprintf(s1, sizeof(s1), "%d", i + 1);
+            snprintf(s1, sizeof(s1), "%d", i + 1);
             GdiTextLarge(r.x + (r.w - GdiTextLargeW(s1)) / 2, r.y + r.h / 2 - 15, s1, i == mon ? GDI_WHITE : UI_TEXT);
         }
         y += ARR_DY + ARR_H + 16;
-        GdiRect m = GdiMonitorRect(mon);
-        ksnprintf(s1, sizeof(s1), "Display %d%s", mon + 1, mon == 0 ? " (main display)" : "");
+        snprintf(s1, sizeof(s1), "Display %d%s", mon + 1, mon == 0 ? " (main display)" : "");
         GdiTextBold(x, y, s1, UI_TEXT);              y += 26;
-        ksnprintf(res, sizeof(res), "%d x %d, %d%%, at (%d, %d) - %s", cur.w, cur.h, GdiMonitorScale(mon) * 100,
-                  m.x, m.y, DisplayHeadName(mon) ? DisplayHeadName(mon) : "");
+        snprintf(res, sizeof(res), "%d x %d, %d%%, at (%d, %d) - %s", cur.w, cur.h, at.scale * 100,
+                  at.x, at.y, mon < NOVASYS_HEADS ? info.head[mon] : "");
         row(x, y, w, "Resolution", res);
     } else {
-        int s = GdiScale();
-        ksnprintf(res, sizeof(res), "%d x %d", cur.w, cur.h);
-        ksnprintf(scale, sizeof(scale), "%d%% (desktop %d x %d)", s * 100, GdiScreenW(), GdiScreenH());
+        snprintf(res, sizeof(res), "%d x %d", cur.w, cur.h);
+        snprintf(scale, sizeof(scale), "%d%% (desktop %d x %d)", at.scale * 100, at.w, at.h);
         GdiTextBold(x, y, "Scale & layout", UI_TEXT);   y += 26;
         row(x, y, w, "Display resolution", res);         y += 50;
         row(x, y, w, "Scale", scale);
@@ -305,24 +332,23 @@ static int page_display(Settings *st, int x, int y, int w)
 
     GdiTextBold(x, top + modes_dy() - 26, "Resolution", UI_TEXT);
     y = top + modes_dy();
-    int cols = chip_cols(w), n = DisplayHeadModeCount(mon);
+    int cols = chip_cols(w), n = head_modes(mon)->n;
     for (int i = 0; i < n; i++) {
-        DisplayMode m;
-        DisplayHeadModeAt(mon, i, &m);
+        struct { int w, h; } m = { head_modes(mon)->w[i], head_modes(mon)->h[i] };
         int cx = x + (i % cols) * (CHIP_W + CHIP_GAP), cy = y + (i / cols) * (CHIP_H + CHIP_GAP);
         bool on = m.w == cur.w && m.h == cur.h;
         GdiRoundRect(RECT(cx, cy, CHIP_W, CHIP_H), 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
-        ksnprintf(s1, sizeof(s1), "%d x %d", m.w, m.h);
+        snprintf(s1, sizeof(s1), "%d x %d", m.w, m.h);
         GdiTextCenter(cx, cy + 8, CHIP_W, s1, on ? GDI_WHITE : UI_TEXT);
     }
     y += ((n + cols - 1) / cols) * (CHIP_H + CHIP_GAP) + 18;
 
-    if (GdiMonitorScale(mon) >= 2) {                 /* what DPI-aware programs see (user32's dpi.c) */
+    if (at.scale >= 2) {                 /* what DPI-aware programs see (user32's dpi.c) */
         GdiTextBold(x, y, "DPI for DPI-aware apps", UI_TEXT);
         y = top + dpi_chips_dy(mon, w);
         for (int i = 0; i < 2; i++) {
             int cx = x + i * (CHIP_W + CHIP_GAP);
-            bool on = GdiMonitorDpi(mon) == (i ? 192 : 96);
+            bool on = at.dpi == (i ? 192 : 96);
             GdiRoundRect(RECT(cx, y, CHIP_W, CHIP_H), 6, on ? UI_ACCENT : UI_CARD, GDI_TRANSPARENT);
             GdiTextCenter(cx, y + 8, CHIP_W, i ? "192 (200%)" : "96 (100%)", on ? GDI_WHITE : UI_TEXT);
         }
@@ -330,9 +356,9 @@ static int page_display(Settings *st, int x, int y, int w)
     }
 
     GdiTextBold(x, y, "Display adapter", UI_TEXT);   y += 26;
-    row(x, y, w, "Driver", DisplayDriverName());     y += 50;
-    if (DisplayAdapterName()) { row(x, y, w, "Adapter", DisplayAdapterName()); y += 50; }
-    row(x, y, w, "Presentation", DisplayCanFlip() ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
+    row(x, y, w, "Driver", info.display_driver);     y += 50;
+    if (info.display_adapter[0]) { row(x, y, w, "Adapter", info.display_adapter); y += 50; }
+    row(x, y, w, "Presentation", info.can_flip ? "Back buffer, page flipping" : "Back buffer, copied to the screen");
     return y + 44;
 }
 
@@ -341,12 +367,12 @@ static int page_display(Settings *st, int x, int y, int w)
  * with an edge of it when that is close */
 static void snap_place(int mon, int *px, int *py)
 {
-    GdiRect me = GdiMonitorRect(mon);
+    GdiRect me = mon_rect(mon);
     int bx = *px, by = *py;
     INT64 best = -1;
-    for (int j = 0; j < GdiMonitorCount(); j++) {
+    for (int j = 0; j < SysMonitors(); j++) {
         if (j == mon) continue;
-        GdiRect o = GdiMonitorRect(j);
+        GdiRect o = mon_rect(j);
         for (int side = 0; side < 4; side++) {
             int x = *px, y = *py;
             if (side < 2) {                          /* left or right of it */
@@ -363,8 +389,8 @@ static void snap_place(int mon, int *px, int *py)
                 else if (x + me.w - (o.x + o.w) < SNAP && x + me.w - (o.x + o.w) > -SNAP) x = o.x + o.w - me.w;
             }
             bool clash = false;
-            for (int k = 0; k < GdiMonitorCount() && !clash; k++) {
-                GdiRect q = GdiMonitorRect(k);
+            for (int k = 0; k < SysMonitors() && !clash; k++) {
+                GdiRect q = mon_rect(k);
                 if (k != mon && x < q.x + q.w && q.x < x + me.w && y < q.y + q.h && q.y < y + me.h) clash = true;
             }
             if (clash) continue;
@@ -381,7 +407,7 @@ static void snap_place(int mon, int *px, int *py)
  * device keep it.  Each row has the device's own volume slider at its
  * right (clicking the slider sets that device's level, as each device's
  * slider in Windows' Sound settings does).  The choice and the levels are
- * kept across restarts (drivers/audio.c).  Rows are SOUND_ROW apart;
+ * kept across restarts (kernel/drivers/audio.c).  Rows are SOUND_ROW apart;
  * sound_rows() places them for set_paint and set_mouse alike. */
 #define SOUND_ROW    50
 #define SOUND_HEAD   26
@@ -390,12 +416,12 @@ static void snap_place(int mon, int *px, int *py)
 
 static int slider_x(int x, int w) { return x + w - 72 - SOUND_SLIDER; }
 
-typedef struct { AudioDevice out[8], in[8]; int nout, nin; } SoundDevs;
+typedef struct { SysSound out[SYS_SOUND_MAX], in[SYS_SOUND_MAX]; int nout, nin; } SoundDevs;
 
 static void sound_devs(SoundDevs *d)
 {
-    d->nout = AudioDevices(false, d->out, 8);
-    d->nin = AudioDevices(true, d->in, 8);
+    d->nout = SysSounds(false, d->out);
+    d->nin = SysSounds(true, d->in);
 }
 
 /* The top of the input heading, below the outputs (page coordinates) */
@@ -414,7 +440,7 @@ static UINT32 sound_sig(const SoundDevs *d)
     return sig;
 }
 
-static void sound_row(int x, int y, int w, const AudioDevice *a)
+static void sound_row(int x, int y, int w, const SysSound *a)
 {
     GdiRoundRect(RECT(x, y, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
     GdiRoundRect(RECT(x + 16, y + 14, 16, 16), 8, a->is_default ? UI_ACCENT : UI_LINE, GDI_TRANSPARENT);
@@ -429,24 +455,24 @@ static void sound_row(int x, int y, int w, const AudioDevice *a)
     GdiRoundRect(RECT(sx + fill - 7, y + 15, 14, 14), 7, a->mute ? UI_TEXT2 : UI_ACCENT, GDI_TRANSPARENT);
     char pct[16];
     if (a->mute) strcpy(pct, "Muted");
-    else ksnprintf(pct, sizeof(pct), "%u%%", (unsigned)((a->volume * 100ull + 32768) / 65536));
+    else snprintf(pct, sizeof(pct), "%u%%", (unsigned)((a->volume * 100ull + 32768) / 65536));
     GdiTextT(x + w - 16 - GdiTextW(pct), y + 14, pct, UI_TEXT2);
 }
 
 /* A click at @dx on a row of device @a: on its slider, set its volume
  * there; elsewhere, make it the default */
-static void sound_row_click(bool capture, const AudioDevice *a, int dx, int w)
+static void sound_row_click(bool capture, const SysSound *a, int dx, int w)
 {
     int sx = slider_x(0, w);
     if (dx >= sx - 8 && dx <= sx + SOUND_SLIDER + 8) {
         int v = dx - sx;
         v = v < 0 ? 0 : v > SOUND_SLIDER ? SOUND_SLIDER : v;
         UINT32 vol = (UINT32)((UINT64)v * 65536 / SOUND_SLIDER);
-        AudioSetMaster(capture, a->id, vol, vol, false);
-        kprintf("[SETTINGS] %s volume %u%%\n", a->name, (unsigned)((vol * 100ull + 32768) / 65536));
+        SysSoundVolume(capture, a->id, vol);
+        UiLog("[SETTINGS] %s volume %u%%\n", a->name, (unsigned)((vol * 100ull + 32768) / 65536));
         return;
     }
-    AudioSetDefault(capture, a->id);
+    SysSoundDefault(capture, a->id);
 }
 
 static int page_sound(Settings *st, int x, int y, int w)
@@ -482,40 +508,34 @@ static void sound_click(int dx, int dy, int w)
 
 static int page_storage(int x, int y, int w)
 {
-    uint64_t total, free_p, used;
-    pmm_stats(&total, &free_p, &used);
-    UINT64 bytes = 0;
-    int files = 0;
-    ramdisk_usage(RamfsRoot(), &bytes, &files);
-    char a[64], b[64];
+    U64 total, used;
+    NovaSysDisk d;
+    SysMemory(&total, &used);
+    SysDisk(&d);
+    char a[128], b[64];
 
     GdiRoundRect(RECT(x, y, w, 92), 8, UI_CARD, GDI_TRANSPARENT);
     GdiTextBold(x + 16, y + 14, "Memory (RAM)", UI_TEXT);
-    ksnprintf(a, sizeof(a), "%u MB used of %u MB", (unsigned)(used * 4 / 1024),
-              (unsigned)(total * 4 / 1024));
+    snprintf(a, sizeof(a), "%u MB used of %u MB", (unsigned)(used >> 20), (unsigned)(total >> 20));
     GdiTextT(x + 16, y + 38, a, UI_TEXT2);
     bar(x + 16, y + 66, w - 32, used, total);
     y += 108;
 
     GdiRoundRect(RECT(x, y, w, 92), 8, UI_CARD, GDI_TRANSPARENT);
     GdiTextBold(x + 16, y + 14, "Local Disk (C:)", UI_TEXT);
-    AppFormatSize(bytes, b, sizeof(b));
-    char where[40];
-    PersistWhere(where, sizeof(where));
-    UINT64 dfree, dtotal;
-    bool space = PersistSpace(&dfree, &dtotal);
-    if (PersistDirect() && space) {                          /* (C: is the volume itself: docs/design/disk-c.md) */
-        char u[24], t[24];
-        AppFormatSize(dtotal - dfree, u, sizeof(u));
-        AppFormatSize(dtotal, t, sizeof(t));
-        ksnprintf(a, sizeof(a), "%s used of %s on %s", u, t, where);
-    } else if (PersistActive())
-        ksnprintf(a, sizeof(a), "%s in %d file%s; saved to disk %s", b, files, files == 1 ? "" : "s", where);
+    const char *files = d.files == 1 ? "" : "s";
+    AppFormatSize(d.direct ? d.total - d.free : d.bytes, b, sizeof(b));
+    if (d.direct) {                                          /* (C: is the volume itself: docs/design/disk-c.md) */
+        char t[24];
+        AppFormatSize(d.total, t, sizeof(t));
+        snprintf(a, sizeof(a), "%s used of %s on %s", b, t, d.where);
+    } else if (d.saved)
+        snprintf(a, sizeof(a), "%s in %u file%s; saved to disk %s", b, d.files, files, d.where);
     else
-        ksnprintf(a, sizeof(a), "%s in %d file%s; no disk found, reset on reboot", b, files, files == 1 ? "" : "s");
+        snprintf(a, sizeof(a), "%s in %u file%s; no disk found, reset on reboot", b, d.files, files);
     GdiTextT(x + 16, y + 38, a, UI_TEXT2);
-    if (space) bar(x + 16, y + 66, w - 32, dtotal - dfree, dtotal);   /* the disk's use */
-    else bar(x + 16, y + 66, w - 32, bytes, bytes + 1024 * 1024);
+    if (d.has_space) bar(x + 16, y + 66, w - 32, d.total - d.free, d.total);   /* the disk's use */
+    else bar(x + 16, y + 66, w - 32, d.bytes, d.bytes + 1024 * 1024);
     return y + 92;
 }
 
@@ -524,6 +544,36 @@ static int page_storage(int x, int y, int w)
 #define NET_FIELDS  5
 #define NET_CHIP_W  168
 #define NET_BOX_W   200
+
+/* An IPv4 address in network byte order, as NovaAdapter has them */
+static void ip_text(UINT32 ip, char *out, int cap)
+{
+    const UINT8 *b = (const UINT8 *)&ip;
+    snprintf(out, (size_t)cap, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+}
+
+static bool ip_parse(const char *s, UINT32 *ip)
+{
+    UINT8 b[4];
+    for (int i = 0; i < 4; i++) {
+        unsigned v = 0;
+        int n = 0;
+        while (*s >= '0' && *s <= '9' && n < 3) { v = v * 10 + (unsigned)(*s++ - '0'); n++; }
+        if (!n || v > 255 || *s != (i < 3 ? '.' : '\0')) return false;
+        if (i < 3) s++;
+        b[i] = (UINT8)v;
+    }
+    memcpy(ip, b, 4);
+    return true;
+}
+
+enum { NET_CONFIGURED = 1, NET_LINK = 2, NET_PRESENT = 4 };    /* NovaAdapter.flags */
+static bool net_dhcp6(const NovaAdapter *a)                     /* a DHCPv6 lease is held */
+{
+    for (int i = 0; i < 16; i++) if (a->dhcp6_server[i]) return true;
+    return false;
+}
+
 static const char *const g_net_labels[NET_FIELDS] = {
     "IP address", "Subnet mask", "Gateway", "Preferred DNS", "Alternate DNS"
 };
@@ -577,18 +627,19 @@ static int net_form(Settings *st, int x, int y, int w)
 
 static void net_begin_edit(Settings *st)
 {
-    NetStatus ns;
-    NetConfig c;
-    NetGetStatus(&ns);
-    NetGetConfig(&c);
+    NovaAdapter ns;
+    NovaNetConfig c;
+    SysAdapter(&ns);
+    SysNetConfig(&c);
+    bool up = ns.flags & NET_CONFIGURED;
     memset(st->net_text, 0, sizeof(st->net_text));
-    st->net_manual = c.manual_ip;
-    UINT32 ip = c.manual_ip ? c.ip : ns.configured ? ns.ip : 0;      /* (start from what is in use) */
-    UINT32 v[NET_FIELDS] = { ip, c.manual_ip ? c.mask : ns.configured ? ns.mask : 0,
-                             c.manual_ip ? c.gw : ns.configured ? ns.gw : 0,
+    st->net_manual = c.manual_ip != 0;
+    UINT32 ip = c.manual_ip ? c.ip : up ? ns.ip : 0;      /* (start from what is in use) */
+    UINT32 v[NET_FIELDS] = { ip, c.manual_ip ? c.mask : up ? ns.mask : 0,
+                             c.manual_ip ? c.gw : up ? ns.gw : 0,
                              c.manual_dns ? c.dns[0] : 0, c.manual_dns ? c.dns[1] : 0 };
     for (int f = 0; f < NET_FIELDS; f++)
-        if (v[f]) NetFormatIp(v[f], st->net_text[f], sizeof(st->net_text[f]));
+        if (v[f]) ip_text(v[f], st->net_text[f], sizeof(st->net_text[f]));
     st->net_focus = st->net_manual ? 0 : 3;
     st->net_err[0] = '\0';
     st->net_edit = true;
@@ -596,12 +647,13 @@ static void net_begin_edit(Settings *st)
 
 static void net_save(Settings *st)
 {
-    NetConfig c = { 0 };
+    NovaNetConfig c;
+    memset(&c, 0, sizeof(c));
     UINT32 v[NET_FIELDS] = { 0 };
     for (int f = 0; f < NET_FIELDS; f++) {
         if (!net_shown(st, f) || !st->net_text[f][0]) continue;
-        if (!NetParseIp(st->net_text[f], &v[f])) {
-            ksnprintf(st->net_err, sizeof(st->net_err), "The %s is not a valid IPv4 address.", g_net_labels[f]);
+        if (!ip_parse(st->net_text[f], &v[f])) {
+            snprintf(st->net_err, sizeof(st->net_err), "The %s is not a valid IPv4 address.", g_net_labels[f]);
             st->net_focus = f;
             return;
         }
@@ -610,15 +662,17 @@ static void net_save(Settings *st)
     c.ip = v[0]; c.mask = v[1]; c.gw = v[2];
     c.dns[0] = v[3]; c.dns[1] = v[4];
     c.manual_dns = v[3] || v[4] || c.manual_ip;
-    if (NetSetConfig(&c, st->net_err, sizeof(st->net_err))) st->net_edit = false;
+    int r = SysSetNetConfig(&c);
+    if (!r) { st->net_edit = false; return; }
+    snprintf(st->net_err, sizeof(st->net_err), "%s", r > 0 ? c.err : "Only an administrator can change the IP settings.");
 }
 
 static bool net_mouse(Settings *st, int x, int y, int w, int mx, int my)
 {
     if (!st->net_edit) {
-        NetStatus ns;
-        NetGetStatus(&ns);
-        if (ns.present && UiHit(r_net_edit(x, y, w), mx, my)) { net_begin_edit(st); return true; }
+        NovaAdapter ns;
+        SysAdapter(&ns);
+        if ((ns.flags & NET_PRESENT) && UiHit(r_net_edit(x, y, w), mx, my)) { net_begin_edit(st); return true; }
         return false;
     }
     for (int i = 0; i < 2; i++)
@@ -655,71 +709,77 @@ static void net_key(Settings *st, const KeyEvent *k)
 
 static int page_network(Settings *st, int x, int y, int w)
 {
-    NetStatus ns;
-    NetGetStatus(&ns);
-    char mac[24], ip[20], mask[20], gw[20], dns[48], d2[20];
+    NovaAdapter ns;
+    NovaNetConfig cfg;
+    NovaSysInfo info;
+    SysAdapter(&ns);
+    SysNetConfig(&cfg);
+    SysInfo(&info);
+    bool present = ns.flags & NET_PRESENT, link = ns.flags & NET_LINK, up = ns.flags & NET_CONFIGURED, dhcp6 = net_dhcp6(&ns);
+    char mac[24], ip[20], mask[20], gw[20], dns[160];
     int top = y;
 
     GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
     GdiTextBold(x + 16, y + 14, "Ethernet", UI_TEXT);
-    const char *state = !ns.present ? "No network adapter found" :
-                        !ns.link ? "Disconnected (no link)" :
-                        !ns.configured && ns.dhcp6 ? "Connected (IPv6, DHCPv6)" :
-                        !ns.configured ? "Connecting (waiting for DHCP)..." : "Connected";
-    GdiColor dot = ns.configured || ns.dhcp6 ? GDI_C(0x2E, 0xB8, 0x5C) :
-                   ns.link ? GDI_C(0xE8, 0xA8, 0x20) : GDI_C(0xD0, 0x40, 0x40);
+    const char *state = !present ? "No network adapter found" :
+                        !link ? "Disconnected (no link)" :
+                        !up && dhcp6 ? "Connected (IPv6, DHCPv6)" :
+                        !up ? "Connecting (waiting for DHCP)..." : "Connected";
+    GdiColor dot = up || dhcp6 ? GDI_C(0x2E, 0xB8, 0x5C) :
+                   link ? GDI_C(0xE8, 0xA8, 0x20) : GDI_C(0xD0, 0x40, 0x40);
     GdiRoundRect(RECT(x + 16, y + 44, 10, 10), 5, dot, GDI_TRANSPARENT);
     GdiTextT(x + 34, y + 40, state, UI_TEXT2);
-    if (ns.present && !st->net_edit) UiButton(r_net_edit(x, y, w), "Edit", false);
-    if (ns.present && st->net_edit) return net_form(st, x, top, w);
+    if (present && !st->net_edit) UiButton(r_net_edit(x, y, w), "Edit", false);
+    if (present && st->net_edit) return net_form(st, x, top, w);
     y += 88;
-    if (!ns.present) {
+    if (!present) {
         GdiTextT(x, y, "Plug in a network cable, or add a network adapter (Device Manager lists the ones found).",
                  UI_TEXT2);
         return y + GDI_FONT_H;
     }
 
-    ksnprintf(mac, sizeof(mac), "%02X-%02X-%02X-%02X-%02X-%02X", ns.mac[0], ns.mac[1],
+    snprintf(mac, sizeof(mac), "%02X-%02X-%02X-%02X-%02X-%02X", ns.mac[0], ns.mac[1],
               ns.mac[2], ns.mac[3], ns.mac[4], ns.mac[5]);
     row(x, y, w, "Adapter", ns.adapter);          y += 50;
     row(x, y, w, "Physical address (MAC)", mac);  y += 50;
     for (int i = 0; i < ns.ip6_count; i++) {                  /* the DHCPv6 lease (RFC 8415) */
         if (!ns.ip6_dhcp[i]) continue;
-        NetIp a6 = { .v6 = true };
-        char text[48];
-        memcpy(a6.a, ns.ip6[i], 16);
-        NetFormatAddr(&a6, text, sizeof(text));
+        char text[64];
+        SysIp6Text(ns.ip6[i], text, sizeof(text));
         row(x, y, w, "IPv6 address (DHCPv6)", text); y += 50;
     }
-    if (ns.dhcp6) {
+    if (dhcp6) {
         char lease[64];
         if (ns.dhcp6_valid == 0xFFFFFFFFu) strcpy(lease, "Does not expire");
         else {
             UINT32 left = ns.dhcp6_valid > ns.dhcp6_age ? ns.dhcp6_valid - ns.dhcp6_age : 0;
-            ksnprintf(lease, sizeof(lease), "Expires in %u min %u s (renewed before then)", (unsigned)(left / 60), (unsigned)(left % 60));
+            snprintf(lease, sizeof(lease), "Expires in %u min %u s (renewed before then)", (unsigned)(left / 60), (unsigned)(left % 60));
         }
         row(x, y, w, "DHCPv6 lease", lease); y += 50;
     }
     if (ns.dns_suffix[0]) { row(x, y, w, "DNS suffix search list", ns.dns_suffix); y += 50; }
-    if (!ns.configured) return y - 6;
-    NetFormatIp(ns.ip, ip, sizeof(ip));
-    NetFormatIp(ns.mask, mask, sizeof(mask));
-    NetFormatIp(ns.gw, gw, sizeof(gw));
-    if (ns.dns[0]) NetFormatIp(ns.dns[0], dns, sizeof(dns));
-    else strcpy(dns, "None");
-    if (ns.dns[1]) {
-        NetFormatIp(ns.dns[1], d2, sizeof(d2));
-        strcat(dns, ", ");
-        strcat(dns, d2);
+    if (!up) return y - 6;
+    ip_text(ns.ip, ip, sizeof(ip));
+    ip_text(ns.mask, mask, sizeof(mask));
+    ip_text(ns.gw, gw, sizeof(gw));
+    dns[0] = '\0';
+    for (int i = 0; i < ns.dns_count && i < 3; i++) {
+        char one[64];
+        UINT32 v4;
+        memcpy(&v4, ns.dns[i], 4);
+        if (ns.dns_v6[i]) SysIp6Text(ns.dns[i], one, sizeof(one));
+        else ip_text(v4, one, sizeof(one));
+        size_t n = strlen(dns);
+        snprintf(dns + n, sizeof(dns) - n, "%s%s", n ? ", " : "", one);
     }
-    row(x, y, w, ns.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);  y += 50;
+    if (!dns[0]) strcpy(dns, "None");
+    row(x, y, w, cfg.manual_ip ? "IPv4 address (manual)" : "IPv4 address (DHCP)", ip);  y += 50;
     row(x, y, w, "Subnet mask", mask);            y += 50;
     row(x, y, w, "Default gateway", ns.gw ? gw : "None"); y += 50;
-    row(x, y, w, ns.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
+    row(x, y, w, cfg.manual_dns ? "DNS servers (manual)" : "DNS servers", dns); y += 50;
     char roots[48];
-    int imported, n = NetRootCount(&imported);
-    if (imported) ksnprintf(roots, sizeof(roots), "%d (%d imported)", n, imported);
-    else          ksnprintf(roots, sizeof(roots), "%d (Mozilla CA list)", n);
+    if (info.roots_imported) snprintf(roots, sizeof(roots), "%u (%u imported)", info.roots, info.roots_imported);
+    else                     snprintf(roots, sizeof(roots), "%u (Mozilla CA list)", info.roots);
     row(x, y, w, "Trusted root certificates (HTTPS)", roots);
     return y + 44;
 }
@@ -729,7 +789,7 @@ static int page_network(Settings *st, int x, int y, int w)
  * (a click, or Up and Down), type its passphrase if it is secured (on a
  * WPA2-Enterprise network a user name and password, or nothing to sign in
  * with the certificate in the personal store), then Connect (or Enter).  Scans and connections run in the background
- * through NovaOS's WDI upper edge (kernel/nt/wdi.c), as netsh wlan's do.
+ * (novasettings/radio.c), through the calls netsh wlan makes.
  * Layout shared by set_paint + set_mouse. */
 #define WIFI_ROW_H   56
 #define WIFI_SHOWN   6
@@ -737,13 +797,13 @@ static int page_network(Settings *st, int x, int y, int w)
 #define WIFI_FIELD_H 40              /* (an Enterprise network's user name box, above its password) */
 static GdiRect r_wifi_refresh(int x, int y, int w)    { return RECT(x + w - 16 - 96, y + 20, 96, 32); }
 static GdiRect r_wifi_disconnect(int x, int y, int w) { return RECT(x + w - 16 - 96 - 12 - 120, y + 20, 120, 32); }
-static bool wifi_secured(const WlanBss *b) { return b->privacy || b->rsn_len; }
-/* WPA2- or WPA3-Enterprise only (802.1X, AKM 1 or 5, without PSK or SAE): a user name
+static bool wifi_secured(const NovaWlanBss *b) { return b->security != NOVAWLAN_OPEN; }
+/* WPA2- or WPA3-Enterprise (802.1X): a user name
  * and password (PEAP), or neither when a certificate is in the personal
  * store (EAP-TLS) */
-static bool wifi_enterprise(const WlanBss *b)
+static bool wifi_enterprise(const NovaWlanBss *b)
 {
-    return (b->akms & ((1u << 1) | (1u << 5))) && !(b->akms & ((1u << 2) | (1u << 8)));
+    return b->security == NOVAWLAN_ENTERPRISE || b->security == NOVAWLAN_WPA3_ENTERPRISE;
 }
 static bool wifi_sel_enterprise(const Settings *st)
 {
@@ -771,34 +831,41 @@ static GdiRect r_wifi_connect(const Settings *st, int x, int y, int w)
 
 static void wifi_scan(Settings *st)
 {
-    if (st->wifi_job || !WlanCount()) return;
-    if (WlanScanStart(0)) st->wifi_job = 1;
+    if (st->wifi_job || !st->wifi_have) return;
+    if (SysWlanScan()) st->wifi_job = 1;
 }
 
 static void wifi_connect(Settings *st)
 {
     if (st->wifi_job || st->wifi_sel < 0 || st->wifi_sel >= st->wifi_n) return;
-    const WlanBss *b = &st->wifi_bss[st->wifi_sel];
+    const NovaWlanBss *b = &st->wifi_bss[st->wifi_sel];
     bool ent = wifi_enterprise(b);
     if (ent && st->wifi_key[0] && !st->wifi_user[0]) {          /* (PEAP: both) */
-        ksnprintf(st->wifi_note, sizeof(st->wifi_note), "Type your user name for \"%s\".", b->ssid);
+        snprintf(st->wifi_note, sizeof(st->wifi_note), "Type your user name for \"%s\".", b->ssid);
         st->wifi_field = 0;
         return;
     }
-    if (ent && !st->wifi_key[0] && !NetPersonalCount()) {       /* (EAP-TLS needs a certificate) */
-        ksnprintf(st->wifi_note, sizeof(st->wifi_note), "Type your user name and password for \"%s\", or import "
+    if (ent && !st->wifi_key[0] && !st->wifi_personal) {       /* (EAP-TLS needs a certificate) */
+        snprintf(st->wifi_note, sizeof(st->wifi_note), "Type your user name and password for \"%s\", or import "
                   "your certificate (certutil -importpfx).", b->ssid);
         return;
     }
     if (wifi_secured(b) && !ent && !st->wifi_key[0]) {
-        ksnprintf(st->wifi_note, sizeof(st->wifi_note), "Type the network security key for \"%s\".", b->ssid);
+        snprintf(st->wifi_note, sizeof(st->wifi_note), "Type the network security key for \"%s\".", b->ssid);
         return;
     }
     strcpy(st->wifi_ssid, b->ssid);
     /* (Enterprise: a user name with a password signs in with PEAP; a user
      * name alone, or nothing, with that user's or the newest certificate) */
-    if (!WlanConnectStartAs(0, st->wifi_ssid, wifi_secured(b) ? st->wifi_key : NULL,
-                            ent && st->wifi_user[0] ? st->wifi_user : NULL)) {
+    NovaWlanConnect c;
+    memset(&c, 0, sizeof(c));
+    strcpy(c.ssid, st->wifi_ssid);
+    if (wifi_secured(b)) strcpy(c.key, st->wifi_key);
+    if (ent) strcpy(c.user, st->wifi_user);
+    c.eap = !ent ? NOVAWLAN_EAP_NONE : c.key[0] ? NOVAWLAN_EAP_PEAP : NOVAWLAN_EAP_TLS;
+    bool started = SysWlanConnect(&c);
+    memset(&c, 0, sizeof(c));
+    if (!started) {
         strcpy(st->wifi_note, "The wireless adapter is busy; try again.");
         return;
     }
@@ -810,7 +877,7 @@ static void wifi_connect(Settings *st)
 static void wifi_disconnect(Settings *st)
 {
     if (st->wifi_job) return;
-    if (WlanConnectStart(0, NULL, NULL)) { st->wifi_job = 3; st->wifi_note[0] = '\0'; }
+    if (SysWlanDisconnect()) { st->wifi_job = 3; st->wifi_note[0] = '\0'; }
 }
 
 /* A background scan or connection finished: true if the page changed */
@@ -818,52 +885,51 @@ static bool wifi_poll(Settings *st)
 {
     if (st->wifi_job == 1) {
         int n;
-        UINT32 status;
-        if (!WlanScanDone(st->wifi_bss, WLAN_MAX_BSS, &n, &status)) return false;
+        if (!SysWlanDone(&n)) return false;
         char chosen[33] = "";
         if (st->wifi_sel >= 0 && st->wifi_sel < st->wifi_n) strcpy(chosen, st->wifi_bss[st->wifi_sel].ssid);
-        st->wifi_n = n < 0 ? 0 : n;
+        st->wifi_n = n < 0 ? 0 : n < NOVAWLAN_MAX_BSS ? n : NOVAWLAN_MAX_BSS;
+        memcpy(st->wifi_bss, SysWlanFound(), (size_t)st->wifi_n * sizeof(st->wifi_bss[0]));
         st->wifi_sel = -1;
         for (int i = 0; i < st->wifi_n; i++) if (chosen[0] && !strcmp(st->wifi_bss[i].ssid, chosen)) st->wifi_sel = i;
-        if (n < 0) ksnprintf(st->wifi_note, sizeof(st->wifi_note), "The scan failed (0x%08x).", status);
-        kprintf("[SETTINGS] Wi-Fi: %d network(s) found\n", st->wifi_n);
+        if (n < 0) strcpy(st->wifi_note, "The scan failed.");
+        UiLog("[SETTINGS] Wi-Fi: %d network(s) found\n", st->wifi_n);
         st->wifi_job = 0;
         st->wifi_scanned = true;
         return true;
     }
     if (st->wifi_job == 2 || st->wifi_job == 3) {
         int r;
-        UINT32 status;
-        if (!WlanConnectDone(&r, &status)) return false;
+        if (!SysWlanDone(&r)) return false;
         const char *s = st->wifi_ssid;
         switch (r) {
-        case WLAN_OK:
-            if (st->wifi_job == 2) kprintf("[SETTINGS] Wi-Fi: connected to %s\n", s);
-            else kprintf("[SETTINGS] Wi-Fi: disconnected\n");
+        case NOVAWLAN_OK:
+            if (st->wifi_job == 2) UiLog("[SETTINGS] Wi-Fi: connected to %s\n", s);
+            else UiLog("[SETTINGS] Wi-Fi: disconnected\n");
             st->wifi_note[0] = '\0';
             st->wifi_sel = -1;
             break;
-        case WLAN_NO_NETWORK:  ksnprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" is not in range now.", s); break;
-        case WLAN_BAD_KEY:     ksnprintf(st->wifi_note, sizeof(st->wifi_note),
+        case NOVAWLAN_NO_NETWORK:  snprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" is not in range now.", s); break;
+        case NOVAWLAN_BAD_KEY:     snprintf(st->wifi_note, sizeof(st->wifi_note),
                                          "The network security key isn't correct: \"%s\" did not accept it.", s); break;
-        case WLAN_KEY_FORMAT:  strcpy(st->wifi_note, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal "
+        case NOVAWLAN_KEY_FORMAT:  strcpy(st->wifi_note, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal "
                                                      "digits; a WPA3 password 8 to 63 characters."); break;
-        case WLAN_NEEDS_KEY:   ksnprintf(st->wifi_note, sizeof(st->wifi_note), "Type the network security key for \"%s\".", s);
+        case NOVAWLAN_NEEDS_KEY:   snprintf(st->wifi_note, sizeof(st->wifi_note), "Type the network security key for \"%s\".", s);
                                break;
-        case WLAN_UNSUPPORTED: ksnprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" uses security NovaOS does not "
+        case NOVAWLAN_UNSUPPORTED: snprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" uses security NovaOS does not "
                                          "support yet (WEP, WPA or WPA3-Enterprise 192-bit).", s); break;
-        case WLAN_NEEDS_USER:  ksnprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" is an Enterprise network: type your "
+        case NOVAWLAN_NEEDS_USER:  snprintf(st->wifi_note, sizeof(st->wifi_note), "\"%s\" is an Enterprise network: type your "
                                          "user name and password, or import your certificate (certutil -importpfx).", s);
                                break;
-        case WLAN_NO_CERT:     ksnprintf(st->wifi_note, sizeof(st->wifi_note), "There is no certificate for that user "
+        case NOVAWLAN_NO_CERT:     snprintf(st->wifi_note, sizeof(st->wifi_note), "There is no certificate for that user "
                                          "in the personal store: type the password too, or import the certificate."); break;
-        case WLAN_UNTRUSTED:   ksnprintf(st->wifi_note, sizeof(st->wifi_note), "The sign-in server of \"%s\" has a "
+        case NOVAWLAN_UNTRUSTED:   snprintf(st->wifi_note, sizeof(st->wifi_note), "The sign-in server of \"%s\" has a "
                                          "certificate from a root that is not trusted.", s); break;
-        case WLAN_CERT_REFUSED: ksnprintf(st->wifi_note, sizeof(st->wifi_note), "The sign-in server of \"%s\" did not "
+        case NOVAWLAN_CERT_REFUSED: snprintf(st->wifi_note, sizeof(st->wifi_note), "The sign-in server of \"%s\" did not "
                                           "accept your certificate.", s); break;
-        default:               ksnprintf(st->wifi_note, sizeof(st->wifi_note), "Can't connect to \"%s\" (0x%08x).", s, status);
+        default:               snprintf(st->wifi_note, sizeof(st->wifi_note), "Can't connect to \"%s\".", s);
         }
-        if (r != WLAN_OK) kprintf("[SETTINGS] Wi-Fi: %s\n", st->wifi_note);
+        if (r != NOVAWLAN_OK) UiLog("[SETTINGS] Wi-Fi: %s\n", st->wifi_note);
         st->wifi_job = 0;
         return true;
     }
@@ -882,16 +948,18 @@ static void wifi_bars(int x, int y, UINT32 q)
 
 static int page_wifi(Settings *st, int x, int y, int w)
 {
-    bool have = WlanCount() > 0;
-    if (have) WlanPeekInfo(0, &st->wifi_info);
-    const WlanInfo info = st->wifi_info;
+    NovaSysInfo sys;
+    SysInfo(&sys);
+    st->wifi_personal = (int)sys.personal;
+    bool have = st->wifi_have = SysWlan(&st->wifi_info);
+    const NovaWlanIf info = st->wifi_info;
     GdiRoundRect(RECT(x, y, w, 72), 8, UI_CARD, GDI_TRANSPARENT);
     GdiTextBold(x + 16, y + 14, have && info.description[0] ? info.description : "Wi-Fi", UI_TEXT);
-    char state[96];
+    char state[128];
     if (!have) strcpy(state, "No Wi-Fi adapter found");
-    else if (st->wifi_job == 2) ksnprintf(state, sizeof(state), "Connecting to %s...", st->wifi_ssid);
+    else if (st->wifi_job == 2) snprintf(state, sizeof(state), "Connecting to %s...", st->wifi_ssid);
     else if (st->wifi_job == 3) strcpy(state, "Disconnecting...");
-    else if (info.connected) ksnprintf(state, sizeof(state), "Connected to %s (%s)", info.bss.ssid, info.bss.auth);
+    else if (info.connected) snprintf(state, sizeof(state), "Connected to %s (%s)", info.bss.ssid, info.bss.auth);
     else if (st->wifi_job == 1) strcpy(state, "Looking for networks...");
     else strcpy(state, "Not connected");
     GdiColor dot = !have ? GDI_C(0xD0, 0x40, 0x40) : info.connected ? GDI_C(0x2E, 0xB8, 0x5C) : GDI_C(0xE8, 0xA8, 0x20);
@@ -910,14 +978,14 @@ static int page_wifi(Settings *st, int x, int y, int w)
         if (!st->wifi_note[0]) return y + 96 + GDI_FONT_H;
     }
     for (int i = 0; i < n; i++) {
-        const WlanBss *b = &st->wifi_bss[i];
+        const NovaWlanBss *b = &st->wifi_bss[i];
         int ry = wifi_row_y(st, y, i);
         bool sel = i == st->wifi_sel, here = info.connected && !strcmp(info.bss.ssid, b->ssid);
         GdiRoundRect(RECT(x, ry, w, WIFI_ROW_H - 8 + (sel ? wifi_form_h(st) : 0)), 8, sel ? UI_HOVER : UI_CARD, GDI_TRANSPARENT);
         wifi_bars(x + 16, ry + 12, b->quality);
         GdiTextBold(x + 52, ry + 6, b->ssid[0] ? b->ssid : "(hidden network)", UI_TEXT);
         char line[128];
-        ksnprintf(line, sizeof(line), "%s%s  -  Signal %u%%  -  %s GHz, channel %u", here ? "Connected  -  " : "",
+        snprintf(line, sizeof(line), "%s%s  -  Signal %u%%  -  %s GHz, channel %u", here ? "Connected  -  " : "",
                   wifi_secured(b) ? b->auth : "Open", b->quality,
                   b->band == 1 ? "2.4" : b->band == 2 ? "5" : "6", b->channel);
         GdiTextT(x + 52, ry + 26, line, UI_TEXT2);
@@ -943,7 +1011,7 @@ static int page_wifi(Settings *st, int x, int y, int w)
             dots[kl] = '\0';
             if (kl) GdiTextT(k.x + 10, k.y + (k.h - GDI_FONT_H) / 2, dots, UI_TEXT);
             else GdiTextT(k.x + 10, k.y + (k.h - GDI_FONT_H) / 2,
-                          !ent ? "Network security key" : NetPersonalCount() ? "Password (none: sign in with your certificate)"
+                          !ent ? "Network security key" : st->wifi_personal ? "Password (none: sign in with your certificate)"
                                                                          : "Password", UI_TEXT2);
             if (focus) GdiFillRect(RECT(k.x + 10 + GdiTextW(dots) + 1, k.y + 7, 2, k.h - 14), UI_ACCENT);
         }
@@ -952,7 +1020,7 @@ static int page_wifi(Settings *st, int x, int y, int w)
     int ny = n ? wifi_row_y(st, y, n) + 4 : y + 96 + 24;
     if (st->wifi_n > WIFI_SHOWN) {
         char more[64];
-        ksnprintf(more, sizeof(more), "and %d more", st->wifi_n - WIFI_SHOWN);
+        snprintf(more, sizeof(more), "and %d more", st->wifi_n - WIFI_SHOWN);
         GdiTextT(x + 16, ny, more, UI_TEXT2);
         ny += 24;
     }
@@ -973,7 +1041,7 @@ static void wifi_choose(Settings *st, int i)
 
 static void wifi_mouse(Settings *st, int x, int y, int w, int mx, int my)
 {
-    if (!WlanCount()) return;
+    if (!st->wifi_have) return;
     if (UiHit(r_wifi_refresh(x, y, w), mx, my)) { wifi_scan(st); return; }
     bool connected = st->wifi_info.connected;
     if (connected && UiHit(r_wifi_disconnect(x, y, w), mx, my)) { wifi_disconnect(st); return; }
@@ -1018,8 +1086,9 @@ static void current_locale(char *out, int cap);
 static bool tick_time_language(Settings *st)                  /* intl.exe has written the choice */
 {
     char cur[32];
+    if (!PageEvery(&st->looked, 50)) return false;
     current_locale(cur, sizeof(cur));
-    int tz = TzCurrent(), kbd = KbdCurrent();
+    int tz = SysZoneCurrent(), kbd = SysKeyboardCurrent();
     if (!strcmp(cur, st->locale) && tz == st->tz && kbd == st->kbd) return false;
     strcpy(st->locale, cur);
     st->tz = tz;
@@ -1027,15 +1096,13 @@ static bool tick_time_language(Settings *st)                  /* intl.exe has wr
     return true;
 }
 
-static bool tick_thumbs(Settings *st)                         /* wallpaper thumbnails made */
-{
-    UINT32 g = WallpaperThumbsGen();
-    if (g == st->thumbs_gen) return false;
-    st->thumbs_gen = g;
-    return true;
-}
+static bool tick_pictures(Settings *st) { (void)st; return PicturesTick(); }   /* thumbnails made, pictures added */
 
-static bool tick_printers(Settings *st) { return um_registry_generation() != st->prn_gen; }   /* added, named, removed... */
+static UINT32 prn_sig(void);
+static bool tick_printers(Settings *st)                      /* added, named, removed... */
+{
+    return PageEvery(&st->looked, 50) && prn_sig() != st->prn_sig;
+}
 
 static bool tick_sound(Settings *st)                          /* a device plugged in or out */
 {
@@ -1046,12 +1113,11 @@ static bool tick_sound(Settings *st)                          /* a device plugge
 
 static bool tick_wifi(Settings *st)                           /* the first scan; the adapter's state */
 {
-    if (!st->wifi_scanned && !st->wifi_job) { wifi_scan(st); return st->wifi_job != 0; }
-    UINT32 sig = WlanCount() ? 1u : 0;
-    if (sig && WlanPeekInfo(0, &st->wifi_info)) {
-        const WlanInfo *info = &st->wifi_info;
-        sig |= (info->connected ? 2u : 0) ^ ((UINT32)info->bss.quality << 2) ^ ((UINT32)info->bss.ssid[0] << 9);
-    } else if (sig) sig = st->sig;                            /* (busy: nothing new to show) */
+    if (!PageEvery(&st->looked, 50)) return false;
+    st->wifi_have = SysWlan(&st->wifi_info);
+    if (!st->wifi_scanned && !st->wifi_job && st->wifi_have) { wifi_scan(st); return st->wifi_job != 0; }
+    const NovaWlanIf *info = &st->wifi_info;
+    UINT32 sig = !st->wifi_have ? 0 : 1u ^ (info->connected ? 2u : 0) ^ (info->bss.quality << 2) ^ ((UINT32)(UINT8)info->bss.ssid[0] << 9);
     if (sig == st->sig) return false;
     st->sig = sig;
     return true;
@@ -1059,10 +1125,14 @@ static bool tick_wifi(Settings *st)                           /* the first scan;
 
 static bool tick_network(Settings *st)                        /* the connection's state */
 {
-    NetStatus ns;
-    NetGetStatus(&ns);
-    UINT32 sig = ns.ip ^ ns.gw ^ ns.dns[0] ^ (ns.link ? 1u : 0) ^ (ns.configured ? 2u : 0) ^ (ns.dhcp6 ? 4u : 0) ^
-                 ((UINT32)ns.ip6_count << 3) ^ (ns.dhcp6_valid - ns.dhcp6_age) / 60 << 6 ^ (ns.present ? 1u << 30 : 0);
+    NovaAdapter ns;
+    if (!PageEvery(&st->looked, 50)) return false;
+    SysAdapter(&ns);
+    ns.dhcp6_valid = (ns.dhcp6_valid - ns.dhcp6_age) / 60;     /* (its minutes, not its seconds) */
+    ns.dhcp6_age = 0;
+    memset(ns.ip6_valid, 0, sizeof(ns.ip6_valid));
+    memset(ns.ip6_pref, 0, sizeof(ns.ip6_pref));
+    UINT32 sig = PageHash(0, &ns, sizeof(ns));
     if (sig == st->sig) return false;
     st->sig = sig;
     return true;
@@ -1071,9 +1141,11 @@ static bool tick_network(Settings *st)                        /* the connection'
 static bool tick_display(Settings *st)                        /* a monitor plugged in or out, a mode changed */
 {
     int mon = chosen(st);
-    DisplayMode m = DisplayHeadMode(mon);
-    UINT32 sig = (UINT32)GdiMonitorCount() ^ (UINT32)m.w << 4 ^ (UINT32)m.h << 17 ^ (UINT32)GdiMonitorScale(mon) << 28 ^
-                 (UINT32)GdiMonitorDpi(mon) << 20;
+    SysMonitor m = mon_at(mon);
+    int mw, mh;
+    SysHeadMode(mon, -1, &mw, &mh);
+    UINT32 sig = (UINT32)SysMonitors() ^ (UINT32)mw << 4 ^ (UINT32)mh << 17 ^ (UINT32)m.scale << 28 ^ (UINT32)m.dpi << 20 ^
+                 (UINT32)(m.x * 31 + m.y) << 8;
     if (sig == st->sig) return false;
     st->sig = sig;
     return true;
@@ -1082,7 +1154,7 @@ static bool tick_display(Settings *st)                        /* a monitor plugg
 /* System (its uptime and memory) each second; Storage every five */
 static bool tick_live(Settings *st, UINT32 every)
 {
-    UINT32 now = (UINT32)(sched_ticks() / 100 / every);
+    UINT32 now = (UINT32)(UiTicks() / 100 / every);
     if (now == st->live) return false;
     st->live = now;
     return true;
@@ -1103,20 +1175,14 @@ static bool tick_storage(Settings *st) { return tick_live(st, 5); }
 #define SET_CARD_H   76
 static const AppId g_preview_apps[] = { APP_EXPLORER, APP_TERMINAL, APP_SETTINGS, APP_FIREFOX, APP_PHOTOS, APP_NOTEPAD };
 
-static void hit(Settings *st, GdiRect r, GdiRect c, PHitKind kind, int i, RamNode *node)
+static void hit(Settings *st, GdiRect r, GdiRect c, PHitKind kind, int i, const char *path)
 {
     if (st->nhits >= PHITS_MAX || !GdiInClip(r)) return;     /* (parts scrolled out of view are not clickable) */
     PHit *h = &st->hits[st->nhits++];
     h->r = RECT(r.x - c.x, r.y - c.y, r.w, r.h);
     h->kind = kind;
     h->i = i;
-    h->path[0] = '\0';
-    if (node) {
-        char p[RAMFS_PATH_MAX];
-        RamfsPath(node, p, sizeof(p));
-        strncpy(h->path, p[1] == ':' ? p + 2 : p, sizeof(h->path) - 1);
-        h->path[sizeof(h->path) - 1] = '\0';
-    }
+    snprintf(h->path, sizeof(h->path), "%s", path ? path : "");
 }
 
 /* A card's frame: the active one outlined in the accent colour */
@@ -1127,17 +1193,43 @@ static void card(GdiRect r, bool active)
 }
 
 /* "name ...... in Downloads  [Add]" */
-static void add_row(Settings *st, GdiRect c, int x, int y, int w, RamNode *n, PHitKind kind)
+static void add_row(Settings *st, GdiRect c, int x, int y, int w, const char *path, PHitKind kind)
 {
     GdiRoundRect(RECT(x, y, w, ADD_ROW_H - 6), 6, UI_CARD, GDI_TRANSPARENT);
-    char where[RAMFS_PATH_MAX];
-    RamfsPath(n->parent, where, sizeof(where));
-    GdiTextT(x + 16, y + 11, n->name, UI_TEXT);
+    const char *name = UiFileName(path);
+    PicPath where;
+    snprintf(where, sizeof(where), "%.*s", (int)(name - path) - 1, path);
+    GdiTextT(x + 16, y + 11, name, UI_TEXT);
     GdiRect b = RECT(x + w - 8 - 80, y + 4, 80, ADD_ROW_H - 14);
     int ww = GdiTextW(where);
-    if (x + 16 + GdiTextW(n->name) + 24 < b.x - 16 - ww) GdiTextT(b.x - 16 - ww, y + 11, where, UI_TEXT2);
+    if (x + 16 + GdiTextW(name) + 24 < b.x - 16 - ww) GdiTextT(b.x - 16 - ww, y + 11, where, UI_TEXT2);
     UiButton(b, "Add", true);
-    hit(st, b, c, kind, 0, n);
+    hit(st, b, c, kind, 0, path);
+}
+
+/* The theme, the wallpaper's picture and the icon set the desktop shows
+ * (it keeps them in the registry) */
+#define PERSONALIZE "Software\\NovaOS\\Personalization"
+static int theme_now(void)
+{
+    char t[32];
+    if (SysRegText(true, PERSONALIZE, "Theme", t, sizeof(t)))
+        for (int i = 0; i < ThemeCount(); i++) if (!strcmp(ThemeName(i), t)) return i;
+    return THEME_AURORA;
+}
+static void picture_now(PicPath p)
+{
+    if (!SysRegText(true, "Control Panel\\Desktop", "Wallpaper", p, UI_PATH_MAX) || !p[0])
+        strcpy(p, "C:\\Windows\\Web\\Wallpaper\\Aurora-Sunrise.png");
+}
+
+/* A small picture of the desktop in theme @i */
+static void theme_preview(int i, GdiRect r, const char *picture)
+{
+    if (i != THEME_AURORA || !DrawThumb(picture, r)) ThemeDraw(i, r);
+    if (i == THEME_AURORA) GdiAlphaFill(r, THEME_PICTURE_TINT, THEME_PICTURE_SHADE);
+    int dw = r.w / 2, dh = r.h / 10 > 4 ? r.h / 10 : 4;       /* a tiny dock */
+    GdiRoundAlpha(RECT(r.x + (r.w - dw) / 2, r.y + r.h - dh - 4, dw, dh), dh / 2, GDI_C(0x1C, 0x1C, 0x20), 200);
 }
 
 static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
@@ -1145,13 +1237,14 @@ static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
     int top = y;
     GdiTextBold(x, y, "Theme", UI_TEXT);
     y += 26;
-    int n = DesktopThemeCount(), cw = (w - (n - 1) * 12) / n;
-    const char *cur = WallpaperCurrent();
+    int n = ThemeCount(), now = theme_now(), cw = (w - (n - 1) * 12) / n;
+    PicPath cur;
+    picture_now(cur);
     for (int i = 0; i < n; i++) {
         GdiRect r = RECT(x + i * (cw + 12), y, cw, THEME_CARD_H + 30);
-        card(r, i == DesktopTheme());
-        DesktopDrawThemePreview(i, RECT(r.x + 6, r.y + 6, cw - 12, THEME_CARD_H - 12));
-        GdiTextT(r.x + 10, r.y + THEME_CARD_H + 2, DesktopThemeName(i), UI_TEXT);
+        card(r, i == now);
+        theme_preview(i, RECT(r.x + 6, r.y + 6, cw - 12, THEME_CARD_H - 12), cur);
+        GdiTextT(r.x + 10, r.y + THEME_CARD_H + 2, ThemeName(i), UI_TEXT);
         hit(st, r, c, PH_THEME, i, NULL);
     }
     y += THEME_CARD_H + 30 + 22;
@@ -1159,28 +1252,26 @@ static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
     GdiTextBold(x, y, "Picture", UI_TEXT);
     GdiTextT(x + 80, y, "The Aurora theme with your picture  -  C:\\Windows\\Web\\Wallpaper", UI_TEXT2);
     y += 26;
-    RamNode *pics[64];
-    int np = WallpaperList(pics, 64);
+    const PicList *pics = Wallpapers();
+    int np = pics->n;
     int cols = w / 180 > PIC_COLS ? w / 180 : PIC_COLS;
     int pw = (w - (cols - 1) * 12) / cols, ph = pw * 9 / 16;
     for (int i = 0; i < np; i++) {
         GdiRect r = RECT(x + (i % cols) * (pw + 12), y + (i / cols) * (ph + 42), pw, ph + 30);
-        char path[RAMFS_PATH_MAX];
-        RamfsPath(pics[i], path, sizeof(path));
-        bool active = DesktopAurora() && !strcmp(path + 2, cur);
+        const char *path = pics->path[i];
+        bool active = now == THEME_AURORA && !strcmp(path, cur);
         card(r, active);
         GdiRect t = RECT(r.x + 5, r.y + 5, pw - 10, ph - 6);
-        if (!WallpaperDrawThumb(pics[i], t)) {
+        if (!DrawThumb(path, t)) {
             GdiRoundRect(t, 4, UI_HOVER, GDI_TRANSPARENT);
             GdiTextCenter(t.x, t.y + t.h / 2 - 8, t.w, "...", UI_TEXT2);
         }
         char label[48];
-        strncpy(label, pics[i]->name, sizeof(label) - 1);
-        label[sizeof(label) - 1] = '\0';
+        snprintf(label, sizeof(label), "%s", UiFileName(path));
         char *dot = strrchr(label, '.');
         if (dot) *dot = '\0';
         GdiTextT(r.x + 10, r.y + ph + 4, label, active ? UI_ACCENT : UI_TEXT);
-        hit(st, r, c, PH_PICTURE, 0, pics[i]);
+        hit(st, r, c, PH_PICTURE, 0, path);
     }
     if (!np) {
         GdiTextT(x, y, "No pictures in C:\\Windows\\Web\\Wallpaper.", UI_TEXT2);
@@ -1190,9 +1281,9 @@ static int background_tab(Settings *st, GdiRect c, int x, int y, int w)
 
     GdiTextBold(x, y, "Add a picture", UI_TEXT);
     y += 26;
-    RamNode *cand[16];
-    int nc = WallpaperCandidates(cand, 16);
-    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand[i], PH_ADD_PICTURE);
+    const PicList *cand = WallpaperCandidates();
+    int nc = cand->n;
+    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand->path[i], PH_ADD_PICTURE);
     if (!nc) {
         GdiTextT(x, y, "Save a PNG picture in Downloads, Pictures, Documents or Desktop to add it here.", UI_TEXT2);
         y += 26;
@@ -1206,27 +1297,28 @@ static int icons_tab(Settings *st, GdiRect c, int x, int y, int w)
     GdiTextBold(x, y, "Icon set", UI_TEXT);
     GdiTextT(x + 80, y, "Apps, folders and files  -  C:\\Windows\\Web\\Icons", UI_TEXT2);
     y += 26;
-    RamNode *sets[ICONSET_MAX];
-    int ns = IconSetList(sets, ICONSET_MAX);
+    const PicList *sets = IconSets();
+    int ns = sets->n;
+    char now[96];
+    SysRegText(true, PERSONALIZE, "IconSet", now, sizeof(now));
     int napps = (int)(sizeof(g_preview_apps) / sizeof(g_preview_apps[0]));
     for (int i = -1; i < ns; i++, y += SET_CARD_H + 10) {
-        RamNode *d = i < 0 ? NULL : sets[i];
-        const char *name = d ? d->name : "Built-in";
-        bool active = d ? !strcmp(IconSetCurrent(), d->name) : !IconSetCurrent()[0];
+        const char *d = i < 0 ? NULL : sets->path[i], *name = d ? UiFileName(d) : "Built-in";
+        bool active = d ? !strcmp(now, name) : !now[0];
         GdiRect r = RECT(x, y, w, SET_CARD_H);
         card(r, active);
         GdiTextBold(r.x + 16, r.y + 12, name, UI_TEXT);
         if (active) GdiTextT(r.x + 16, r.y + 36, "Active", UI_ACCENT);
         for (int k = 0; k < napps; k++)
-            IconSetDrawPreview(d, g_preview_apps[k], r.x + 160 + k * 56, r.y + 14, 48);
+            DrawSetIcon(d, g_preview_apps[k], r.x + 160 + k * 56, r.y + 14, 48);
         hit(st, r, c, PH_ICONSET, 0, d);
     }
     y += 12;
     GdiTextBold(x, y, "Add an icon set", UI_TEXT);
     y += 26;
-    RamNode *cand[12];
-    int nc = IconSetCandidates(cand, 12);
-    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand[i], PH_ADD_ICONSET);
+    const PicList *cand = IconSetCandidates();
+    int nc = cand->n;
+    for (int i = 0; i < nc; i++, y += ADD_ROW_H) add_row(st, c, x, y, w, cand->path[i], PH_ADD_ICONSET);
     if (!nc) {
         GdiTextT(x, y, "Save a folder of icons (terminal.ico, folder.ico, this-pc.ico, ...) in Downloads,", UI_TEXT2);
         GdiTextT(x, y + 20, "Documents, Desktop or Pictures to add it here.  docs/design/brand lists the names.", UI_TEXT2);
@@ -1254,17 +1346,14 @@ static void personalize_click(Settings *st, int x, int y)
     for (int i = 0; i < st->nhits; i++) {
         PHit *h = &st->hits[i];
         if (!UiHit(h->r, x, y)) continue;
-        RamNode *n = h->path[0] ? RamfsResolve(NULL, h->path) : NULL;
+        PicPath path;
         switch (h->kind) {
         case PH_TAB:         if (st->ptab != h->i) { st->ptab = h->i; UiScrollTo(&st->sb, 0); } break;
-        case PH_THEME:       DesktopSetTheme(h->i); break;
-        case PH_PICTURE:     DesktopSetPicture(h->path); break;
-        case PH_ADD_PICTURE: {
-            char path[RAMFS_PATH_MAX];
-            if (n && WallpaperInstall(n, path, sizeof(path))) DesktopSetPicture(path);
-            break; }
-        case PH_ICONSET:     IconSetChoose(n ? n->name : ""); break;
-        case PH_ADD_ICONSET: if (n) IconSetInstall(n); break;
+        case PH_THEME:       SysSetTheme((unsigned)h->i); break;
+        case PH_PICTURE:     SysSetPicture(h->path); break;
+        case PH_ADD_PICTURE: if (WallpaperInstall(h->path, path, sizeof(path))) SysSetPicture(path); break;
+        case PH_ICONSET:     SysSetIconSet(h->path[0] ? UiFileName(h->path) : ""); break;
+        case PH_ADD_ICONSET: if (IconSetInstall(h->path, path, sizeof(path))) SysSetIconSet(UiFileName(path)); break;
         default: break;                                  /* (Accounts' kinds) */
         }
         return;
@@ -1278,8 +1367,8 @@ static void personalize_click(Settings *st, int x, int y)
  * way.  "intl NAME" in the Terminal sets any of the Windows locales.
  * The time zone row's Change opens the first-boot setup's time zone page
  * (welcome.exe); tzutil /s NAME in the Terminal sets it too.  The keyboard
- * row's Change opens its keyboard layout page (wm/kbdlayout.c). */
-#define INTL_KEY "User\\" UM_USER_SID "\\Control Panel\\International"
+ * row's Change opens its keyboard layout page. */
+#define WELCOME "C:\\Windows\\System32\\welcome.exe"
 #define LOC_CHIP_W 184
 #define TZ_ROW_DY  (26 + 50 + 34)
 #define KBD_ROW_DY (TZ_ROW_DY + 52)
@@ -1301,7 +1390,7 @@ static const struct { const char *name, *label; } g_formats[] = {
 
 static void current_locale(char *out, int cap)
 {
-    if (!um_registry_get_sz(INTL_KEY, "LocaleName", out, cap) || !out[0]) strcpy(out, "en-US");
+    if (!SysRegText(true, "Control Panel\\International", "LocaleName", out, cap) || !out[0]) strcpy(out, "en-US");
 }
 
 static int loc_cols(int w)
@@ -1316,21 +1405,21 @@ static int page_time_language(int x, int y, int w)
     current_locale(cur, sizeof(cur));
     const char *label = cur;
     for (int i = 0; i < N_FORMATS; i++) if (!strcmp(g_formats[i].name, cur)) label = g_formats[i].label;
-    if (label != cur) ksnprintf(value, sizeof(value), "%s  (%s)", label, cur);
-    else ksnprintf(value, sizeof(value), "%s", cur);
+    if (label != cur) snprintf(value, sizeof(value), "%s  (%s)", label, cur);
+    else snprintf(value, sizeof(value), "%s", cur);
     int top = y;
     GdiTextBold(x, y, "Region", UI_TEXT);              y += 26;
     row(x, y, w, "Regional format", value);            y += 50;
     GdiTextT(x, y, "Dates, times, numbers and currency in programs started from now on", UI_TEXT2);
     GdiRoundRect(RECT(x, top + TZ_ROW_DY, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
     GdiTextT(x + 16, top + TZ_ROW_DY + 14, "Time zone", UI_TEXT);
-    const char *zone = TzAt(TzCurrent())->display;
+    const char *zone = SysZoneName(SysZoneCurrent());
     GdiRect b = r_tz_change(x, top, w);
     GdiTextT(b.x - 16 - GdiTextW(zone), top + TZ_ROW_DY + 14, zone, UI_TEXT2);
     UiButton(b, "Change", false);
     GdiRoundRect(RECT(x, top + KBD_ROW_DY, w, 44), 6, UI_CARD, GDI_TRANSPARENT);
     GdiTextT(x + 16, top + KBD_ROW_DY + 14, "Keyboard", UI_TEXT);
-    const char *layout = KbdName(KbdCurrent());
+    const char *layout = SysKeyboardName(SysKeyboardCurrent());
     b = r_kbd_change(x, top, w);
     GdiTextT(b.x - 16 - GdiTextW(layout), top + KBD_ROW_DY + 14, layout, UI_TEXT2);
     UiButton(b, "Change", false);
@@ -1351,11 +1440,7 @@ static int page_time_language(int x, int y, int w)
 
 static void set_locale(const char *name)
 {
-    RamNode *exe = RamfsResolve(NULL, "\\Windows\\System32\\intl.exe");
-    char cmd[48];
-    ksnprintf(cmd, sizeof(cmd), "intl %s", name);
-    if (!exe || !UmSpawnDetached(exe, cmd, exe->parent))
-        kprintf("[SETTINGS] Cannot start intl.exe: %s\n", exe ? "out of memory" : "not installed");
+    if (!SysRun("C:\\Windows\\System32\\intl.exe", name)) UiLog("[SETTINGS] Cannot start intl.exe\n");
 }
 
 /* -----------------------------------------------------------------------
@@ -1363,28 +1448,21 @@ static void set_locale(const char *name)
  * in: its picture, type, password), then "Other users": each with
  * "Change account type" and "Remove", and "Add account" (Windows' "Create
  * a user for this PC": name, password twice, Standard user or
- * Administrator).  Only an administrator changes other accounts (step
- * 33.2 asks for consent first).  The forms take the keyboard: Tab between
+ * Administrator).  Only an administrator changes other accounts.  The forms take the keyboard: Tab between
  * the fields, Enter to go on, Esc to cancel.  Clicks go by st->hits.
  * ----------------------------------------------------------------------- */
 enum { ACC_NONE, ACC_ADD, ACC_PASSWORD, ACC_PICTURE, ACC_TYPE, ACC_REMOVE };
 #define ACC_ROW_H 60
 
-static bool acc_me(UmAccount *a) { return um_account_get(um_session_rid(), a); }
-static bool acc_can_manage(void)
-{
-    UmAccount me;
-    return acc_me(&me) && (me.flags & UM_ACCT_ADMIN);
-}
+static bool acc_me(SysAccount *a) { return SysAccountGet(SysAccountMe(), a); }
 
-static const char *acc_type(const UmAccount *a) { return (a->flags & UM_ACCT_ADMIN) ? "Administrator" : "Standard user"; }
+static const char *acc_type(const SysAccount *a) { return a->admin ? "Administrator" : "Standard user"; }
 
 /* The account's picture (a PNG's thumbnail) or its initial in a circle */
-static void acc_avatar(const UmAccount *a, int x, int y, int size)
+static void acc_avatar(const SysAccount *a, int x, int y, int size)
 {
-    char pic[96];
-    RamNode *f = um_account_picture(a->rid, pic, sizeof(pic)) ? RamfsResolve(NULL, pic + 2) : NULL;
-    if (f && !f->dir && WallpaperDrawThumb(f, RECT(x, y, size, size))) return;
+    PicPath pic;
+    if (SysAccountPicture(a->rid, pic, sizeof(pic)) && DrawThumb(pic, RECT(x, y, size, size))) return;
     GdiFillCircle(x + size / 2, y + size / 2, size / 2, UI_ACCENT_BG);
     char ini[2] = { a->name[0] >= 'a' && a->name[0] <= 'z' ? (char)(a->name[0] - 32) : a->name[0], 0 };
     if (size >= 48) GdiTextLarge(x + (size - GdiTextLargeW(ini)) / 2, y + (size - GDI_LARGE_H) / 2, ini, GDI_WHITE);
@@ -1405,9 +1483,9 @@ static void acc_open(Settings *st, int form, UINT32 rid)
     st->acc_focus = 0;
     st->acc_err[0] = 0;
     st->acc_note[0] = 0;
-    UmAccount a;
-    st->acc_admin = form == ACC_TYPE && um_account_get(rid, &a) && (a.flags & UM_ACCT_ADMIN);
-    if (form == ACC_PASSWORD && um_account_get(rid, &a) && !a.password) st->acc_focus = 1;   /* (no current one to type) */
+    SysAccount a;
+    st->acc_admin = form == ACC_TYPE && SysAccountGet(rid, &a) && a.admin;
+    if (form == ACC_PASSWORD && SysAccountGet(rid, &a) && !a.password) st->acc_focus = 1;   /* (no current one to type) */
 }
 
 static void acc_close(Settings *st, const char *note)
@@ -1415,7 +1493,7 @@ static void acc_close(Settings *st, const char *note)
     acc_wipe(st);
     st->acc_form = ACC_NONE;
     st->acc_err[0] = 0;
-    ksnprintf(st->acc_note, sizeof(st->acc_note), "%s", note ? note : "");
+    snprintf(st->acc_note, sizeof(st->acc_note), "%s", note ? note : "");
 }
 
 /* The form's text fields: their labels, and whether one is shown */
@@ -1426,10 +1504,10 @@ static const char *acc_label(const Settings *st, int f)
 }
 static bool acc_field_shown(const Settings *st, int f)
 {
-    UmAccount a;
+    SysAccount a;
     if (st->acc_form == ACC_ADD) return true;
     if (st->acc_form != ACC_PASSWORD) return false;
-    return f || (um_account_get(st->acc_rid, &a) && a.password);
+    return f || (SysAccountGet(st->acc_rid, &a) && a.password);
 }
 static GdiRect acc_box(int x, int y, int w, int f) { return RECT(x + w - 16 - 260, y + 40 + f * 50 + 6, 260, 32); }
 
@@ -1439,53 +1517,54 @@ static void acc_status(UINT32 st, char *out, int cap, const char *name)
                       st == 0xC0000063u ? "There is already an account with that name." :
                       st == 0xC0000069u ? "This is the last administrator: another account has to be one first." :
                       st == 0xC0000022u ? "That account is signed in: sign it out first." :
+                      st == 0xC000006Au ? "The current password is incorrect." :
+                      st == 0xC0000061u ? "Only an administrator can do that." :
                       st == 0xC000006Cu ? "The password is too long." : NULL;
-    if (why) ksnprintf(out, (size_t)cap, "%s", why);
-    else ksnprintf(out, (size_t)cap, "Couldn't change %s (status 0x%08X).", name, st);
+    if (why) snprintf(out, (size_t)cap, "%s", why);
+    else snprintf(out, (size_t)cap, "Couldn't change %s (status 0x%08X).", name, st);
 }
 
 static void acc_submit(Settings *st)
 {
-    char (*t)[UM_PASSWORD_MAX + 1] = st->acc_text;
-    UmAccount a;
+    char (*t)[SYS_PASSWORD_MAX + 1] = st->acc_text;
+    SysAccount a;
+    unsigned r;
     if (st->acc_form == ACC_ADD) {
-        if (!um_account_name_ok(t[0])) { acc_status(0xC0000062u, st->acc_err, sizeof(st->acc_err), t[0]); st->acc_focus = 0; return; }
         if (strcmp(t[1], t[2])) { strcpy(st->acc_err, "The passwords don't match."); st->acc_focus = 2; return; }
-        UINT32 rid = 0, r = um_account_add(t[0], t[1], st->acc_admin ? UM_ACCT_ADMIN : 0, &rid);
-        if (r) { acc_status(r, st->acc_err, sizeof(st->acc_err), t[0]); return; }
-        kprintf("[SETTINGS] Added account %s (%s)\n", t[0], st->acc_admin ? "administrator" : "standard user");
+        r = SysAccountAdd(t[0], t[1], st->acc_admin);
+        if (r) { acc_status(r, st->acc_err, sizeof(st->acc_err), t[0]); if (r != 0xC000006Cu) st->acc_focus = 0; return; }
+        UiLog("[SETTINGS] Added account %s (%s)\n", t[0], st->acc_admin ? "administrator" : "standard user");
         char note[96];
-        ksnprintf(note, sizeof(note), "%s can sign in now: Start, your account, %s.", t[0], t[0]);
+        snprintf(note, sizeof(note), "%s can sign in now: Start, your account, %s.", t[0], t[0]);
         acc_close(st, note);
         return;
     }
     if (st->acc_form == ACC_PASSWORD) {
-        if (!um_account_get(st->acc_rid, &a)) { acc_close(st, NULL); return; }
-        if (a.password && !um_account_check(a.rid, t[0])) { strcpy(st->acc_err, "The current password is incorrect."); st->acc_focus = 0; t[0][0] = 0; return; }
+        if (!SysAccountGet(st->acc_rid, &a)) { acc_close(st, NULL); return; }
         if (strcmp(t[1], t[2])) { strcpy(st->acc_err, "The passwords don't match."); st->acc_focus = 2; return; }
-        UINT32 r = um_account_set_password(a.rid, t[1]);
+        r = SysAccountPassword(a.rid, a.password ? t[0] : "", t[1]);
+        if (r == 0xC000006Au) { st->acc_focus = 0; memset(t[0], 0, sizeof(t[0])); }
         if (r) { acc_status(r, st->acc_err, sizeof(st->acc_err), a.name); return; }
-        kprintf("[SETTINGS] %s's password %s\n", a.name, t[1][0] ? "changed" : "removed");
+        UiLog("[SETTINGS] %s's password %s\n", a.name, t[1][0] ? "changed" : "removed");
         acc_close(st, t[1][0] ? "Your password was changed." : "Your password was removed.");
         return;
     }
     if (st->acc_form == ACC_TYPE) {
-        if (!um_account_get(st->acc_rid, &a)) { acc_close(st, NULL); return; }
-        UINT32 r = um_account_set_flags(a.rid, (a.flags & ~UM_ACCT_ADMIN) | (st->acc_admin ? UM_ACCT_ADMIN : 0));
+        if (!SysAccountGet(st->acc_rid, &a)) { acc_close(st, NULL); return; }
+        r = SysAccountSetAdmin(&a, st->acc_admin);
         if (r) { acc_status(r, st->acc_err, sizeof(st->acc_err), a.name); return; }
         char note[96];
-        ksnprintf(note, sizeof(note), "%s is now %s.", a.name, st->acc_admin ? "an administrator" : "a standard user");
+        snprintf(note, sizeof(note), "%s is now %s.", a.name, st->acc_admin ? "an administrator" : "a standard user");
         acc_close(st, note);
         return;
     }
     if (st->acc_form == ACC_REMOVE) {
-        if (!um_account_get(st->acc_rid, &a)) { acc_close(st, NULL); return; }
-        UINT32 r = um_account_delete(a.rid);
+        if (!SysAccountGet(st->acc_rid, &a)) { acc_close(st, NULL); return; }
+        r = SysAccountRemove(a.rid);                            /* ("Delete account and data") */
         if (r) { acc_status(r, st->acc_err, sizeof(st->acc_err), a.name); return; }
-        um_account_delete_profile(a.rid);                           /* ("Delete account and data") */
-        kprintf("[SETTINGS] Removed account %s\n", a.name);
+        UiLog("[SETTINGS] Removed account %s\n", a.name);
         char note[96];
-        ksnprintf(note, sizeof(note), "%s's account and files were removed.", a.name);
+        snprintf(note, sizeof(note), "%s's account and files were removed.", a.name);
         acc_close(st, note);
     }
 }
@@ -1515,8 +1594,8 @@ static void acc_chips(Settings *st, GdiRect c, int x, int y)
 
 static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
 {
-    UmAccount a;
-    bool known = um_account_get(st->acc_rid, &a);
+    SysAccount a;
+    bool known = SysAccountGet(st->acc_rid, &a);
     if (st->acc_form == ACC_ADD || st->acc_form == ACC_PASSWORD) {
         GdiTextBold(x, y, st->acc_form == ACC_ADD ? "Create a user for this PC" : "Change your password", UI_TEXT);
         for (int f = 0; f < 3; f++) {
@@ -1550,7 +1629,7 @@ static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
     }
     if (st->acc_form == ACC_TYPE) {
         char t[64];
-        ksnprintf(t, sizeof(t), "Change account type: %s", a.full[0] ? a.full : a.name);
+        snprintf(t, sizeof(t), "Change account type: %s", a.full[0] ? a.full : a.name);
         GdiTextBold(x, y, t, UI_TEXT);
         acc_chips(st, c, x, y + 32);
         GdiTextT(x, y + 32 + CHIP_H + 16, "An administrator can change settings, install programs and manage other accounts.", UI_TEXT2);
@@ -1559,9 +1638,9 @@ static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
     }
     if (st->acc_form == ACC_REMOVE) {
         char t[64], l[160];
-        ksnprintf(t, sizeof(t), "Delete account and data? (%s)", a.name);
+        snprintf(t, sizeof(t), "Delete account and data? (%s)", a.name);
         GdiTextBold(x, y, t, UI_TEXT);
-        ksnprintf(l, sizeof(l), "Deleting %s's account removes their files from this PC: %s.", a.name, a.profile[0] ? a.profile : "C:\\Users\\...");
+        snprintf(l, sizeof(l), "Deleting %s's account removes their files from this PC: %s.", a.name, a.profile[0] ? a.profile : "C:\\Users\\...");
         GdiTextT(x, y + 32, l, UI_TEXT2);
         GdiTextT(x, y + 56, "Back up anything you want to keep before you delete it.", UI_TEXT2);
         acc_buttons(st, c, x, y + 92, "Delete account and data");
@@ -1575,25 +1654,24 @@ static int acc_form(Settings *st, GdiRect c, int x, int y, int w)
     if (cols < 1) cols = 1;
     GdiRect none = RECT(x, y, sz, sz);
     GdiRoundRect(none, 8, UI_CARD, GDI_TRANSPARENT);
-    UmAccount plain = a;
-    char pic[96];
-    um_account_picture(a.rid, pic, sizeof(pic));
+    SysAccount plain = a;
+    PicPath pic;
+    if (!SysAccountPicture(a.rid, pic, sizeof(pic))) pic[0] = 0;
     GdiFillCircle(x + sz / 2, y + sz / 2 - 6, 26, UI_ACCENT_BG);
     char ini[2] = { plain.name[0] >= 'a' && plain.name[0] <= 'z' ? (char)(plain.name[0] - 32) : plain.name[0], 0 };
     GdiTextCenter(x, y + sz / 2 - 14, sz, ini, GDI_WHITE);
     GdiTextCenter(x, y + sz - 20, sz, "None", UI_TEXT2);
     if (!pic[0]) GdiRoundBorderAlpha(none, 8, UI_ACCENT, 255);
     hit(st, none, c, AH_PIC_NONE, 0, NULL);
-    RamNode *pics[24];
-    int np = WallpaperList(pics, 24);
+    const PicList *pics = Wallpapers();
+    int np = pics->n < 24 ? pics->n : 24;
     for (int i = 0; i < np; i++) {
         int k = i + 1;
         GdiRect r = RECT(x + (k % cols) * (sz + 12), y + (k / cols) * (sz + 12), sz, sz);
-        if (!WallpaperDrawThumb(pics[i], r)) GdiRoundRect(r, 8, UI_HOVER, GDI_TRANSPARENT);
-        char path[RAMFS_PATH_MAX];
-        RamfsPath(pics[i], path, sizeof(path));
+        const char *path = pics->path[i];
+        if (!DrawThumb(path, r)) GdiRoundRect(r, 8, UI_HOVER, GDI_TRANSPARENT);
         if (pic[0] && !strcmp(path, pic)) GdiRoundBorderAlpha(r, 8, UI_ACCENT, 255);
-        hit(st, r, c, AH_PIC, 0, pics[i]);
+        hit(st, r, c, AH_PIC, 0, path);
     }
     int ey = y + ((np + 1 + cols - 1) / cols) * (sz + 12) + 8;
     GdiRect k = RECT(x, ey, 100, 32);
@@ -1606,19 +1684,19 @@ static int page_accounts(Settings *st, GdiRect c, int x, int y, int w)
 {
     st->nhits = 0;
     if (st->acc_form) return acc_form(st, c, x, y, w);
-    UmAccount me;
+    SysAccount me;
     if (!acc_me(&me)) {
         GdiTextT(x, y, "The account signed in could not be read; sign out and in again.", UI_TEXT2);
         return y + GDI_FONT_H;
     }
-    bool admin = me.flags & UM_ACCT_ADMIN;
+    bool admin = SysIsAdmin();
 
     /* Your info */
     GdiRoundRect(RECT(x, y, w, 104), 8, UI_CARD, GDI_TRANSPARENT);
     acc_avatar(&me, x + 20, y + 20, 64);
     GdiTextLarge(x + 104, y + 20, me.full[0] ? me.full : me.name, UI_TEXT);
     char sub[96];
-    ksnprintf(sub, sizeof(sub), "Local account  -  %s  -  %s", acc_type(&me), me.password ? "Password set" : "No password");
+    snprintf(sub, sizeof(sub), "Local account  -  %s  -  %s", acc_type(&me), me.password ? "Password set" : "No password");
     GdiTextT(x + 104, y + 58, sub, UI_TEXT2);
     GdiRect bp = RECT(x + w - 16 - 150, y + 16, 150, 32), bi = RECT(x + w - 16 - 150, y + 56, 150, 32);
     UiButton(bp, me.password ? "Change password" : "Add a password", false);
@@ -1639,17 +1717,17 @@ static int page_accounts(Settings *st, GdiRect c, int x, int y, int w)
         hit(st, b, c, AH_ADD, 0, NULL);
     } else GdiTextT(x + w - 16 - GdiTextW("An administrator adds accounts"), y + 17, "An administrator adds accounts", UI_TEXT3);
     y += 58;
-    static UmAccount all[16];
-    int n = um_accounts_list(all, 16), shown = 0;
+    static SysAccount all[SYS_ACCOUNTS_MAX];
+    int n = SysAccounts(all), shown = 0;
     for (int i = 0; i < n; i++) {
-        const UmAccount *a = &all[i];
+        const SysAccount *a = &all[i];
         if (a->rid == me.rid) continue;
         shown++;
         GdiRoundRect(RECT(x, y, w, ACC_ROW_H - 6), 6, UI_CARD, GDI_TRANSPARENT);
         acc_avatar(a, x + 14, y + 9, 36);
         GdiTextT(x + 62, y + 8, a->full[0] ? a->full : a->name, UI_TEXT);
-        ksnprintf(sub, sizeof(sub), "%s%s%s", acc_type(a), (a->flags & UM_ACCT_DISABLED) ? "  -  Disabled" : "",
-                  um_session_signed_in(a->rid) ? "  -  Signed in" : "");
+        snprintf(sub, sizeof(sub), "%s%s%s", acc_type(a), a->disabled ? "  -  Disabled" : "",
+                  SysAccountSignedIn(a->rid) ? "  -  Signed in" : "");
         GdiTextT(x + 62, y + 28, sub, UI_TEXT2);
         if (admin) {
             GdiRect rm = RECT(x + w - 16 - 90, y + 11, 90, 32), ty = RECT(rm.x - 12 - 190, y + 11, 190, 32);
@@ -1679,13 +1757,11 @@ static void accounts_click(Settings *st, int x, int y)
         case AH_CHIP:     st->acc_admin = h->i == 1; break;
         case AH_OK:       acc_submit(st); break;
         case AH_CANCEL:   acc_close(st, NULL); break;
-        case AH_PIC_NONE: um_account_set_picture(st->acc_rid, ""); acc_close(st, "Your picture was removed."); break;
-        case AH_PIC: {
-            char path[RAMFS_PATH_MAX + 2];
-            ksnprintf(path, sizeof(path), "C:%s", h->path);
-            um_account_set_picture(st->acc_rid, path);
-            kprintf("[SETTINGS] Account picture %s\n", path);
-            acc_close(st, "Your picture was changed.");
+        case AH_PIC_NONE: case AH_PIC: {
+            bool none = h->kind == AH_PIC_NONE;
+            if (SysAccountSetPicture(st->acc_rid, none ? "" : h->path)) { acc_close(st, "Your picture could not be changed."); break; }
+            if (!none) UiLog("[SETTINGS] Account picture %s\n", h->path);
+            acc_close(st, none ? "Your picture was removed." : "Your picture was changed.");
             break; }
         default: break;
         }
@@ -1705,7 +1781,7 @@ static void accounts_key(Settings *st, const KeyEvent *k)
         return;
     }
     char *t = st->acc_text[st->acc_focus];
-    size_t n = strlen(t), cap = st->acc_form == ACC_ADD && st->acc_focus == 0 ? UM_ACCOUNT_NAME_MAX : UM_PASSWORD_MAX;
+    size_t n = strlen(t), cap = st->acc_form == ACC_ADD && st->acc_focus == 0 ? SYS_NAME_MAX : SYS_PASSWORD_MAX;
     if (k->ch == '\b') { if (n) t[n - 1] = '\0'; }
     else if (!k->ctrl && !k->alt && (UINT8)k->ch >= 0x20 && (UINT8)k->ch < 0x7F && n < cap) { t[n] = k->ch; t[n + 1] = '\0'; }
     st->acc_err[0] = 0;
@@ -1719,8 +1795,8 @@ static void accounts_key(Settings *st, const KeyEvent *k)
  * spooler asks the printer for its make and model, names it after them and
  * records where it is (userland/programs/spoolsv.c).  Layout shared by
  * set_paint + set_mouse. */
-#define PRN_KEY    "Machine\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers"
-#define PRN_DEVICE "User\\" UM_USER_SID "\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
+#define PRN_KEY    "SYSTEM\\CurrentControlSet\\Control\\Print\\Printers"
+#define PRN_DEVICE "Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
 #define PRN_MAX    32
 #define PRN_SHOWN  5                 /* (the rows that fit above the Add form) */
 #define PRN_ROW_H  60
@@ -1730,23 +1806,17 @@ static Prn g_prn[PRN_MAX];
 static int prn_list(Prn *p, int cap)
 {
     int n = 0;
-    for (UINT32 i = 0; n < cap; i++) {
-        UINT16 w[128];
-        int len = um_registry_enum_key(PRN_KEY, i, w, 127, NULL);
-        if (len < 0) break;
-        if (len > 127) continue;
+    memset(p, 0, (size_t)cap * sizeof(*p));
+    for (int i = 0; n < cap; i++) {
         Prn *q = &p[n];
-        memset(q, 0, sizeof(*q));
-        bool ascii = true;
-        for (int k = 0; k < len; k++) { if (w[k] < 0x20 || w[k] > 0x7E) ascii = false; q->name[k] = (char)w[k]; }
-        if (!ascii) continue;                   /* (the kernel's registry paths are ASCII) */
+        if (!SysRegKey(false, PRN_KEY, i, q->name, sizeof(q->name))) break;
         char path[300];
-        ksnprintf(path, sizeof(path), PRN_KEY "\\%s", q->name);
-        um_registry_get_sz(path, "Port", q->port, sizeof(q->port));
-        um_registry_get_sz(path, "Location", q->location, sizeof(q->location));
-        UINT32 v = 0;
-        if (um_registry_get_dword(path, "Status", &v)) q->status = v;
-        q->pending = um_registry_get_dword(path, "Pending Setup", &v) && v;
+        snprintf(path, sizeof(path), PRN_KEY "\\%s", q->name);
+        SysRegText(false, path, "Port", q->port, sizeof(q->port));
+        SysRegText(false, path, "Location", q->location, sizeof(q->location));
+        unsigned v = 0;
+        if (SysRegNumber(false, path, "Status", &v)) q->status = v;
+        q->pending = SysRegNumber(false, path, "Pending Setup", &v) && v;
         n++;
     }
     return n;
@@ -1757,12 +1827,20 @@ static void prn_default(const Prn *p, int n, char *out, int cap)
 {
     char dev[300];
     out[0] = '\0';
-    if (um_registry_get_sz(PRN_DEVICE, "Device", dev, sizeof(dev))) {
+    if (SysRegText(true, PRN_DEVICE, "Device", dev, sizeof(dev))) {
         char *comma = strchr(dev, ',');
         if (comma) *comma = '\0';
         for (int i = 0; i < n; i++) if (!strcmp(p[i].name, dev)) { strncpy(out, dev, (size_t)cap - 1); out[cap - 1] = '\0'; return; }
     }
     if (n) { strncpy(out, p[0].name, (size_t)cap - 1); out[cap - 1] = '\0'; }
+}
+
+static UINT32 prn_sig(void)
+{
+    char def[128];
+    int n = prn_list(g_prn, PRN_MAX);
+    prn_default(g_prn, n, def, sizeof(def));
+    return PageHash(PageHash(0, g_prn, sizeof(g_prn)), def, strlen(def));
 }
 
 static GdiRect r_prn_remove(int x, int y, int w, int i)  { return RECT(x + w - 16 - 96, y + i * PRN_ROW_H + 12, 96, 32); }
@@ -1774,10 +1852,11 @@ static GdiRect r_prn_add(int x, int ay, int w) { return RECT(x + w - 100, ay + 7
 static int page_printers(Settings *st, int x, int y, int w)
 {
     Prn *p = g_prn;
-    int n = prn_list(p, PRN_MAX);
+    st->prn_sig = prn_sig();
+    int n = 0;
+    while (n < PRN_MAX && p[n].name[0]) n++;
     char def[128];
     prn_default(p, n, def, sizeof(def));
-    st->prn_gen = um_registry_generation();
     for (int i = 0; i < n && i < PRN_SHOWN; i++) {
         int ry = y + i * PRN_ROW_H;
         bool is_def = !strcmp(p[i].name, def);
@@ -1789,7 +1868,7 @@ static int page_printers(Settings *st, int x, int y, int w)
                             (p[i].status & 0x1) ? "Paused" : "Ready";
         /* "Default - Ready - where it is" (or its port when it says nowhere) */
         const char *where = p[i].location[0] ? p[i].location : strcmp(p[i].port, "PORTPROMPT:") ? p[i].port : "";
-        ksnprintf(line, sizeof(line), "%s%s%s%s", is_def ? "Default  -  " : "", state, where[0] ? "  -  " : "", where);
+        snprintf(line, sizeof(line), "%s%s%s%s", is_def ? "Default  -  " : "", state, where[0] ? "  -  " : "", where);
         GdiTextT(x + 52, ry + 30, line, UI_TEXT2);
         if (!is_def) UiButton(r_prn_default(x, y, w, i), "Set as default", false);
         UiButton(r_prn_remove(x, y, w, i), "Remove", false);
@@ -1797,7 +1876,7 @@ static int page_printers(Settings *st, int x, int y, int w)
     if (!n) GdiTextT(x, y + 8, "No printers.", UI_TEXT2);
     if (n > PRN_SHOWN) {
         char more[64];
-        ksnprintf(more, sizeof(more), "and %d more", n - PRN_SHOWN);
+        snprintf(more, sizeof(more), "and %d more", n - PRN_SHOWN);
         GdiTextT(x + 16, y + PRN_SHOWN * PRN_ROW_H + 12, more, UI_TEXT2);
     }
     int ay = prn_add_y(y, n);
@@ -1831,9 +1910,9 @@ static void prn_add(Settings *st)
             strcpy(st->prn_err, "The address must start with ipp://, ipps://, http:// or https://.");
             return;
         }
-        ksnprintf(url, sizeof(url), "%s", t);
+        snprintf(url, sizeof(url), "%s", t);
     } else {
-        ksnprintf(url, sizeof(url), strchr(t, '/') ? "ipp://%s" : "ipp://%s/ipp/print", t);
+        snprintf(url, sizeof(url), strchr(t, '/') ? "ipp://%s" : "ipp://%s/ipp/print", t);
     }
     const char *host = strstr(url, "://") + 3;
     char h[96];
@@ -1852,22 +1931,22 @@ static void prn_add(Settings *st)
         if (!strcmp(p[i].port, url)) { strcpy(st->prn_err, "That printer is already added."); return; }
     char name[128], path[300];
     for (int k = 1; k < 10; k++) {
-        if (k == 1) ksnprintf(name, sizeof(name), "Printer at %s", h);
-        else ksnprintf(name, sizeof(name), "Printer at %s (%d)", h, k);
-        ksnprintf(path, sizeof(path), PRN_KEY "\\%s", name);
-        if (!um_registry_key_exists(path)) break;
+        if (k == 1) snprintf(name, sizeof(name), "Printer at %s", h);
+        else snprintf(name, sizeof(name), "Printer at %s (%d)", h, k);
+        snprintf(path, sizeof(path), PRN_KEY "\\%s", name);
+        if (!SysRegHas(false, path)) break;
     }
-    um_registry_set_sz(path, "Name", name);
-    um_registry_set_sz(path, "Port", url);
-    um_registry_set_sz(path, "Printer Driver", "Microsoft IPP Class Driver");
-    um_registry_set_sz(path, "Print Processor", "winprint");
-    um_registry_set_sz(path, "Datatype", "RAW");
-    um_registry_set_sz(path, "Description", "");
-    um_registry_set_sz(path, "Location", "");
-    um_registry_set_dword(path, "Attributes", 0x10);         /* PRINTER_ATTRIBUTE_NETWORK */
-    um_registry_set_dword(path, "Priority", 1);
-    um_registry_set_dword(path, "Pending Setup", 1);         /* (the spooler names it) */
-    kprintf("[SETTINGS] Added printer \"%s\" on %s\n", name, url);
+    if (!SysRegSetText(false, path, "Name", name)) { strcpy(st->prn_err, "Only an administrator can add printers."); return; }
+    SysRegSetText(false, path, "Port", url);
+    SysRegSetText(false, path, "Printer Driver", "Microsoft IPP Class Driver");
+    SysRegSetText(false, path, "Print Processor", "winprint");
+    SysRegSetText(false, path, "Datatype", "RAW");
+    SysRegSetText(false, path, "Description", "");
+    SysRegSetText(false, path, "Location", "");
+    SysRegSetNumber(false, path, "Attributes", 0x10);         /* PRINTER_ATTRIBUTE_NETWORK */
+    SysRegSetNumber(false, path, "Priority", 1);
+    SysRegSetNumber(false, path, "Pending Setup", 1);         /* (the spooler names it) */
+    UiLog("[SETTINGS] Added printer \"%s\" on %s\n", name, url);
     st->prn_text[0] = '\0';
     st->prn_focus = false;
 }
@@ -1879,22 +1958,23 @@ static void prn_mouse(Settings *st, int x, int y, int w, int mx, int my)
     char def[128];
     prn_default(p, n, def, sizeof(def));
     int ay = prn_add_y(y, n);
+    st->prn_err[0] = '\0';
     st->prn_focus = UiHit(r_prn_box(x, ay, w), mx, my);
     if (UiHit(r_prn_add(x, ay, w), mx, my)) { prn_add(st); return; }
     for (int i = 0; i < n && i < PRN_SHOWN; i++) {
         char path[300];
-        ksnprintf(path, sizeof(path), PRN_KEY "\\%s", p[i].name);
+        snprintf(path, sizeof(path), PRN_KEY "\\%s", p[i].name);
         bool is_def = !strcmp(p[i].name, def);
         if (!is_def && UiHit(r_prn_default(x, y, w, i), mx, my)) {
             char dev[300];
-            ksnprintf(dev, sizeof(dev), "%s,winspool,%s", p[i].name, p[i].port);
-            um_registry_set_sz(PRN_DEVICE, "Device", dev);
+            snprintf(dev, sizeof(dev), "%s,winspool,%s", p[i].name, p[i].port);
+            SysRegSetText(true, PRN_DEVICE, "Device", dev);
             return;
         }
         if (UiHit(r_prn_remove(x, y, w, i), mx, my)) {
-            um_registry_delete_tree(path);
-            if (is_def) um_registry_delete_value(PRN_DEVICE, "Device");
-            kprintf("[SETTINGS] Removed printer \"%s\"\n", p[i].name);
+            if (!SysRegDeleteKey(false, path)) { strcpy(st->prn_err, "Only an administrator can remove printers."); return; }
+            if (is_def) SysRegDelete(true, PRN_DEVICE, "Device");
+            UiLog("[SETTINGS] Removed printer \"%s\"\n", p[i].name);
             return;
         }
     }
@@ -1916,7 +1996,9 @@ static int page_about(int x, int y, int w)
 {
     GdiTextLarge(x, y, "NovaOS", UI_TEXT);             y += 40;
     char ver[96];
-    ksnprintf(ver, sizeof(ver), "Version %s  -  a Windows-compatible OS research project", NovaVersion());
+    NovaSysInfo info;
+    SysInfo(&info);
+    snprintf(ver, sizeof(ver), "Version %s  -  a Windows-compatible OS research project", info.version);
     GdiTextT(x, y, ver, UI_TEXT2); y += 34;
     row(x, y, w, "Kernel", "Nova, NT-style syscalls (Win10 1903 ABI)"); y += 50;
     row(x, y, w, "Desktop", "Kernel GDI + window manager");            y += 50;
@@ -1934,10 +2016,7 @@ static int page_about(int x, int y, int w)
  * .hits, y is where the pointer is, for the others where it is in the
  * unscrolled page, which the page's layout functions compute against */
 typedef struct {
-    const char *name;
     Glyph glyph;
-    const char *uri;                 /* its ms-settings: names (space separated) */
-    const char *keys;                /* what the search box and Start's search find it by */
     int  (*paint)(Settings *st, GdiRect c, int x, int y, int w);   /* the content's bottom */
     void (*mouse)(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw);
     bool (*key)(Settings *st, const KeyEvent *k);                  /* (pressed keys) true: taken */
@@ -1976,8 +2055,8 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
         /* the arrangement (layout matches page_display) */
         Arr a = arr_of(px, py + ARR_DY, pw);
         if (msg == WM_MOUSE_DOWN) {
-            for (int i = GdiMonitorCount() - 1; i >= 0; i--) {
-                GdiRect r = arr_rect(&a, GdiMonitorRect(i));
+            for (int i = SysMonitors() - 1; i >= 0; i--) {
+                GdiRect r = arr_rect(&a, mon_rect(i));
                 if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) continue;
                 st->mon = i;
                 st->drag = i > 0;                   /* the main display stays at (0, 0) */
@@ -1996,8 +2075,8 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
             if (!st->moved) return;                 /* a click: just chose it */
             int mx = (x - st->drag_dx - a.ox) * a.den / a.num, my = (y - st->drag_dy - a.oy) * a.den / a.num;
             snap_place(st->mon, &mx, &my);
-            GdiRect m = GdiMonitorRect(st->mon);
-            if (mx != m.x || my != m.y) DesktopSetMonitorOrigin(st->mon, mx, my, true);
+            GdiRect m = mon_rect(st->mon);
+            if (mx != m.x || my != m.y) SysSetHeadPlace(st->mon, mx, my);
             return;
         }
     }
@@ -2005,19 +2084,18 @@ static void mouse_display(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y,
     /* resolution chips, then the DPI chips (layout matches page_display) */
     int cols = chip_cols(pw);
     int mon0 = chosen(st), dy = py + dpi_chips_dy(mon0, pw);
-    if (GdiMonitorScale(mon0) >= 2 && y >= dy && y < dy + CHIP_H && x >= px &&
+    if (mon_at(mon0).scale >= 2 && y >= dy && y < dy + CHIP_H && x >= px &&
         (x - px) % (CHIP_W + CHIP_GAP) < CHIP_W && (x - px) / (CHIP_W + CHIP_GAP) < 2) {
-        DesktopSetMonitorDpi(mon0, (x - px) / (CHIP_W + CHIP_GAP) ? 192 : 96, true);
+        SysSetHeadDpi(mon0, (x - px) / (CHIP_W + CHIP_GAP) ? 192 : 96);
         return;
     }
     int my = py + modes_dy();
     if (x < px || y < my) return;
     int col = (x - px) / (CHIP_W + CHIP_GAP), r = (y - my) / (CHIP_H + CHIP_GAP);
     if (col >= cols || (x - px) % (CHIP_W + CHIP_GAP) >= CHIP_W || (y - my) % (CHIP_H + CHIP_GAP) >= CHIP_H) return;
-    DisplayMode m;
-    int mon = chosen(st);
-    if (!DisplayHeadModeAt(mon, r * cols + col, &m)) return;
-    if (DesktopSetHeadMode(mon, m.w, m.h)) DesktopSaveHeadMode(mon, m.w, m.h);
+    int mon = chosen(st), i = r * cols + col;
+    const Modes *m = head_modes(mon);
+    if (i < m->n) SysSetHeadMode(mon, m->w[i], m->h[i]);
 }
 
 static void mouse_sound(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, int px, int py, int pw)
@@ -2055,8 +2133,8 @@ static void mouse_time(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, in
     (void)st; (void)c;
     if (msg != WM_MOUSE_DOWN) return;
     /* the time zone's and keyboard's Change, format chips (layout matches page_time_language) */
-    if (UiHit(r_tz_change(px, py, pw), x, y)) { WelcomeOpen("/timezone"); return; }
-    if (UiHit(r_kbd_change(px, py, pw), x, y)) { WelcomeOpen("/keyboard"); return; }
+    if (UiHit(r_tz_change(px, py, pw), x, y)) { SysRun(WELCOME, "/timezone"); return; }
+    if (UiHit(r_kbd_change(px, py, pw), x, y)) { SysRun(WELCOME, "/keyboard"); return; }
     int cols = loc_cols(pw), ly = py + LOCALES_DY;
     if (x < px || y < ly) return;
     int col = (x - px) / (LOC_CHIP_W + CHIP_GAP), r = (y - ly) / (CHIP_H + CHIP_GAP), i = r * cols + col;
@@ -2104,60 +2182,25 @@ static bool key_network(Settings *st, const KeyEvent *k)  { if (!st->net_edit) r
 static bool key_accounts(Settings *st, const KeyEvent *k) { if (!st->acc_form) return false; accounts_key(st, k); return true; }
 static bool key_printers(Settings *st, const KeyEvent *k) { if (!st->prn_focus) return false; prn_key(st, k); return true; }
 
-/* (Start's search lists these too: desktop.c asks SettingsPageName/Keys) */
-static const SetPage g_pages[] = {
-    [SETTINGS_SYSTEM] = { "System", GL_PC, "system recovery",
-        "system about pc processor memory uptime recovery reset advanced startup safe mode",
-        paint_system, mouse_system, NULL, tick_system, false },
-    [SETTINGS_BLUETOOTH] = { "Bluetooth & devices", GL_BLUETOOTH, "bluetooth connecteddevices devices",
-        "bluetooth devices device pair pairing mouse keyboard headset headphones wireless add remove",
-        paint_bluetooth, mouse_bluetooth, key_bluetooth, tick_bluetooth, false },
-    [SETTINGS_DISPLAY] = { "Display", GL_WINDOWS, "display screenrotation",
-        "display screen resolution scale monitor dpi arrange multiple displays adapter",
-        paint_display, mouse_display, NULL, tick_display, false },
-    [SETTINGS_SOUND] = { "Sound", GL_SPEAKER, "sound sound-devices apps-volume",
-        "sound audio speakers headphones headset microphone output input device usb volume",
-        paint_sound, mouse_sound, NULL, tick_sound, false },
-    [SETTINGS_PERSONALIZE] = { "Personalization", GL_PICTURES,
-        "personalization personalization-background personalization-colors themes",
-        "personalization wallpaper background theme colors icons icon set picture",
-        page_personalize, mouse_personalize, NULL, tick_thumbs, true },
-    [SETTINGS_APPS] = { "Apps", GL_CODE, "appsfeatures installed-apps appsforwebsites",
-        "apps installed uninstall remove programs packages msix appx store features",
-        paint_apps, mouse_apps, key_apps, tick_apps, false },
-    [SETTINGS_STORAGE] = { "Storage", GL_FOLDER, "storagesense savelocations",
-        "storage disk drive space memory ram",
-        paint_storage, NULL, NULL, tick_storage, false },
-    [SETTINGS_NETWORK] = { "Network", GL_NETWORK, "network network-status network-ethernet network-advancedsettings",
-        "network ethernet internet ip dns certificates dhcp gateway adapter",
-        paint_network, mouse_network, key_network, tick_network, false },
-    [SETTINGS_WIFI] = { "Wi-Fi", GL_NETWORK, "network-wifi network-wifisettings availablenetworks",
-        "wi-fi wifi wireless wlan networks ssid connect join",
-        paint_wifi, mouse_wifi, wifi_key, tick_wifi, false },
-    [SETTINGS_FIREWALL] = { "Firewall", GL_SHIELD, "windowsdefender network-firewall",
-        "firewall network security protection public private profile allow app port rule",
-        paint_firewall, mouse_firewall, NULL, tick_firewall, false },
-    [SETTINGS_ACCOUNTS] = { "Accounts", GL_PERSON, "accounts yourinfo otherusers signinoptions",
-        "accounts users user add other family password sign in picture administrator switch",
-        page_accounts, mouse_accounts, key_accounts, tick_thumbs, true },
-    [SETTINGS_TIME_LANGUAGE] = { "Time & language", GL_GEAR, "dateandtime regionformatting regionlanguage keyboard",
-        "time language region regional format locale date number currency zone keyboard layout",
-        paint_time, mouse_time, NULL, tick_time_language, false },
-    [SETTINGS_PRINTERS] = { "Printers", GL_PRINTER, "printers",
-        "printers printing printer scanner ipp default add network",
-        paint_printers, mouse_printers, key_printers, tick_printers, false },
-    [SETTINGS_UPDATE] = { "NovaOS Update", GL_DOWNLOADS, "windowsupdate windowsupdate-action windowsupdate-history windowsupdate-options",
-        "update updates windows update novaos upgrade version check download install restart channel",
-        paint_update, mouse_update, NULL, tick_update, false },
-    [SETTINGS_ABOUT] = { "About", GL_NOVA, "about",
-        "about version fonts licence",
-        paint_about, NULL, NULL, NULL, false },
+/* (their names, ms-settings: names and search words: g_settings_pages) */
+static const SetPage g_pages[SETTINGS_PAGES] = {
+    [SETTINGS_SYSTEM] = { GL_PC, paint_system, mouse_system, NULL, tick_system, false },
+    [SETTINGS_BLUETOOTH] = { GL_BLUETOOTH, paint_bluetooth, mouse_bluetooth, key_bluetooth, tick_bluetooth, false },
+    [SETTINGS_DISPLAY] = { GL_WINDOWS, paint_display, mouse_display, NULL, tick_display, false },
+    [SETTINGS_SOUND] = { GL_SPEAKER, paint_sound, mouse_sound, NULL, tick_sound, false },
+    [SETTINGS_PERSONALIZE] = { GL_PICTURES, page_personalize, mouse_personalize, NULL, tick_pictures, true },
+    [SETTINGS_APPS] = { GL_CODE, paint_apps, mouse_apps, key_apps, tick_apps, false },
+    [SETTINGS_STORAGE] = { GL_FOLDER, paint_storage, NULL, NULL, tick_storage, false },
+    [SETTINGS_NETWORK] = { GL_NETWORK, paint_network, mouse_network, key_network, tick_network, false },
+    [SETTINGS_WIFI] = { GL_NETWORK, paint_wifi, mouse_wifi, wifi_key, tick_wifi, false },
+    [SETTINGS_FIREWALL] = { GL_SHIELD, paint_firewall, mouse_firewall, NULL, tick_firewall, false },
+    [SETTINGS_ACCOUNTS] = { GL_PERSON, page_accounts, mouse_accounts, key_accounts, tick_pictures, true },
+    [SETTINGS_TIME_LANGUAGE] = { GL_GEAR, paint_time, mouse_time, NULL, tick_time_language, false },
+    [SETTINGS_PRINTERS] = { GL_PRINTER, paint_printers, mouse_printers, key_printers, tick_printers, false },
+    [SETTINGS_UPDATE] = { GL_DOWNLOADS, paint_update, mouse_update, NULL, tick_update, false },
+    [SETTINGS_ABOUT] = { GL_NOVA, paint_about, NULL, NULL, NULL, false },
 };
-#define N_PAGES ((int)(sizeof(g_pages) / sizeof(g_pages[0])))
-
-int SettingsPageCount(void) { return N_PAGES; }
-const char *SettingsPageName(int page) { return page >= 0 && page < N_PAGES ? g_pages[page].name : ""; }
-const char *SettingsPageKeys(int page) { return page >= 0 && page < N_PAGES ? g_pages[page].keys : ""; }
+#define N_PAGES SETTINGS_PAGES
 
 /* Case-insensitive: @needle (its first @n characters) in @hay */
 static bool ci_has(const char *hay, const char *needle, size_t n)
@@ -2177,7 +2220,7 @@ static bool page_matches(int page, const char *q)
         while (*q == ' ') q++;
         size_t n = 0;
         while (q[n] && q[n] != ' ') n++;
-        if (n && !ci_has(g_pages[page].name, q, n) && !ci_has(g_pages[page].keys, q, n)) return false;
+        if (n && !ci_has(g_settings_pages[page].name, q, n) && !ci_has(g_settings_pages[page].keys, q, n)) return false;
         q += n;
     }
     return true;
@@ -2189,32 +2232,6 @@ static int nav_list(const Settings *st, int *vis)
     int n = 0;
     for (int i = 0; i < N_PAGES; i++) if (page_matches(i, st->query)) vis[n++] = i;
     return n;
-}
-
-/* The page named by @uri ("ms-settings:display", "display", "Wi-Fi"), or -1 */
-static int page_by_uri(const char *uri)
-{
-    if (!strncmp(uri, "ms-settings:", 12) || !strncmp(uri, "MS-SETTINGS:", 12)) uri += 12;
-    size_t n = 0;
-    while (uri[n] && uri[n] != '?' && uri[n] != '#' && uri[n] != ' ') n++;
-    if (!n) return SETTINGS_SYSTEM;                           /* (ms-settings: alone: Windows' home page) */
-    for (int i = 0; i < N_PAGES; i++) {
-        const char *u = g_pages[i].uri;
-        while (*u) {                                          /* one of its ms-settings: names */
-            size_t k = 0;
-            while (u[k] && u[k] != ' ') k++;
-            bool same = k == n;
-            for (size_t j = 0; same && j < n; j++) same = (u[j] | 0x20) == (uri[j] | 0x20);
-            if (same) return i;
-            u += k;
-            while (*u == ' ') u++;
-        }
-        const char *nm = g_pages[i].name;                     /* its name */
-        bool same = strlen(nm) == n;
-        for (size_t j = 0; same && j < n; j++) same = (nm[j] | 0x20) == (uri[j] | 0x20);
-        if (same) return i;
-    }
-    return -1;
 }
 
 /* The frame's parts, client-relative: the sidebar's width, the page's
@@ -2253,10 +2270,12 @@ static void go(Settings *st, int page, bool log)
         st->acc_note[0] = '\0';
         st->page = page;
         st->sig = 0;
+        st->looked = 0;
+        PicturesOpened();
         UiScrollSet(&st->sb, 0, st->sb.page);
         UiScrollTo(&st->sb, 0);
     }
-    if (log) kprintf("[SETTINGS] Page: %s\n", g_pages[page].name);
+    if (log) UiLog("[SETTINGS] Page: %s\n", g_settings_pages[page].name);
     if (log && page == SETTINGS_UPDATE) UpdatePageOpened();       /* (the first look checks) */
 }
 
@@ -2265,7 +2284,7 @@ static void sidebar(Settings *st, GdiRect c, const Frame *f)
     GdiFillRect(RECT(c.x, c.y, f->side, c.h), UI_PANEL);
     GdiFillRect(RECT(c.x + f->side - 1, c.y, 1, c.h), UI_LINE);
     if (!f->slim) {
-        GdiTextLarge(c.x + 20, c.y + 16, "Settings", UI_TEXT);
+        GdiTextLarge(c.x + 20, c.y + 16, SETTINGS_TITLE, UI_TEXT);
         GdiRect b = RECT(c.x + 12, c.y + FIND_Y, f->side - 24, FIND_H);  /* the search box */
         GdiRoundRect(b, 6, UI_BG, GDI_TRANSPARENT);
         GdiRoundBorderAlpha(b, 6, st->find ? UI_ACCENT : GDI_WHITE, st->find ? 200 : 30);
@@ -2288,7 +2307,7 @@ static void sidebar(Settings *st, GdiRect c, const Frame *f)
                 GdiRoundRect(RECT(c.x + 8, y + 9, 3, 14), 1, UI_ACCENT, GDI_TRANSPARENT);
             }
             AppDrawGlyph(g_pages[p].glyph, f->slim ? c.x + (f->side - 16) / 2 : c.x + 22, y + 8, 16, on ? UI_TEXT : UI_TEXT2);
-            if (!f->slim) GdiTextT(c.x + 48, y + 8, g_pages[p].name, on ? UI_TEXT : UI_TEXT2);
+            if (!f->slim) GdiTextT(c.x + 48, y + 8, g_settings_pages[p].name, on ? UI_TEXT : UI_TEXT2);
         }
         if (!n) GdiTextT(c.x + 20, c.y + top + 8, "No results", UI_TEXT3);
         GdiSetClip(old);
@@ -2305,7 +2324,7 @@ static void set_paint(WND *w)
     const SetPage *pg = &g_pages[st->page];
 
     sidebar(st, c, &f);
-    GdiTextLarge(c.x + f.px, c.y + 20, pg->name, UI_TEXT);
+    GdiTextLarge(c.x + f.px, c.y + 20, g_settings_pages[st->page].name, UI_TEXT);
 
     /* the content, clipped to its view and scrolled (the scroll range is
      * the height it had when last drawn) */
@@ -2319,7 +2338,7 @@ static void set_paint(WND *w)
     }
     int height = (f.py - f.view.y) + bottom - top + 24;       /* (from the view's top; a margin below) */
     UiScrollSet(&st->sb, height > 0 ? height : 0, f.view.h);
-    if (st->sb.pos != pos) WmInvalidate();                    /* (it got shorter: drawn again in range) */
+    if (st->sb.pos != pos) st->again = true;                 /* (it got shorter: drawn again in range) */
     UiScrollDraw(&st->sb, RECT(c.w - UI_SB_W, f.view.y, UI_SB_W, f.view.h), c);
     if (st->check) { st->check_drawn = st->check; st->check_bottom = bottom - top; }
 }
@@ -2410,7 +2429,8 @@ static bool set_tick(WND *w)
 {
     Settings *st = w->user;
     if (!st) return false;
-    bool moved = UiScrollTick(&st->sb);
+    bool moved = UiScrollTick(&st->sb) || st->again;
+    st->again = false;
     moved |= UiScrollTick(&st->nb);
     if (st->check) return check_step(w, st) || moved;
     if (st->wifi_job && wifi_poll(st)) return true;           /* (a Wi-Fi scan or connection finished, on any page) */
@@ -2418,97 +2438,61 @@ static bool set_tick(WND *w)
     return (pg->tick && pg->tick(st)) || moved;
 }
 
-static int g_check_state, g_check_pass, g_check_fail;     /* SettingsCheck: 0 none, 1 running, 2 done */
-
 static void set_close(WND *w)
 {
     Settings *st = w->user;
-    if (st && st->check) {                    /* (closed half-way through "settings check") */
-        kprintf("[SETTINGS] check: FAILED: the window was closed\n");
-        g_check_pass = st->check_pass;
-        g_check_fail = st->check_fail + 1;
-        g_check_state = 2;
-    }
-    if (st) acc_wipe(st);                     /* (passwords typed) */
-    if (st) memset(st->wifi_key, 0, sizeof(st->wifi_key));
-    if (st) memset(st->wifi_user, 0, sizeof(st->wifi_user));
-    kfree(w->user);
+    if (!st) return;
+    acc_wipe(st);                             /* (passwords typed) */
+    memset(st->wifi_key, 0, sizeof(st->wifi_key));
+    memset(st->wifi_user, 0, sizeof(st->wifi_user));
+    if (!st->check) free(st);                 /* (/check's main reads what came of it) */
     w->user = NULL;
 }
 
-void SettingsOpen(void)
+/* Show the page @what names ("display", "otherusers /add"), as the
+ * command line or another start of Settings gives it */
+static void open_page(Settings *st, const char *what)
 {
-    if (WmFindApp(APP_SETTINGS)) { WmSetActive(WmFindApp(APP_SETTINGS)); return; }
-    Settings *st = kzalloc(sizeof(Settings));
-    if (!st) return;
-    WND *w = AppCreateWindow(APP_SETTINGS, "Settings", 860, 580, UI_BG);
-    if (!w) { kfree(st); return; }
-    st->wifi_sel = -1;
-    st->sb.vert = st->nb.vert = true;
-    st->sb.line = st->nb.line = 48;
-    w->user     = st;
-    w->on_paint = set_paint;
-    w->on_mouse = set_mouse;
-    w->on_key   = set_key;
-    w->on_close = set_close;
-    w->on_tick  = set_tick;
-    w->rbutton  = true;                       /* (the wheel scrolls the page and the sidebar) */
+    int page = SettingsPageByUri(what);
+    if (page < 0) UiLog("[SETTINGS] No page \"%s\": opened System\n", what);
+    go(st, page < 0 ? SETTINGS_SYSTEM : page, true);
+    if (page == SETTINGS_ACCOUNTS && strstr(what, "/add") && SysIsAdmin()) acc_open(st, ACC_ADD, 0);   /* (Start's "Add an account") */
 }
 
-static Settings *settings_window(WND **out)
+static void set_open(WND *w, const char *what)
 {
-    WND *w = WmFindApp(APP_SETTINGS);
-    if (!w) {
-        SettingsOpen();
-        w = WmFindApp(APP_SETTINGS);
-        if (!w) return NULL;
-    }
-    if (out) *out = w;
-    return w->user;
-}
-
-void SettingsOpenPage(int page)
-{
-    WND *w;
-    Settings *st = settings_window(&w);
-    if (!st) return;
-    if (page == SETTINGS_ACCOUNTS_ADD) {                     /* (Start's "Add an account") */
-        go(st, SETTINGS_ACCOUNTS, true);
-        if (acc_can_manage()) acc_open(st, ACC_ADD, 0);
-    } else if (page >= 0 && page < N_PAGES) {
-        go(st, page, true);
-    }
-    WmSetActive(w);
-    WmInvalidate();
-}
-
-bool SettingsOpenUri(const char *uri)
-{
-    int page = page_by_uri(uri ? uri : "");
-    if (page < 0) kprintf("[SETTINGS] No page \"%s\": opened System\n", uri);
-    SettingsOpenPage(page < 0 ? SETTINGS_SYSTEM : page);
-    return page >= 0;
+    Settings *st = w->user;
+    if (st && !st->check && what[0]) open_page(st, what);
 }
 
 /* -----------------------------------------------------------------------
- * SettingsCheck ("settings check" in the Terminal): every page drawn at
- * three window sizes (the narrowest and shortest a window gets, with the
- * slim sidebar; the default; a wide one), at its top and scrolled to its
- * end, through the real on_paint.  Each must draw something, and its
- * end must come into view; every page must be found by its ms-settings:
- * name and by searching for its name.  One step per tick; the summary is
- * "[SETTINGS] check: N passed, M failed".
+ * novasettings /check: every page drawn at three window sizes (the
+ * narrowest and shortest a window gets, with the slim sidebar; the
+ * default; a wide one), at its top and scrolled to its end, through the
+ * real on_paint, in a window of its own.  Each must draw something, and
+ * its end must come into view; every page must be found by its
+ * ms-settings: name and by searching for its name.  One step per tick; the
+ * summary ends with "N passed, M failed".
  * ----------------------------------------------------------------------- */
 static const struct { int w, h; } g_check_sizes[] = { { 400, 300 }, { 860, 580 }, { 1200, 720 } };
 #define CHECK_SIZES ((int)(sizeof(g_check_sizes) / sizeof(g_check_sizes[0])))
 #define CHECK_STEPS (CHECK_SIZES * N_PAGES * 2)
+
+/* To where the program was started from, and the debug log (which the OS test reads) */
+static void check_say(const char *line)
+{
+    printf("%s\n", line);
+    UiLog("%s\n", line);
+}
 
 static void check_result(Settings *st, bool ok, const char *what, int step)
 {
     if (ok) { st->check_pass++; return; }
     st->check_fail++;
     int s = (step - 1) / (N_PAGES * 2), p = (step - 1) / 2 % N_PAGES;
-    kprintf("[SETTINGS] check: FAILED %s at %d x %d: %s\n", g_pages[p].name, g_check_sizes[s].w, g_check_sizes[s].h, what);
+    char line[200];
+    snprintf(line, sizeof(line), "settings check: FAILED %s at %d x %d: %s", g_settings_pages[p].name, g_check_sizes[s].w, g_check_sizes[s].h, what);
+    check_say(line);
 }
 
 /* Set up step @k (1..CHECK_STEPS): its window size, page and scroll */
@@ -2516,10 +2500,7 @@ static void check_setup(WND *w, Settings *st, int k)
 {
     int s = (k - 1) / (N_PAGES * 2), p = (k - 1) / 2 % N_PAGES;
     bool end = (k - 1) % 2;
-    if ((k - 1) % (N_PAGES * 2) == 0) {                       /* a new size */
-        GdiRect fr = w->frame, c = WmClientRect(w);
-        WmSetFrame(w, RECT(fr.x, fr.y, g_check_sizes[s].w + fr.w - c.w, g_check_sizes[s].h + fr.h - c.h));
-    }
+    if ((k - 1) % (N_PAGES * 2) == 0) WmSetClientSize(w, g_check_sizes[s].w, g_check_sizes[s].h);   /* a new size */
     if (end) UiScrollTo(&st->sb, st->sb.max);
     else { go(st, p, false); st->sb.max = 0; UiScrollTo(&st->sb, 0); }
     st->check = k;
@@ -2543,53 +2524,64 @@ static bool check_step(WND *w, Settings *st)
     if (k == 1)                                               /* (once: names and searches) */
         for (int i = 0; i < N_PAGES; i++) {
             char uri[64];
-            const char *u = g_pages[i].uri;
-            size_t n = 0;
-            while (u[n] && u[n] != ' ' && n < 40) n++;
-            strcpy(uri, "ms-settings:");
-            memcpy(uri + 12, u, n);                           /* (its first name) */
-            uri[12 + n] = '\0';
-            check_result(st, page_by_uri(uri) == i, "not found by its ms-settings: name", 1 + i * 2);
-            check_result(st, page_matches(i, g_pages[i].name), "not found by searching for its name", 1 + i * 2);
+            const char *u = g_settings_pages[i].uri;
+            snprintf(uri, sizeof(uri), "ms-settings:%.*s", (int)strcspn(u, " "), u);   /* (its first name) */
+            check_result(st, SettingsPageByUri(uri) == i, "not found by its ms-settings: name", 1 + i * 2);
+            check_result(st, page_matches(i, g_settings_pages[i].name), "not found by searching for its name", 1 + i * 2);
         }
-    if (k < CHECK_STEPS) { check_setup(w, st, k + 1); return true; }
-    WmSetFrame(w, st->check_frame);
-    kprintf("[SETTINGS] check: %d pages at %d window sizes\n", N_PAGES, CHECK_SIZES);
-    kprintf("[SETTINGS] check: %d passed, %d failed\n", st->check_pass, st->check_fail);
-    g_check_pass = st->check_pass;
-    g_check_fail = st->check_fail;
-    g_check_state = 2;
-    st->check = 0;
-    go(st, SETTINGS_SYSTEM, false);
-    if (st->check_close) WmRequestClose(w);
+    if (k < CHECK_STEPS) check_setup(w, st, k + 1);
+    else WmDestroyWindow(w);
     return true;
 }
 
-bool SettingsCheck(void)
+static WND *set_window(Settings *st)
 {
-    bool open = WmFindApp(APP_SETTINGS) != NULL;
-    WND *w;
-    Settings *st = settings_window(&w);
-    if (!st || st->check) return false;
-    st->check_close = !open;
-    WmSetActive(w);
-    if (w->maximized) WmSnap(w, WM_SNAP_RESTORE);
-    st->check_frame = w->frame;
-    st->check_pass = st->check_fail = 0;
-    st->check_drawn = 0;
-    st->query[0] = '\0';
-    st->find = false;
+    WND *w = WmOpen(SETTINGS_TITLE, 860, 580, UI_BG);
+    if (!w) return NULL;
+    st->wifi_sel = -1;
+    st->sb.vert = st->nb.vert = true;
+    st->sb.line = st->nb.line = 48;
+    w->user     = st;
+    w->on_paint = set_paint;
+    w->on_mouse = set_mouse;
+    w->on_key   = set_key;
+    w->on_close = set_close;
+    w->on_tick  = set_tick;
+    w->on_open  = set_open;
+    return w;
+}
+
+static int check_pages(void)
+{
+    Settings *st = calloc(1, sizeof(*st));
+    WND *w = st ? set_window(st) : NULL;
+    if (!w) return 1;
+    WmSetTitle(w, "Settings check");                          /* (not the one another start looks for) */
     check_setup(w, st, 1);
-    g_check_state = 1;
-    WmInvalidate();
-    return true;
+    WmShow(w);
+    WmRun();
+    int done = st->check == CHECK_STEPS && st->check_drawn == CHECK_STEPS;
+    if (!done) { check_say("settings check: FAILED: the window was closed"); st->check_fail++; }
+    char line[120];
+    snprintf(line, sizeof(line), "settings check: %d pages at %d window sizes: %d passed, %d failed", N_PAGES, CHECK_SIZES,
+             st->check_pass, st->check_fail);
+    check_say(line);
+    return st->check_fail != 0;
 }
 
-bool SettingsCheckDone(int *pass, int *fail)
+int main(int argc, char **argv)
 {
-    if (g_check_state != 2) return false;
-    *pass = g_check_pass;
-    *fail = g_check_fail;
-    g_check_state = 0;
-    return true;
+    char what[256] = "";
+    if (UiHasArg("check")) return check_pages();
+    for (int i = 1; i < argc; i++) {
+        size_t n = strlen(what);
+        snprintf(what + n, sizeof(what) - n, "%s%s", n ? " " : "", argv[i]);
+    }
+    if (WmActivateOpenWith(SETTINGS_TITLE, what)) return 0;
+    Settings *st = calloc(1, sizeof(*st));
+    WND *w = st ? set_window(st) : NULL;
+    if (!w) return 1;
+    if (what[0]) open_page(st, what);
+    WmShow(w);
+    return WmRun();
 }

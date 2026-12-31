@@ -2496,16 +2496,25 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
     if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, need))) { kfree(in); return 0; }
     if (op == 2) {                                          /* where it is (Shell_NotifyIconGetRect) */
         INT32 out[4] = { 0, 0, 0, 0 };
-        DesktopLock();
-        for (int i = 0; i < GUI_TRAY && !rv; i++) {
-            GuiTray *e = &g_tray[i];
-            GdiRect r;
-            if (e->used && e->proc == p && e->win == (UINT32)h && e->uid == in->uid && ShellTrayRect(i, &r)) {
-                out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
-                rv = 1;
+        /* An icon added just now is not in the shell's dock yet (Explorer
+         * has placed it when NIM_ADD returns): wait for that, a second at most */
+        bool shown = true;
+        for (int tries = 0; shown && !rv && tries < 100; tries++) {
+            if (tries) sched_sleep_tick();
+            shown = false;
+            DesktopLock();
+            for (int i = 0; i < GUI_TRAY && !rv; i++) {
+                GuiTray *e = &g_tray[i];
+                GdiRect r;
+                if (!e->used || e->proc != p || e->win != (UINT32)h || e->uid != in->uid) continue;
+                shown = !(e->flags & 5);
+                if (shown && ShellTrayRect(i, &r)) {
+                    out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
+                    rv = 1;
+                }
             }
+            DesktopUnlock();
         }
-        DesktopUnlock();
         kfree(in);
         return rv && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, out, sizeof(out))) ? 1 : 0;
     }

@@ -276,4 +276,4 @@ Lines under `kernel/`, from
 | Passwords and account changes, into `lsass.exe` | 158,499 | 158,309 |
 | What nothing used | 158,309 | 142,603 |
 | The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
-| The shell, as `novashell.exe` | 142,459 | 137,931 |
+| The shell, as `novashell.exe` | 142,459 | 137,940 |

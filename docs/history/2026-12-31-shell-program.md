@@ -16,3 +16,5 @@
 - Menus also work with the arrow keys and Enter.
 - Start's list of recent files has what was opened from the desktop, from
   Start or by a program that asks the desktop to open it.
+- `Shell_NotifyIconGetRect` right after an icon was added waits until the
+  dock has placed it, so a program gets its place at once, as on Windows.

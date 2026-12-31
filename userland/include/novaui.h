@@ -151,6 +151,9 @@ bool    UiAurora(void);
 /* Open a file or folder as a double click on the desktop does; false if it
  * is not there */
 bool    UiOpen(const char *path);
+/* This process's environment as the registry has it now: for a program that
+ * starts others for the user, before each one (the desktop, the Terminal) */
+void    UiFreshEnvironment(void);
 /* The icon a file shows itself with (.ico, .cur, .png, a program's own), for
  * IconFree; NULL if it has none */
 GdiIcon *UiLoadFileIcon(const char *path);

@@ -1,7 +1,7 @@
 /*
  * shell.c — novaui.dll's share of the shell: the desktop's theme, opening
  * things as the desktop does, drives, file operations, files on the
- * clipboard and folder watches (novaui.h)
+ * clipboard, folder watches and the environment (novaui.h)
  */
 #include <windows.h>
 #include <stdbool.h>
@@ -260,4 +260,69 @@ bool UiClipHolds(void) { return CountClipboardFormats() > 0; }
 void UiClipClear(void)
 {
     if (OpenClipboard(NULL)) { EmptyClipboard(); CloseClipboard(); }
+}
+
+/* -----------------------------------------------------------------------
+ * The environment programs are started with
+ * ----------------------------------------------------------------------- */
+#define ENV_MAX 64
+static WCHAR   g_env[ENV_MAX][128];                        /* the registry's variables this process has */
+static int     g_nenv;
+static SRWLOCK g_env_lock = SRWLOCK_INIT;
+
+/* NovaOS's own, whatever the registry says (as the kernel: um.c, env_from_registry) */
+static bool env_own(const WCHAR *name)
+{
+    static const WCHAR *const own[] = { L"OS", L"PROCESSOR_ARCHITECTURE", L"NUMBER_OF_PROCESSORS", L"PATHEXT" };
+    for (int i = 0; i < 4; i++) if (!_wcsicmp(name, own[i])) return true;
+    return false;
+}
+
+/* One key's variables into this process; its Path into @path instead */
+static void env_key(HKEY root, const WCHAR *key, WCHAR (*seen)[128], int *n, WCHAR *path, size_t cap)
+{
+    HKEY k;
+    path[0] = 0;
+    if (RegOpenKeyExW(root, key, 0, KEY_READ, &k)) return;
+    WCHAR name[128], *v = nui_alloc(32767 * sizeof(WCHAR), 0), *x = nui_alloc(32767 * sizeof(WCHAR), 0);
+    for (DWORD i = 0; v && x; i++) {
+        DWORD nn = 128, type, nb = 32766 * sizeof(WCHAR);
+        LSTATUS st = RegEnumValueW(k, i, name, &nn, NULL, &type, (BYTE *)v, &nb);
+        if (st == ERROR_MORE_DATA) continue;
+        if (st) break;
+        if ((type != REG_SZ && type != REG_EXPAND_SZ) || !name[0] || wcschr(name, '=') || env_own(name)) continue;
+        v[nb / sizeof(WCHAR)] = 0;
+        const WCHAR *val = v;
+        if (type == REG_EXPAND_SZ && ExpandEnvironmentStringsW(v, x, 32767)) val = x;
+        if (!_wcsicmp(name, L"Path")) { if (wcslen(val) < cap) wcscpy(path, val); continue; }
+        SetEnvironmentVariableW(name, val);
+        if (*n < ENV_MAX) wcscpy(seen[(*n)++], name);
+    }
+    nui_release(v);
+    nui_release(x);
+    RegCloseKey(k);
+}
+
+/* This process's variables as the registry has them now (the system's,
+ * then the user's), for a program that runs for long and starts others:
+ * one just installed is on the Path then, as from Windows' Explorer */
+void UiFreshEnvironment(void)
+{
+    static WCHAR seen[ENV_MAX][128], sys[8192], user[8192], both[16386];
+    int n = 0;
+    AcquireSRWLockExclusive(&g_env_lock);
+    env_key(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", seen, &n, sys, 8192);
+    env_key(HKEY_CURRENT_USER, L"Environment", seen, &n, user, 8192);
+    if (sys[0]) {
+        swprintf(both, 16386, L"%ls%ls%ls", sys, user[0] ? L";" : L"", user);
+        SetEnvironmentVariableW(L"Path", both);
+    }
+    for (int i = 0; i < g_nenv; i++) {                     /* (deleted since: TEMP and TMP stay as they were) */
+        bool still = !_wcsicmp(g_env[i], L"TEMP") || !_wcsicmp(g_env[i], L"TMP");
+        for (int j = 0; j < n && !still; j++) still = !_wcsicmp(g_env[i], seen[j]);
+        if (!still) SetEnvironmentVariableW(g_env[i], NULL);
+    }
+    memcpy(g_env, seen, sizeof(seen));
+    g_nenv = n;
+    ReleaseSRWLockExclusive(&g_env_lock);
 }

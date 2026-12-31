@@ -18,3 +18,6 @@
   Start or by a program that asks the desktop to open it.
 - `Shell_NotifyIconGetRect` right after an icon was added waits until the
   dock has placed it, so a program gets its place at once, as on Windows.
+- A program started from the desktop or with the Terminal's `start` has the
+  environment variables the registry has at that moment, so one installed
+  while they were open is on the Path (`UiFreshEnvironment` in novaui.dll).

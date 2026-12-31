@@ -11,6 +11,8 @@
 #include <wchar.h>
 #include "term.h"
 
+__declspec(dllimport) void UiFreshEnvironment(void);          /* novaui.h's */
+
 #define MAX_ARGS       32                /* a Windows program can take a long argument list (VLC takes nine) */
 #define CTL_SHELL_OPEN 66                /* kernel/um/um_gui.c: 1,024 bytes with what to open */
 #define NOT_FOUND      "The system cannot find the path specified."
@@ -363,6 +365,7 @@ static void start_detached(Term *t, WCHAR *exe, int argc, char **argv)
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
         si.cb = sizeof(si);
+        UiFreshEnvironment();
         if (CreateProcessW(exe, w, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);

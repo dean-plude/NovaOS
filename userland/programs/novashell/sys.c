@@ -10,6 +10,7 @@
 void UiNews(void);                           /* novaui.h's, which does not go with windows.h */
 void UiLog(const char *fmt, ...);
 bool UiThread(void (*fn)(void *), void *arg);
+void UiFreshEnvironment(void);
 
 typedef struct {
     DWORD cbSize; ULONG fMask; HWND hwnd; LPCWSTR lpVerb, lpFile, lpParameters, lpDirectory; int nShow;
@@ -173,6 +174,7 @@ static void run(void *arg)
     Run *r = arg;
     char name[PATHS];
     bool ok;
+    UiFreshEnvironment();
     if (r->elevated) {
         ShellExec e = { .cbSize = sizeof(e), .lpVerb = L"runas", .lpFile = r->exe, .lpParameters = r->cmd,
                                 .lpDirectory = r->dir[0] ? r->dir : NULL, .nShow = SW_SHOWNORMAL };

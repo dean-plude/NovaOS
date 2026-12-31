@@ -240,6 +240,15 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
 
 void WmShow(WND *w) { ShowWindow(nui_hwnd(w), SW_SHOW); }
 
+void WmCenter(WND *w)
+{
+    RECT r, wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (!GetWindowRect(nui_hwnd(w), &r)) return;
+    SetWindowPos(nui_hwnd(w), NULL, wa.left + (wa.right - wa.left - (r.right - r.left)) / 2,
+                 wa.top + (wa.bottom - wa.top - (r.bottom - r.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void WmSetTitle(WND *w, const char *title)
 {
     WCHAR t[128];

@@ -10,35 +10,8 @@
 #include "../um/um.h"
 #include "../gdi/png.h"
 
-/* The icons a set may have, by file name (without .ico or .png) */
-enum { K_TERMINAL, K_EXPLORER, K_NOTEPAD, K_SETTINGS, K_CALENDAR, K_WEB, K_STORE, K_PHOTOS,
-       K_SETUP, K_WELCOME, K_FOLDER, K_DOCUMENTS, K_DOWNLOADS, K_PICTURES, K_PROJECTS,
-       K_FILE, K_PC, K_COUNT };
-static const char *const g_names[K_COUNT] = {
-    "terminal", "file-explorer", "notepad", "settings", "calendar", "web", "app-store", "photos",
-    "install-novaos", "welcome", "folder", "folder-documents", "folder-downloads",
-    "folder-pictures", "folder-projects", "file", "this-pc",
-};
-
 static char     g_set[RAMFS_NAME_MAX];      /* "" built in */
 static GdiIcon *g_icons[K_COUNT];
-
-static int app_key(AppId id)
-{
-    switch (id) {
-    case APP_TERMINAL: return K_TERMINAL;
-    case APP_EXPLORER: return K_EXPLORER;
-    case APP_NOTEPAD:  return K_NOTEPAD;
-    case APP_SETTINGS: return K_SETTINGS;
-    case APP_CALENDAR: return K_CALENDAR;
-    case APP_NETSURF: case APP_FIREFOX: return K_WEB;
-    case APP_STORE:    return K_STORE;
-    case APP_PHOTOS:   return K_PHOTOS;
-    case APP_SETUP:    return K_SETUP;
-    case APP_WELCOME:  return K_WELCOME;
-    default:           return -1;
-    }
-}
 
 static bool ieq(const char *a, const char *b, size_t n)
 {
@@ -58,7 +31,7 @@ static int key_of(const RamNode *f)
     size_t n = strlen(f->name);
     if (n < 5 || !(ieq(f->name + n - 4, ".ico", 4) || ieq(f->name + n - 4, ".png", 4))) return -1;
     for (int k = 0; k < K_COUNT; k++)
-        if (strlen(g_names[k]) == n - 4 && ieq(f->name, g_names[k], n - 4)) return k;
+        if (strlen(IconKeyName((IconKey)k)) == n - 4 && ieq(f->name, IconKeyName((IconKey)k), n - 4)) return k;
     return -1;
 }
 
@@ -73,10 +46,10 @@ bool IconSetIsSet(const RamNode *d)
 static RamNode *set_file(RamNode *dir, int k)
 {
     char name[RAMFS_NAME_MAX];
-    ksnprintf(name, sizeof(name), "%s.ico", g_names[k]);
+    ksnprintf(name, sizeof(name), "%s.ico", IconKeyName((IconKey)k));
     RamNode *f = RamfsFind(dir, name);
     if (!f) {
-        ksnprintf(name, sizeof(name), "%s.png", g_names[k]);
+        ksnprintf(name, sizeof(name), "%s.png", IconKeyName((IconKey)k));
         f = RamfsFind(dir, name);
     }
     return f && !f->dir ? f : NULL;
@@ -123,7 +96,7 @@ void IconSetChoose(const char *name)
     WmInvalidateBackground();                   /* (the desktop's icons) */
 }
 
-GdiIcon *IconSetApp(AppId id)       { int k = app_key(id); return k >= 0 ? g_icons[k] : NULL; }
+GdiIcon *IconSetApp(AppId id)       { int k = AppIconKey(id); return k >= 0 ? g_icons[k] : NULL; }
 GdiIcon *IconSetFile(void)          { return g_icons[K_FILE]; }
 GdiIcon *IconSetPc(void)            { return g_icons[K_PC]; }
 GdiIcon *IconSetFolder(FolderKind k)
@@ -185,7 +158,7 @@ bool IconSetInstall(RamNode *src)
 
 void IconSetDrawPreview(RamNode *dir, AppId id, int x, int y, int size)
 {
-    int k = app_key(id);
+    int k = AppIconKey(id);
     RamNode *f = dir && k >= 0 ? set_file(dir, k) : NULL;
     if (f && IconDraw(AppFileIcon(f), x, y, size)) return;
     /* (built in: what AppDrawIcon draws without a set) */

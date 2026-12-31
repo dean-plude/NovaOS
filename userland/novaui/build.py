@@ -2,15 +2,15 @@
 # as b).  The drawing is the kernel GDI's own, compiled here from the same
 # files (kernel/gdi/raster.c and its font, font_inter.c), and so are
 # pictures (icon.c, png.c), the buttons and scroll bars (kernel/apps/ui.c)
-# and the line glyphs and file icons (glyphs.c), until the desktop has
+# and the glyphs and icons (glyphs.c, appinfo.c), until the desktop has
 # left the kernel too: docs/design/small-kernel.md.
 import os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'kernel')
 SHARED = [os.path.join(KERNEL, f) for f in ('gdi/raster.c', 'gdi/font_inter.c', 'gdi/icon.c',
-                                             'gdi/png.c', 'apps/ui.c', 'apps/glyphs.c')]
-HEADERS = [os.path.join(KERNEL, h) for h in ('apps/ui.h', 'apps/glyphs.h', 'apps/shapes.h', 'wm/input.h',
+                                             'gdi/png.c', 'apps/ui.c', 'apps/glyphs.c', 'apps/appinfo.c')]
+HEADERS = [os.path.join(KERNEL, h) for h in ('apps/ui.h', 'apps/glyphs.h', 'apps/shapes.h', 'apps/appinfo.h', 'wm/input.h',
                                              'gdi/gdi.h', 'gdi/raster.h', 'gdi/font.h', 'gdi/icon.h', 'gdi/png.h',
                                              'include/types.h', 'mm/vmm.h', 'lib/string.h', 'ke/printf.h',
                                              'hal/framebuffer.h')]

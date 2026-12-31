@@ -2,7 +2,7 @@
  * iconset.h — icon sets: the desktop's app, folder and file icons as files
  *
  * An icon set is a folder of C:\Windows\Web\Icons holding .ico (or .png)
- * files named after the icons they replace (ICONSET_NAMES): terminal.ico,
+ * files named after the icons they replace (appinfo.c): terminal.ico,
  * folder-documents.ico, this-pc.ico, ...  NovaOS ships "Beam" beside the
  * kernel (\EFI\NOVA\Files, fs/bootfiles.h), never inside it; a user adds
  * more from Settings > Personalization, which copies a folder of such
@@ -26,12 +26,9 @@ const char *IconSetCurrent(void);
  * file-system lock held. */
 void IconSetChoose(const char *name);
 
-/* The chosen set's icon for an app, or NULL where it has none (the caller
- * draws its own); for folders, files and This PC see glyphs.h */
-GdiIcon *IconSetApp(AppId id);
 
 /* The sets in ICONSET_DIR, by name (folders with at least one icon named
- * as ICONSET_NAMES says).  File-system lock held.  How many (<= max). */
+ * as appinfo.c says).  File-system lock held.  How many (<= max). */
 int  IconSetList(RamNode **out, int max);
 /* Folders a user could add as a set: folders in C:\Downloads,
  * C:\Documents, C:\Desktop and C:\Pictures (and one level below) with at

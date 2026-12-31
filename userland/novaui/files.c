@@ -18,6 +18,18 @@ __declspec(dllimport) HRESULT WINAPI SHGetFolderPathW(HWND, int, HANDLE, DWORD, 
 static bool wide(const char *s, WCHAR *w) { return MultiByteToWideChar(CP_UTF8, 0, s, -1, w, PATH_W) > 0; }
 static bool utf8(const WCHAR *w, char *s, int cap) { return WideCharToMultiByte(CP_UTF8, 0, w, -1, s, cap, NULL, NULL) > 0; }
 
+bool UiHasArg(const char *name)
+{
+    size_t n = strlen(name);
+    for (const WCHAR *p = GetCommandLineW(); *p; p++) {
+        size_t i = 0;
+        if ((*p != '/' && *p != '-') || p == GetCommandLineW() || (p[-1] != ' ' && p[-1] != '\t')) continue;
+        while (i < n && p[1 + i] < 0x80 && (p[1 + i] | 0x20) == (name[i] | 0x20)) i++;
+        if (i == n && (!p[1 + n] || p[1 + n] == ' ' || p[1 + n] == '\t')) return true;
+    }
+    return false;
+}
+
 bool UiFileArg(char *path, int cap)
 {
     const WCHAR *p = GetCommandLineW();

@@ -18,6 +18,7 @@
 #include "../../kernel/apps/ui.h"           /* the shared look, buttons and scroll bars; gdi.h, input.h */
 #include "../../kernel/apps/glyphs.h"       /* line glyphs, file and folder icons, file types */
 #include "../../kernel/gdi/icon.h"          /* .ico, .cur and PNG pictures */
+#include "../../kernel/apps/appinfo.h"      /* the apps there are, and their icons */
 
 typedef struct WND WND;
 struct WND {
@@ -45,6 +46,7 @@ void    WmShow(WND *w);
 /* (0, 0) and the client area's size, logical */
 GdiRect WmClientRect(const WND *w);
 void    WmSetTitle(WND *w, const char *title);        /* UTF-8 */
+void    WmCenter(WND *w);                             /* in the middle of the desktop */
 void    WmDestroyWindow(WND *w);
 /* In on_mouse for WM_MOUSE_WHEEL and WM_MOUSE_HWHEEL: notches, + away from
  * the user or to the right */
@@ -66,6 +68,8 @@ void    UiLocalTime(UiTime *out);
 /* The file the program was started to open (the command line after the
  * program's name, quoted or not); false if it names none */
 bool    UiFileArg(char *path, int cap);
+/* The program was started with /@name on its command line (any case) */
+bool    UiHasArg(const char *name);
 bool    UiFileExists(const char *path);
 /* The first @cap bytes of a file into @buf: how many came (-1: it cannot be
  * read), and the whole file's size */

@@ -279,6 +279,16 @@ class Nova:
         if not self.qmp:
             self.qmp = Qmp(self.sock)
         time.sleep(2)
+        # The first-boot setup and the installation disc's installer open by
+        # themselves, as programs: once they have, or one would take the
+        # keyboard from the Terminal opened meanwhile
+        out = self.sr.read_new()
+        for exe, line in (('welcome.exe', '[WELCOME] Open'), ('novasetup.exe', 'novasetup: open')):
+            if f'[APPS] Starting {exe}' in self.boot_log + out and line not in self.boot_log + out:
+                more, _ = self.sr.wait(line, 60)
+                out += more
+                time.sleep(1)
+        self.boot_log += out
         self.qmp.key('meta_l')
         time.sleep(1)
         self.qmp.type('terminal\n')

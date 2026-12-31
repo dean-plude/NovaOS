@@ -1,4 +1,5 @@
-# the first-boot setup (apps/welcome.c), opened by hand: the test answers
+# the first-boot setup (userland/programs/welcome.c), a program the desktop
+# starts as administrator, opened by hand: the test answers
 # its screens from the keyboard (a name, a time zone found by typing a
 # city, the German keyboard layout tried in its test field: Y and Z swap
 # and the dead acute accent goes on an e, a resolution tried and put
@@ -33,6 +34,22 @@ def _wait(nova, pattern, count=1, timeout=20):
             return True
         time.sleep(0.25)
     return False
+
+
+state = {'why': 'Welcome was not answered'}
+
+
+def drive(nova):
+    """`start welcome` returns before the program it starts has its window"""
+    opened = len(re.findall(r'\[WELCOME\] Open', _log(nova)))
+    nova.qmp.type('start welcome\n')
+    if not _wait(nova, r'\[WELCOME\] Open \(started by hand\)', opened + 1, 60):
+        return
+    answer(nova)
+    if _wait(nova, r'\[UM\] welcome\.exe \(PID \d+\) exited', 1, 10):
+        state['why'] = 'UAC asked' if re.search(r'\[UAC\] Consent prompt for [^\n]*welcome', _log(nova)) else None
+    else:
+        state['why'] = 'Welcome did not close'
 
 
 def answer(nova):
@@ -93,14 +110,16 @@ def answer(nova):
 TZ_TOKYO = r'\[TZ\] zone Tokyo Standard Time bias -540 local-utc 540 crt 540'
 
 TESTS = [
-    Test('welcome', 'start welcome', [r'\[WELCOME\] Open \(started by hand\)'], builtin=True,
-         acts=[(r'\[WELCOME\] Open', answer)]),
+    # (the German layout is in effect: a line with no y, z or punctuation)
+    Test('welcome', 'echo welcome is closed', [r'welcome is closed'], builtin=True, before=drive,
+         check=lambda nova: state['why']),
     Test('kbdtest', 'kbdtest 00000407 us',
          [r'\[KBD\] layout 00000407 hkl 0x04070407', r'\[KBD\] now 04090409', r'kbdtest: \d+ passed, 0 failed'],
          boot_expect=[r'\[KBD\] Keyboard layout 00000407 \(German\)',
                       r'\[WELCOME\] Typed "zy<U\+00E9>" with 00000407',
                       r'\[WELCOME\] Finished: user "Ada Lovelace", time zone Tokyo Standard Time, '
                       r'keyboard 00000407, display \d+x\d+',
+                      r'\[UM\] welcome\.exe \(PID \d+\) exited with code 0 ',
                       r'\[KBD\] Keyboard layout 00000409']),
     Test('whoami', 'C:\\Windows\\System32\\whoami.exe', [r'nova-pc\\ada lovelace'],
          boot_expect=[r'\[TZ\] Time zone Tokyo Standard Time \(bias -540\)']),

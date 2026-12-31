@@ -3201,6 +3201,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
      * The prompt waits for the person, so the desktop lock is let go
      * meanwhile (@yield; without it, the Store starting an installer,
      * nobody can be asked and it runs elevated as before) */
+    if (elevate == UM_ELEVATE_OWN) elevate = p->token && um_token_split(p->token) ? UM_ELEVATE_SILENT : UM_ELEVATE_ASK;
     int level = p->token && !um_token_elevated(p->token) ? um_pe_exec_level(exe) : UM_EXEC_AS_INVOKER;
     if (level == UM_EXEC_AS_INVOKER && p->token && !um_token_elevated(p->token) && installer_detected(exe)) {
         level = UM_EXEC_REQUIRE_ADMIN;
@@ -3711,7 +3712,7 @@ struct UmSpawnJob {
     char       err[160];
     bool       done, abandoned, detached;
     bool       service;                     /* in no account's sign-in (services.exe) */
-    bool       elevate;                     /* as administrator after UAC's prompt (sudo) */
+    int        elevate;                     /* UM_ELEVATE_* */
 };
 
 static void spawn_free(UmSpawnJob *j)
@@ -3729,7 +3730,7 @@ static void spawn_run(UmSpawnJob *j, bool yield)
     /* (services.exe: as administrator, nobody asked, as Windows' runs as
      * the system; it writes the services' state in HKLM) */
     UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield,
-                                  j->service ? UM_ELEVATE_SILENT : j->elevate ? UM_ELEVATE_ASK : UM_ELEVATE_MANIFEST,
+                                  j->service ? UM_ELEVATE_SILENT : j->elevate,
                                   j->err, sizeof(j->err));
     if (p && j->service) p->session = 0;
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
@@ -3754,7 +3755,7 @@ static void spawn_thread(void *arg)
 }
 
 static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, bool detached, bool service,
-                               bool elevate)
+                               int elevate)
 {
     UmSpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return NULL;
@@ -3791,27 +3792,32 @@ bool UmIsGuiProgram(RamNode *exe)
 
 UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, false);
+    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_MANIFEST);
 }
 
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
-    return spawn_start(exe, cmdline, cwd, con, false, false, true);
+    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_ASK);
 }
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_MANIFEST) != NULL;
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, true) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_ASK) != NULL;
+}
+
+bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
+{
+    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_OWN) != NULL;
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, true, false) != NULL;
+    return spawn_start(exe, cmdline, cwd, NULL, true, true, UM_ELEVATE_MANIFEST) != NULL;
 }
 
 bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)

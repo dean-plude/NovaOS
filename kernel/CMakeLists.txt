@@ -315,7 +315,6 @@ set(KERNEL_C_SOURCES
     apps/settings_update.c
     apps/settings_apps.c
     apps/iconset.c
-    apps/photos.c
     apps/store.c
     apps/setup.c
     apps/welcome.c

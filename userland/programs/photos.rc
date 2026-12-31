@@ -1,0 +1,2 @@
+/* photos.exe: per-monitor DPI aware (user32 reads the manifest) */
+1 24 "novaui.manifest"

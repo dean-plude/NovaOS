@@ -94,6 +94,7 @@ static void firefox_launch(void)
 static const struct { AppId id; const char *exe; } g_system_apps[] = {
     { APP_CALENDAR, "calendar.exe" },      /* userland/programs/calendar.c */
     { APP_NOTEPAD,  "notepad.exe"  },      /* userland/programs/notepad.c */
+    { APP_PHOTOS,   "photos.exe"   },      /* userland/programs/photos.c */
     { APP_TASKMGR,  "taskmgr.exe"  },      /* userland/programs/taskmgr.c */
 };
 #define N_SYSTEM_APPS (sizeof(g_system_apps) / sizeof(g_system_apps[0]))
@@ -134,7 +135,6 @@ void AppLaunch(AppId id)
     case APP_SETTINGS: SettingsOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
-    case APP_PHOTOS:   PhotosOpen(NULL); break;
     case APP_STORE:    StoreOpen(); break;
     case APP_SETUP:    SetupOpen(); break;
     case APP_WELCOME:  WelcomeOpen(); break;
@@ -404,7 +404,7 @@ void AppOpenFile(RamNode *file)
         open_link(file);
         break;
     case FT_ICON: case FT_CURSOR: case FT_PNG:
-        PhotosOpen(file);
+        system_app_launch(APP_PHOTOS, file);
         break;
     case FT_EXE:
         AppRunProgram(file, file->name);

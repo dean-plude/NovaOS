@@ -19,8 +19,9 @@
     Calendar, Photos, the App Store (downloads open-source Windows
     programs, and updates them; NovaOS itself updates in Settings > NovaOS
     Update) and, on the live media, Install NovaOS.
-    Calendar (`calendar.exe`) and Notepad (`notepad.exe`) are programs of
-    their own on `novaui.dll`; the others follow them out of the kernel
+    Calendar (`calendar.exe`), Notepad (`notepad.exe`) and Photos
+    (`photos.exe`) are programs of their own on `novaui.dll`; the others
+    follow them out of the kernel
     ([design/small-kernel.md](design/small-kernel.md)).
   - Settings (`kernel/apps/settings.c`): one table of pages (each with its
     name, icon, Windows' `ms-settings:` names, search words and its

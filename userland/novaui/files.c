@@ -4,11 +4,14 @@
  */
 #include <windows.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 #include "surface.h"
 
 __declspec(dllimport) HRESULT WINAPI SHGetFolderPathW(HWND, int, HANDLE, DWORD, LPWSTR);
-#define CSIDL_PERSONAL 5                                   /* Documents */
+#define CSIDL_PERSONAL   0x05                              /* Documents */
+#define CSIDL_MYPICTURES 0x27
 
 #define PATH_W 1024                                        /* novaui.h's UI_PATH_MAX */
 
@@ -76,11 +79,69 @@ bool UiFileWrite(const char *path, const void *data, unsigned len)
     return CloseHandle(f) && ok;
 }
 
-bool UiDocuments(char *path, int cap)
+void *UiFileLoad(const char *path, unsigned max, unsigned *len)
+{
+    unsigned long long size = 0;
+    char none;
+    if (UiFileRead(path, &none, 0, &size) < 0 || size > max) return NULL;
+    char *p = nui_alloc(size ? size : 1, 0);
+    int n = p ? UiFileRead(path, p, (unsigned)size, NULL) : -1;
+    if (n < 0) { nui_release(p); return NULL; }
+    *len = (unsigned)n;
+    return p;
+}
+
+void UiPathJoin(char *out, int cap, const char *dir, const char *name)
+{
+    size_t n = strlen(dir);
+    snprintf(out, (size_t)cap, "%s%s%s", dir, n && dir[n - 1] == '\\' ? "" : "\\", name);
+}
+
+typedef struct { char name[768]; unsigned long long size, mtime; bool dir; } UiDirEntry;   /* novaui.h's */
+
+int UiDirList(const char *dir, UiDirEntry **out)
+{
+    char all[PATH_W + 4];
+    WCHAR w[PATH_W];
+    WIN32_FIND_DATAW d;
+    *out = NULL;
+    UiPathJoin(all, sizeof(all), dir, "*");
+    if (!wide(all, w)) return -1;
+    HANDLE h = FindFirstFileW(w, &d);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    UiDirEntry *list = NULL;
+    int n = 0, cap = 0;
+    do {
+        if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue;
+        if (n == cap) {
+            int more = cap ? cap * 2 : 32;
+            UiDirEntry *l = nui_alloc((size_t)more * sizeof(*l), 0);
+            if (!l) break;                                 /* (shows what fits) */
+            if (n) memcpy(l, list, (size_t)n * sizeof(*l));
+            nui_release(list);
+            list = l;
+            cap = more;
+        }
+        UiDirEntry *e = &list[n];
+        if (!utf8(d.cFileName, e->name, sizeof(e->name))) continue;
+        e->size = (unsigned long long)d.nFileSizeHigh << 32 | d.nFileSizeLow;
+        e->mtime = (unsigned long long)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime;
+        e->dir = (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        n++;
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+    *out = list;
+    return n;
+}
+
+static bool folder(int csidl, char *path, int cap)
 {
     WCHAR w[MAX_PATH];
-    return SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, w) == S_OK && utf8(w, path, cap);
+    return SHGetFolderPathW(NULL, csidl, NULL, 0, w) == S_OK && utf8(w, path, cap);
 }
+
+bool UiDocuments(char *path, int cap) { return folder(CSIDL_PERSONAL, path, cap); }
+bool UiPictures(char *path, int cap)  { return folder(CSIDL_MYPICTURES, path, cap); }
 
 const char *UiFileName(const char *path)
 {

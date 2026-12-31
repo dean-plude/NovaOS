@@ -31,9 +31,9 @@ def unpack(app, files, dest):
 
 APP = App('OpenTTD', '15.3', 'https://cdn.openttd.org/openttd-releases/15.3/' + INSTALLER, 'OpenTTD',
           [Test('install', rf'{A}\OpenTTD\{INSTALLER} /S /D={P}', timeout=600, settle=2),
-           Test('OpenGFX', rf'copy {A}\OpenTTD\opengfx-8.0.tar {P}\baseset', [r'1 file\(s\) copied'],
+           Test('OpenGFX', rf'cmd.exe /d /c copy {A}\OpenTTD\opengfx-8.0.tar {P}\baseset', [r'1 file\(s\) copied'],
                 elevated=True),
-           Test('no title game', rf'del {P}\baseset\opntitle.dat', elevated=True),
+           Test('no title game', rf'cmd.exe /d /c del {P}\baseset\opntitle.dat', elevated=True),
            Test('main menu', rf'start {P}\openttd.exe -c {A}\OpenTTD\openttd.cfg -v win32 -s null -m null',
                 timeout=240)],
           unpack=unpack, extra=['https://cdn.openttd.org/opengfx-releases/8.0/opengfx-8.0-all.zip'], gui=True)

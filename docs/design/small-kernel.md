@@ -234,3 +234,4 @@ Lines under `kernel/`, from
 | `ping`, `nslookup` and `ipconfig`, as programs | 183,014 | 182,816 |
 | `curl` and `wget`, as programs | 182,816 | 182,578 |
 | `netsh interface` and `netsh wlan`, into `netsh.exe` | 182,578 | 182,253 |
+| Settings, with the update page it got meanwhile | 182,311 | 178,715 |

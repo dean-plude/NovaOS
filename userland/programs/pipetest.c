@@ -244,6 +244,56 @@ static DWORD WINAPI server(LPVOID p)
     return 0;
 }
 
+/* A server that answers and hangs up at once: FlushFileBuffers waits for
+ * the client to have read, so no answer is lost to DisconnectNamedPipe */
+#define ROUNDS 200
+static const char *const HANG_UP = "\\\\.\\pipe\\nova-test-hang-up";
+
+static DWORD WINAPI hang_up(LPVOID ready)
+{
+    HANDLE h = CreateNamedPipeA(HANG_UP, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 4096, 4096, 0, 0);
+    SetEvent(ready);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    DWORD flushed = 0;
+    for (int i = 0; i <= ROUNDS; i++) {
+        DWORD q, n;
+        if (!ConnectNamedPipe(h, 0) && GetLastError() != ERROR_PIPE_CONNECTED) return 2;
+        if (ReadFile(h, &q, sizeof(q), &n, 0) && n == sizeof(q)) {
+            WriteFile(h, &q, sizeof(q), &n, 0);
+            ULONGLONG t = GetTickCount64();
+            if (FlushFileBuffers(h) && i == ROUNDS) flushed = (DWORD)(GetTickCount64() - t);
+        }
+        DisconnectNamedPipe(h);
+    }
+    CloseHandle(h);
+    return 100 + flushed;                              /* (how long the last flush took) */
+}
+
+static void hang_ups(void)
+{
+    HANDLE ready = CreateEventA(0, TRUE, FALSE, 0), th = CreateThread(0, 0, hang_up, ready, 0, 0);
+    WaitForSingleObject(ready, 5000);
+    int lost = 0;
+    for (DWORD i = 0; i < ROUNDS; i++) {
+        DWORD a = ~i, n = 0;
+        if (!CallNamedPipeA(HANG_UP, &i, sizeof(i), &a, sizeof(a), &n, 5000) || n != sizeof(a) || a != i) lost++;
+    }
+    check(lost == 0, "200 answers from a server that flushes and disconnects: none lost");
+    if (lost) printf("  %d lost\n", lost);
+    WaitNamedPipeA(HANG_UP, 5000);
+    HANDLE c = CreateFileA(HANG_UP, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    DWORD q = 7, a = 0, n = 0, code = 0;
+    WriteFile(c, &q, sizeof(q), &n, 0);
+    Sleep(300);                                        /* slow to read: the server waits for it */
+    check(ReadFile(c, &a, sizeof(a), &n, 0) && a == 7, "... nor one that is read late");
+    CloseHandle(c);
+    WaitForSingleObject(th, 10000);
+    GetExitCodeThread(th, &code);
+    check(code >= 300 && code < 5000, "FlushFileBuffers returned once it was read");
+    CloseHandle(th);
+    CloseHandle(ready);
+}
+
 static void named(void)
 {
     ServerArg a = { "\\\\.\\pipe\\nova-test", 0, CreateEventA(0, TRUE, FALSE, 0) };
@@ -497,6 +547,7 @@ int main(int argc, char **argv)
     children();
     crt();
     named();
+    hang_ups();
     attributes();
     pseudo_console();
     overlapped();

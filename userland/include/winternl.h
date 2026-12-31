@@ -216,6 +216,7 @@ NTSYSAPI NTSTATUS NTAPI NtCreateNamedPipeFile(PHANDLE h, ULONG access, POBJECT_A
                                               ULONG share, ULONG disposition, ULONG options, ULONG type, ULONG read_mode,
                                               ULONG completion, ULONG max_inst, ULONG in_quota, ULONG out_quota,
                                               PLARGE_INTEGER timeout);
+NTSYSAPI NTSTATUS NTAPI NtFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io);
 NTSYSAPI NTSTATUS NTAPI NtFsControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PIO_STATUS_BLOCK io, ULONG code,
                                         PVOID in, ULONG in_len, PVOID out, ULONG out_len);
 NTSYSAPI NTSTATUS NTAPI NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PIO_STATUS_BLOCK io, ULONG code,

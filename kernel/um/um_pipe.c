@@ -711,6 +711,33 @@ UINT32 um_pipe_write(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 
     return st;
 }
 
+/* NtFlushBuffersFile (FlushFileBuffers): wait until the other end has read
+ * everything written here.  A server flushes before DisconnectNamedPipe,
+ * which throws away what the client has not read yet */
+UINT32 um_pipe_flush(UmObject *o)
+{
+    PipeEnd *e = (PipeEnd *)o;
+    if (!e->can_write) return ST_ACCESS_DENIED;
+    for (;;) {
+        um_lock(&g_pl);
+        UmPipe *p = e->pipe;
+        Ring *r = &p->r[e->side == 0 ? 1 : 0];
+        UmObject *wait = change_wait(p);                    /* (before looking) */
+        bool left = ring_used(r) || (p->msg_type && ring_msgs(r));
+        for (PipeIo *io = g_io; io; io = io->next)
+            if (io->op == IO_WRITE && io->end->pipe == p && io->end->side == e->side) left = true;
+        bool gone = e->side == 0 ? p->state != P_CONNECTED : !p->srv_ends || !connected_client(e);
+        um_unlock(&g_pl);
+        bool stop = um_stopping();
+        if (wait && left && !gone && !stop) um_wait_one(wait, 100000);     /* set by the reader (10 ms at most) */
+        um_ob_unref(wait);
+        if (!left) return ST_SUCCESS;
+        if (gone) return ST_PIPE_BROKEN;
+        if (stop) return ST_CANCELLED;
+        if (!wait) sched_wait();
+    }
+}
+
 /* -----------------------------------------------------------------------
  * NtFsControlFile
  * ----------------------------------------------------------------------- */

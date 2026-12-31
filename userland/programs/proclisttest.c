@@ -22,6 +22,12 @@ typedef struct {
     DWORD dwSize, cntUsage, th32ProcessID; ULONG_PTR th32DefaultHeapID; DWORD th32ModuleID, cntThreads,
     th32ParentProcessID; LONG pcPriClassBase; DWORD dwFlags; WCHAR szExeFile[MAX_PATH];
 } PROCESSENTRY32W;
+typedef struct {
+    DWORD dwSize, cntUsage, th32ProcessID; ULONG_PTR th32DefaultHeapID; DWORD th32ModuleID, cntThreads,
+    th32ParentProcessID; LONG pcPriClassBase; DWORD dwFlags; CHAR szExeFile[MAX_PATH];
+} PROCESSENTRY32A;
+BOOL WINAPI Process32First(HANDLE h, PROCESSENTRY32A *pe);
+BOOL WINAPI Process32Next(HANDLE h, PROCESSENTRY32A *pe);
 #define TH32CS_SNAPPROCESS 2
 HANDLE WINAPI CreateToolhelp32Snapshot(DWORD flags, DWORD pid);
 BOOL WINAPI Process32FirstW(HANDLE h, PROCESSENTRY32W *pe);
@@ -173,8 +179,19 @@ static void look_up(const WCHAR *exe, BOOL wow, const WCHAR *tag)
             named = !_wcsicmp(pe.szExeFile, L"proclisttest.exe");
             parent = pe.th32ParentProcessID == GetCurrentProcessId();
         }
+    /* the narrow names, into a record that was not cleared: each one ends */
+    PROCESSENTRY32A pa;
+    int ended = 0, listed_a = 0;
+    memset(&pa, 0xCC, sizeof(pa));
+    pa.dwSize = sizeof(pa);
+    for (BOOL ok = Process32First(snap, &pa); ok; ok = Process32Next(snap, &pa)) {
+        ended |= pa.th32ProcessID == pi.dwProcessId && !_stricmp(pa.szExeFile, "proclisttest.exe");
+        listed_a++;
+        for (size_t i = 0; pa.szExeFile[i]; i++) if ((unsigned char)pa.szExeFile[i] == 0xCC || i > 31) { listed_a = -1000; break; }
+    }
     CloseHandle(snap);
     C("Tool Help names the child", named);
+    C("... and in narrow text, every name ended", ended && listed_a > 1);
     /* (Steam accepts its UI transport's client when the client's parent is its browser) */
     C("Tool Help gives the child's parent", parent);
 

@@ -380,6 +380,14 @@ NTSTATUS NTAPI NtQueryInformationFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID info,
     return s;
 }
 
+NTSTATUS NTAPI NtFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io)
+{
+    IOSB64 iob;
+    NTSTATUS s = SC(NtFlushBuffersFile, H(h), io_in(&iob, io));
+    io_out(io, &iob);
+    return s;
+}
+
 NTSTATUS NTAPI NtSetInformationFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID info, ULONG len, ULONG cls)
 {
     IOSB64 iob;

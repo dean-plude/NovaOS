@@ -735,7 +735,8 @@ static BOOL proc_next_a(HANDLE h, PROCESSENTRY32_ *pe, BOOL first)
     DWORD size = pe->dwSize;
     memcpy(pe, &w, (size_t)((BYTE *)w.szExeFile - (BYTE *)&w));
     pe->dwSize = size;
-    w2u(w.szExeFile, -1, pe->szExeFile, MAX_PATH);
+    int n = w2u(w.szExeFile, -1, pe->szExeFile, MAX_PATH - 1);
+    pe->szExeFile[n < 0 ? 0 : n] = 0;
     return TRUE;
 }
 K32 BOOL WINAPI Process32First(HANDLE h, LPVOID pe) { return proc_next_a(h, pe, TRUE); }

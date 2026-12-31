@@ -1194,7 +1194,6 @@ NTSYSAPI NTSTATUS NTAPI NtIsProcessInJob(HANDLE p, HANDLE j) { (void)p; (void)j;
 
 /* Files: every write reaches the disk anyway; byte-range locks always
  * succeed (no one else holds one); no quotas; no volume labels to set */
-NTSYSAPI NTSTATUS NTAPI NtFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io) { (void)h; io->Status = ST_SUCCESS; io->Information = 0; return ST_SUCCESS; }
 NTSYSAPI NTSTATUS NTAPI NtLockFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PIO_STATUS_BLOCK io, PLARGE_INTEGER off,
                                    PLARGE_INTEGER len, ULONG key, BOOLEAN fail_now, BOOLEAN exclusive)
 {

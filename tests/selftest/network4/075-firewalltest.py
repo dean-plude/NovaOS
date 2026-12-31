@@ -60,6 +60,8 @@ def ask(nova):
     else:
         state['why'] = 'no question on the log'
     time.sleep(1)
+    nova.qmp.key('alt', 'tab')                        # the keyboard back to the Terminal
+    time.sleep(1)
 
 
 KNOCKS = [(r'firewalltest: knock %d\b' % n, knock(n)) for n in range(1, 9)]

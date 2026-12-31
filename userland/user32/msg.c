@@ -928,7 +928,14 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
             int active = (state[8] & 3) == 3 && !(state[8] & 4);
             if (active != (km->wParam != 0)) break;
         }
-        if (km->wParam && !W_quiet(g_active)) keys_held((UINT)km->lParam);
+        /* (a window it has just shown is its active one already, though
+         * the keyboard only comes to it now: UAC's next prompt after the
+         * Alt+Y that closed the last one) */
+        static UINT32 had;                                  /* its window that had the keyboard last; 0: it lost it */
+        if (km->wParam) {
+            if (!W_quiet(g_active) || !had || !top_by_kid(had)) keys_held((UINT)km->lParam);
+            had = top->kid;
+        } else if (had == top->kid) had = 0;
         top_activated(top, km->wParam != 0);
         break;
     }

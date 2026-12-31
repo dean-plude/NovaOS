@@ -21071,6 +21071,23 @@ their system calls; only two boot self-tests did. They left.
   copy of the library's 4,400-line default file. It builds no clock,
   key exchange or random-number code any more.
 
+## No answer lost on a pipe, and windows as large as they ask to be
+
+- `FlushFileBuffers` on a pipe waits until the other end has read
+  everything, as on Windows. It returned at once before, so a server that
+  answered, flushed and disconnected could throw its answer away before
+  the client had read it: programs then asked the update service and the
+  firewall service again, or were told the service was not running.
+- `Process32First` and `Process32Next` end the program names they give in
+  narrow text. `taskkill /im` did not find a program when the memory it
+  used for the name was not clear.
+- `SM_CXMAXTRACK` and `SM_CYMAXTRACK` grow with the screen's scale, as the
+  screen's own size does. Windows of programs drawn at scale 2 could not be
+  larger than half the screen, NovaOS's own apps among them.
+- A program that shows a window after a while without one no longer takes
+  keys for held that were let go meanwhile: after an Alt+Y at User Account
+  Control's prompt the next prompt and the lock screen took no typing.
+
 ## Services run as the system
 
 `services.exe`, and with it every service it starts, runs as the system

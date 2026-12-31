@@ -66,6 +66,21 @@ static UINT64 disk(UINT64 ptr)
     return give(ptr, &k, sizeof(k));
 }
 
+/* The self-tests' update key, which QEMU's host gives ("" without one).
+ * Read once: the device hands out one file at a time, and the update
+ * service asks from several threads */
+static const char *test_key(void)
+{
+    static UmLock lock;
+    static char key[65];
+    static bool read;
+    um_lock(&lock);
+    if (!read && FwCfgFile("opt/novaos/update-key", key, 64) != 64) key[0] = '\0';
+    read = true;
+    um_unlock(&lock);
+    return key;
+}
+
 static UINT64 update(UINT64 ptr)
 {
     NovaSysUpdate u;
@@ -73,7 +88,7 @@ static UINT64 update(UINT64 ptr)
     ksnprintf(u.notice, sizeof(u.notice), "%s", UpdateBootNotice());
     ksnprintf(u.ready, sizeof(u.ready), "%s", UpdateReadyVersion());
     if (SetupIsLive()) ksnprintf(u.live, sizeof(u.live), "%s", SetupMediaName());
-    if (FwCfgFile("opt/novaos/update-key", u.test_key, 64) != 64) u.test_key[0] = '\0';
+    ksnprintf(u.test_key, sizeof(u.test_key), "%s", test_key());
     return give(ptr, &u, sizeof(u));
 }
 

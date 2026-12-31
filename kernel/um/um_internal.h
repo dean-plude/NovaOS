@@ -553,6 +553,7 @@ UINT32     um_pipe_read(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT
 UINT32     um_pipe_write(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 len, UINT64 *info);
 UINT32     um_pipe_fsctl(UmObject *o, UINT64 event, UINT64 iosb, UINT32 code,
                          UINT64 in, UINT32 in_len, UINT64 out, UINT32 out_len, UINT64 *info);
+UINT32     um_pipe_flush(UmObject *o);             /* until the other end has read it all */
 UINT32     um_pipe_query(UmObject *o, UINT32 cls, UINT8 *buf, UINT32 cap, UINT32 *len);
 UINT32     um_pipe_set_mode(UmObject *o, UINT32 read_mode, UINT32 completion);
 UINT32     um_pipe_cancel(UmObject *o, UINT64 iosb);

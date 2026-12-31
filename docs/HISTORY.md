@@ -21093,6 +21093,8 @@ their system calls; only two boot self-tests did. They left.
 - A driver always gets the whole of what follows its device's name
   (`\\.\WdmTest\sub`): the kernel read it from a stack buffer that was gone
   already, so an interrupt at that moment changed it (as `wdmtest` saw).
+- The Terminal copies whole lines to the serial port (`serial on`), so the
+  kernel's own lines no longer land in the middle of a program's line.
 
 ## Services run as the system
 

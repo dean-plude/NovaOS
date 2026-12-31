@@ -108,11 +108,43 @@ static int new_line(Term *t, int kind, int split)
     return i;
 }
 
+/* The serial port's copy ("serial on") goes out in whole lines, since the
+ * kernel's own lines come in between: an unfinished one waits for its rest,
+ * and goes out as it is when a prompt turns out to be all (term_tick) */
+static char   g_part[512];
+static int    g_part_n;
+static UINT64 g_part_at;
+
+static void serial_rest(void)
+{
+    SysSerial(g_part, g_part_n);
+    g_part_n = 0;
+}
+
+static void serial_lines(bool full)            /* the whole lines held; @full: something in any case */
+{
+    int n = g_part_n;
+    while (n && g_part[n - 1] != '\n') n--;
+    if (!n && full) n = g_part_n;
+    SysSerial(g_part, n);
+    memmove(g_part, g_part + n, (size_t)(g_part_n -= n));
+}
+
+static void serial_copy(const char *s, int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (g_part_n == (int)sizeof(g_part)) serial_lines(true);
+        g_part[g_part_n++] = s[i];
+    }
+    serial_lines(false);
+    g_part_at = UiTicks();
+}
+
 /* Print text (may contain '\n'), wrapping at the window width */
 static void tprint_ex(Term *t, int kind, int split, const char *s)
 {
-    SysSerial(s, (int)strlen(s));
-    SysSerial("\n", 1);
+    serial_copy(s, (int)strlen(s));
+    serial_copy("\n", 1);
     int cols = term_cols(t);
     int i = new_line(t, kind, split);
     int n = 0;
@@ -170,6 +202,7 @@ static void echo_line(Term *t, const char *text, const char *tail)
 static bool g_marked = true;   /* this command's end was marked already */
 static void done_mark(void)    /* ... for a test harness that reads the serial port ("serial on") */
 {
+    serial_rest();
     if (!g_marked) SysSerial("\n[TERM-DONE]\n", 13);
     g_marked = true;
 }
@@ -208,6 +241,7 @@ static bool term_tick(WND *w)
         proc_output(t, buf, n);
         changed = true;
     }
+    if (g_part_n && UiTicks() - g_part_at >= 5) serial_rest();
     if (state == SYS_ENDED) {
         if (j->adopted) { WmDestroyWindow(w); return false; }       /* as a Windows console window does */
         proc_finish(t);
@@ -466,7 +500,7 @@ static void vt_write(Job *j, const char *s, size_t n)
  * '\b' backs up; the unfinished last line stays open for more. */
 static void proc_output(Term *t, const char *s, int n)
 {
-    SysSerial(s, n);
+    serial_copy(s, n);
     Job *j = &t->job;
     if (j->vt) {
         vt_write(j, s, (size_t)n);

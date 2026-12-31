@@ -274,18 +274,3 @@ void UmCrashPoll(void)
     write_pending();
     FsUnlock();
 }
-
-/* The newest report (the Terminal's "crashes last"), under the file-system lock.
- * The kernel's report found at boot is only queued; the desktop loop writes it
- * after it has handled input, so a command typed in the first iteration would
- * see the older files: write what waits first. */
-RamNode *UmCrashNewest(void)
-{
-    write_pending();
-    RamNode *dir = RamfsResolve(NULL, CRASH_DIR), *best = NULL;
-    for (RamNode *n = dir && dir->dir ? dir->child : NULL; n; n = n->next)
-        if (!n->dir && (!best || n->mtime > best->mtime ||
-                        (n->mtime == best->mtime && strcmp(n->name, best->name) > 0)))
-            best = n;
-    return best;
-}

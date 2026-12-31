@@ -112,12 +112,6 @@ void UpdateGetChannel(char *out, int cap)
     }
 }
 
-void UpdateSetChannel(const char *url)
-{
-    um_registry_set_sz(UPDATE_KEY, "Channel", url ? url : "");
-    kprintf("[UPDATE] Channel: %s\n", url && *url ? url : UPDATE_DEFAULT_CHANNEL " (the default)");
-}
-
 /* ---------------------------------------------------------------------------
  * Downloading (on the update thread: it waits for the network)
  * ------------------------------------------------------------------------- */

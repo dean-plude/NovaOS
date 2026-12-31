@@ -150,12 +150,12 @@ def _disk_ok(nova):
 
 
 TESTS = [
-    Test('disk with windows', 'install',
+    Test('disk with windows', 'sudo install',
          [r'nvme0n1  3072 MiB', r'SYSTEM \(EFI System\): 100 MiB at 1 MiB', r'Microsoft reserved: 16 MiB at 101 MiB',
           r'Windows \(NTFS\): 1024 MiB at 117 MiB', r'Free space: 1\d\d\d MiB at 1141 MiB',
           r'NovaOS can go beside Windows in 1\d\d\d MiB of free space \(install nvme0n1 /beside\)'],
          builtin=True, boot_expect=[r'\[SETUP\] Running from the installation USB stick']),
-    Test('setup beside windows', 'install',
+    Test('setup beside windows', 'sudo install',
          [r'nvme0n1  3072 MiB  [^\n]*NovaOS is installed on it', r'Windows \(NTFS\): 1024 MiB at 117 MiB',
           r'NOVA_EFI \(EFI System\): \d+ MiB at 1141 MiB', r'NOVADATA \(NTFS\): \d+ MiB at \d+ MiB'],
          builtin=True, before=setup_window, timeout=60,

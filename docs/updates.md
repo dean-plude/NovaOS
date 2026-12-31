@@ -44,8 +44,8 @@ NovaOS 0.1.1 is ready: restart to finish the update (shutdown /r).
 | `update` or `update check` | check the channel |
 | `update install` | download, check and stage the newer version |
 | `update channel` | show the channel |
-| `update channel <url>` | use another channel (kept in the registry: `HKLM\SOFTWARE\NovaOS\Update`, value `Channel`) |
-| `update channel default` | go back to the GitHub releases |
+| `sudo update channel <url>` | use another channel (kept in the registry: `HKLM\SOFTWARE\NovaOS\Update`, value `Channel`) |
+| `sudo update channel default` | go back to the GitHub releases |
 | `update open` | open Settings on its NovaOS Update page |
 | `store updates` | open the App Store's Updates page (app updates) |
 
@@ -199,10 +199,10 @@ earlier development build, and older than the next release (`0.1.1`). Every
 NovaOS since 0.1.0 orders it that way. To follow `main`:
 
 ```
-update channel https://github.com/dean-plude/NovaOS/releases/download/latest/novaos-update.txt
+sudo update channel https://github.com/dean-plude/NovaOS/releases/download/latest/novaos-update.txt
 ```
 
-`update channel default` goes back to releases. A system on the default
+`sudo update channel default` goes back to releases. A system on the default
 channel never sees these builds. A system that goes back to releases from a
 development build stays on it until the next release, which is newer.
 

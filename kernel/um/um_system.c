@@ -1,7 +1,8 @@
 /*
- * um_system.c — what Settings asks of the kernel that no Windows function
- * gives (NtNovaGuiCtl's SYSTEM_CTL, userland/include/novasys.h;
- * userland/programs/novasettings.c)
+ * um_system.c — what Settings and the Terminal's commands ask of the
+ * kernel that no Windows function gives (NtNovaGuiCtl's SYSTEM_CTL,
+ * userland/include/novasys.h; userland/programs/novasettings.c, nova.c,
+ * certutil.c)
  */
 
 #include "um_internal.h"
@@ -112,6 +113,49 @@ static UINT64 personalize(UINT64 op, UINT64 ptr)
     return ok ? 1 : 0;
 }
 
+/* The certificate stores (net/net.h) */
+static UINT64 cert(UINT64 ptr)
+{
+    NovaSysCert *q = kmalloc(sizeof(*q));
+    UINT64 r = 0;
+    if (!q) return 0;
+    if (!NT_SUCCESS(CopyFromUser(q, (const void *)(uintptr_t)ptr, sizeof(*q)))) { kfree(q); return 0; }
+    q->id[sizeof(q->id) - 1] = '\0';
+    q->name[0] = q->issuer[0] = q->error[0] = '\0';
+    q->count = 0;
+    void *file = NULL;
+    if (q->op == NOVASYS_CERT_ROOT) {
+        bool user = false;
+        r = q->index < 0x10000 && NetRootName((int)q->index, q->name, sizeof(q->name), &user);
+        q->count = user;
+    } else if (q->op == NOVASYS_CERT_PERSONAL) {
+        r = q->index < (unsigned)NetPersonalSlots();
+        if (r && !NetPersonalName((int)q->index, q->name, sizeof(q->name), q->issuer, sizeof(q->issuer)))
+            q->name[0] = q->issuer[0] = '\0';
+        else if (r && !q->name[0]) ksnprintf(q->name, sizeof(q->name), "(unnamed)");
+    } else if (!um_caller_is_admin()) {
+        ksnprintf(q->error, sizeof(q->error), "Access is denied.");
+    } else if (q->op == NOVASYS_CERT_ADD_ROOTS || q->op == NOVASYS_CERT_ADD_PERSONAL) {
+        if (q->size && q->size <= NOVASYS_CERT_MAX) file = kmalloc(q->size);
+        if (!file || !NT_SUCCESS(CopyFromUser(file, (const void *)(uintptr_t)q->data, q->size)))
+            ksnprintf(q->error, sizeof(q->error), "The file could not be read.");
+        else if (q->op == NOVASYS_CERT_ADD_ROOTS)
+            q->count = (unsigned)NetImportRoots(file, q->size, q->error, sizeof(q->error));
+        else
+            q->count = (unsigned)NetImportPfx(file, q->size, q->id, q->name, sizeof(q->name), q->error, sizeof(q->error));
+        r = q->count != 0;
+    } else if (q->op == NOVASYS_CERT_DELETE_ROOTS || q->op == NOVASYS_CERT_DELETE_PERSONAL) {
+        q->count = (unsigned)(q->op == NOVASYS_CERT_DELETE_ROOTS ? NetDeleteRoots : NetDeletePersonal)
+                       (q->id, q->name, sizeof(q->name), q->error, sizeof(q->error));
+        r = q->count != 0;
+    }
+    if (file) { memset(file, 0, q->size); kfree(file); }     /* (a .pfx: it holds a private key) */
+    memset(q->id, 0, sizeof(q->id));                          /* (or its password) */
+    if (!give(ptr, q, sizeof(*q))) r = 0;
+    kfree(q);
+    return r;
+}
+
 UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
 {
     if (um_caller_integrity() < 0x2000) return 0;            /* (a sandboxed program) */
@@ -121,6 +165,8 @@ UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
     case SYSTEM_CTL_UPDATE:         return update(ptr);
     case SYSTEM_CTL_UPDATE_CHECK:   return UpdateCheck() ? 1 : 0;
     case SYSTEM_CTL_UPDATE_INSTALL: return UpdateInstall() ? 1 : 0;
+    case SYSTEM_CTL_REPORT:         return UmSystemReport(ptr);
+    case SYSTEM_CTL_CERT:           return cert(ptr);
     case SYSTEM_CTL_RESET:          return um_caller_is_admin() && ResetRequest() ? 1 : 0;
     case SYSTEM_CTL_THEME: case SYSTEM_CTL_PICTURE: case SYSTEM_CTL_ICONSET: return personalize(op, ptr);
     }

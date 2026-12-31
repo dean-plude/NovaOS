@@ -500,10 +500,12 @@ static void power_poll(void)
 static char *g_open_q[OPEN_QUEUE];
 static int   g_open_n;
 
+static bool settings_uri(const char *path) { return !strncmp(path, "ms-settings:", 12); }
+
 bool DesktopOpenPath(const char *path)
 {
     FsLock();
-    bool there = RamfsResolve(NULL, path) != NULL;
+    bool there = settings_uri(path) || RamfsResolve(NULL, path) != NULL;
     FsUnlock();
     size_t n = strlen(path) + 1;
     char *copy = there ? kmalloc(n) : NULL;
@@ -522,8 +524,9 @@ static void open_queued(void)
     if (!g_open_n) return;
     FsLock();
     for (int i = 0; i < g_open_n; i++) {
-        RamNode *f = RamfsResolve(NULL, g_open_q[i]);
-        if (f && f->dir) AppOpenFolder(f);
+        RamNode *f = settings_uri(g_open_q[i]) ? NULL : RamfsResolve(NULL, g_open_q[i]);
+        if (settings_uri(g_open_q[i])) SettingsOpenUri(g_open_q[i]);
+        else if (f && f->dir) AppOpenFolder(f);
         else if (f) AppOpenFile(f);
         kfree(g_open_q[i]);
     }

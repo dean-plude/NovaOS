@@ -718,7 +718,7 @@ password (`user=NAME` alone) they sign in with EAP-TLS instead: the
 station's Nak asks for it when the server offers PEAP, and the same TLS
 session sends the user's certificate and signs with its key when the
 server asks.  The certificate comes from the personal store, which
-`certutil -importpfx` fills from a PKCS #12 file (`kernel/net/pfx.c`:
+`sudo certutil -importpfx` fills from a PKCS #12 file (`kernel/net/pfx.c`:
 PBES2 with AES or TripleDES-SHA1 bags, the HMAC integrity check).
 Settings' Wi-Fi page signs in to such a network too: a user name and
 password box (PEAP), or both left empty to use the newest certificate.
@@ -728,7 +728,7 @@ Windows keeps the machine's (`HKLM\SOFTWARE\Microsoft\SystemCertificates\ROOT\Ce
 a `Blob` per thumbprint), certificates and private keys under
 `HKLM\SECURITY`, which no program may open, in a hive only SYSTEM and
 Administrators may read (`System32\config`, as on Windows).
-`certutil -delstore root NAME` stops trusting an imported root (the
+`sudo certutil -delstore root NAME` stops trusting an imported root (the
 root list is built again without it; built-in roots stay) and `certutil
 -delstore my NAME` takes a certificate and its key out of the personal
 store, each named by its common name or SHA-1 thumbprint, and out of the

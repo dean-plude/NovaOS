@@ -1510,7 +1510,7 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 /* SHELL_OPEN: ptr = 1,024 bytes with a full path, UTF-8, NUL-terminated:
  * the desktop opens it as a double click on it does (a folder in File
  * Explorer, a document in its app, a program, a package, a shortcut's
- * target), as the user; so not for programs of low integrity (a
+ * target), or an "ms-settings:" name's page of Settings, as the user; so not for programs of low integrity (a
  * browser's sandbox).  hwnd and arg are 0.  Returns 1 if there is such
  * a file or folder */
 #define CTL_SHELL_OPEN     66

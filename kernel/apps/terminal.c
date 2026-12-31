@@ -2,11 +2,11 @@
  * terminal.c — Terminal: a small command shell over the RAM disk
  *
  * Output is kept as wrapped lines in a scrollback buffer; the prompt and
- * the line being typed are drawn after it.  Commands run synchronously on
- * the desktop thread.
+ * the line being typed are drawn after it.  A few commands about files run
+ * here, on the desktop thread; the rest are programs (nova_command: those
+ * nova.exe has).
  */
 
-#include "../ke/prof.h"
 #include "../wm/clipboard.h"
 #include "apps.h"
 #include "settings_pages.h"
@@ -19,23 +19,8 @@
 #include "../hal/rtc.h"
 #include "../ke/timezone.h"
 #include "../ke/scheduler.h"
-#include "../net/net.h"
-#include "../drivers/usb.h"
-#include "../drivers/virtio_input.h"
-#include "../drivers/hda.h"
-#include "../drivers/sof.h"
-#include "../drivers/i2chid.h"
-#include "../hal/gpio.h"
 #include "../um/um.h"
-#include "../fs/persist.h"
 #include "../hal/serial.h"
-#include "../hal/pci.h"
-#include "../fs/setup.h"
-#include "../fs/update.h"
-#include "../fs/reset.h"
-#include "../hal/watchdog.h"
-#include "../wm/desktop.h"
-#include "../drivers/nvme.h"
 #include "vterm.h"
 
 #define T_COLS   160
@@ -62,11 +47,10 @@ static void mirror(const char *s, int n)
 }
 
 /* A command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE } JobKind;
+typedef enum { JOB_NONE, JOB_PROC } JobKind;
 
 typedef struct {
     JobKind kind;
-    char    path[256];         /* the step shown last */
     UmProcess *proc;           /* JOB_PROC: a Windows program in this console */
     UmSpawnJob *starting;      /* JOB_PROC: being loaded (proc is NULL until then) */
     UmConsole *con;
@@ -160,7 +144,6 @@ static void tprint_ex(Term *t, int kind, int split, const char *s)
 }
 
 static void tprint(Term *t, const char *s)              { tprint_ex(t, K_NORMAL, 0, s); }
-static void prof_line(void *t, const char *s)            { tprint((Term *)t, s); }
 static void terr(Term *t, const char *s)                { tprint_ex(t, K_ERROR, 0, s); }
 
 static void tprintf(Term *t, const char *fmt, ...)
@@ -256,12 +239,12 @@ static void cmd_help(Term *t)
         "  hwcheck             test the laptop drivers on modelled devices (codec, DSP, touchpad)\n"
         "  hwcheck mic [sleep] a modelled audio DSP as a live microphone array (then a sleep)\n"
         "  vol  sync           where drive C: is saved; save it now\n"
-        "  install [disk] [/fat]  install NovaOS on a disk (no disk: list them)\n"
+        "  install [disk]      install NovaOS on a disk (no disk: list them; with sudo)\n"
         "  update [install]    check for a newer NovaOS (and install it)\n"
-        "  update channel [url]  where updates come from\n"
+        "  update channel [url]  where updates come from (with sudo to change it)\n"
         "  update open         open Settings' NovaOS Update page\n"
-        "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts)\n"
-        "  watchdog [test]     the hardware watchdog NovaOS uses (test: let it reset the PC)\n"
+        "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts; with sudo)\n"
+        "  watchdog [test]     the hardware watchdog NovaOS uses (sudo watchdog test: let it reset the PC)\n"
         "  ipconfig [/all]     show the network configuration (sudo ipconfig /release6, /renew6: the DHCPv6 lease)\n"
         "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand or by dhcp (with sudo)\n"
         "  netsh wlan show interfaces | networks [mode=bssid]  the Wi-Fi adapters, the networks in range\n"
@@ -275,14 +258,14 @@ static void cmd_help(Term *t)
         "  certutil            list trusted root certificates\n"
         "  tasklist            list running programs\n"
         "  crashes [last]      list the crash reports; show the newest one\n"
-        "  taskkill /PID <n>   stop a program (/IM name.exe: every one of that name)\n"
+        "  taskkill /PID <n>   close a program (/IM name.exe: every one of that name; /F: stop it at once)\n"
         "  <program> [args]    run a Windows program (C:\\Programs: hello, mandel,\n"
         "                      primes, guess, wc, crttest, filetest, crash, spin)\n"
         "  netsurf [url]       the NetSurf web browser (http, https)\n"
-        "  certutil -addstore root <file>   trust a CA certificate (PEM/DER)\n"
-        "  certutil [-p PASSWORD] -importpfx <file.pfx>  add a certificate and its key to the personal store\n"
+        "  sudo certutil -addstore root <file>   trust a CA certificate (PEM/DER)\n"
+        "  sudo certutil [-p PASSWORD] -importpfx <file.pfx>  add a certificate and its key to the personal store\n"
         "  certutil -store my  list the personal certificates (Wi-Fi Enterprise's EAP-TLS signs in with them)\n"
-        "  certutil -delstore root|my <name>  remove an imported root, or a personal certificate and its key\n"
+        "  sudo certutil -delstore root|my <name>  remove an imported root, or a personal certificate and its key\n"
         "  cls                 clear the screen (also: clear, Ctrl+L)\n"
         "  exit                close this window\n"
         "Keys: Up/Down history, PgUp/PgDn scroll, Ctrl+C cancel.");
@@ -360,30 +343,6 @@ static void cmd_type(Term *t, const char *arg)
     RamfsUnref(f);
     tprint(t, buf);
     kfree(buf);
-}
-
-/* "crashes": the reports in C:\NovaOS\Crashes (um/um_crash.c), newest
- * last; "crashes last": the newest one */
-static void cmd_crashes(Term *t, const char *arg)
-{
-    if (arg && is(arg, "last")) {
-        RamNode *f = UmCrashNewest();
-        if (!f) { tprint(t, "There are no crash reports."); return; }
-        char path[RAMFS_PATH_MAX];
-        RamfsPath(f, path, sizeof(path));
-        tprintf(t, "%s:", path);
-        cmd_type(t, path);
-        return;
-    }
-    RamNode *d = RamfsResolve(NULL, "\\NovaOS\\Crashes");
-    int n = 0;
-    for (RamNode *f = d && d->dir ? d->child : NULL; f; f = f->next)
-        if (!f->dir) n++;
-    if (!n) { tprint(t, "There are no crash reports."); return; }
-    tprintf(t, "%d crash report%s in C:\\NovaOS\\Crashes:", n, n == 1 ? "" : "s");
-    for (RamNode *f = d->child; f; f = f->next)
-        if (!f->dir) tprintf(t, "  %s  (%u bytes)", f->name, f->size);
-    tprint(t, "'crashes last' shows the newest; attach the file to an issue when reporting a bug.");
 }
 
 /* A new file or folder, maybe in another folder ("C:\Dir\name") */
@@ -482,34 +441,6 @@ static void cmd_copy(Term *t, const char *src, const char *dst)
     tprint(t, "        1 file(s) copied.");
 }
 
-static void cmd_mem(Term *t)
-{
-    uint64_t total, free_p, used;
-    pmm_stats(&total, &free_p, &used);
-    total = pmm_ram_pages();                    /* (pmm_stats' total counts the holes too) */
-    used = total > free_p ? total - free_p : 0;
-    tprintf(t, "Physical memory: %u MB total, %u MB used, %u MB free",
-            (unsigned)(total * 4 / 1024), (unsigned)(used * 4 / 1024),
-            (unsigned)(free_p * 4 / 1024));
-    UINT64 files, bytes, inmem, held, gone, gone_bytes;
-    FsLock();
-    RamfsUsage(&files, &bytes, &inmem, &held);
-    FsUnlock();
-    tprintf(t, "Drive C: %u files, %u MB; in memory %u MB of them, taking %u MB",
-            (unsigned)files, (unsigned)(bytes >> 20), (unsigned)(inmem >> 20), (unsigned)(held >> 20));
-    PersistLetGoStats(&gone, &gone_bytes);
-    if (PersistDirect())
-        tprintf(t, "Drive C: is its disk volume: files are in memory only while open");
-    else if (PersistActive())
-        tprintf(t, "The rest is read from the data disk when wanted (let go of so far: %u files, %u MB)",
-                (unsigned)gone, (unsigned)(gone_bytes >> 20));
-    UINT32 images;
-    UINT64 image_bytes, reused;
-    um_image_cache_stats(&images, &image_bytes, &reused);
-    tprintf(t, "Program images kept for sharing: %u, %u MB; loads that reused one: %u",
-            (unsigned)images, (unsigned)(image_bytes >> 20), (unsigned)reused);
-}
-
 static void cmd_date(Term *t, bool time)
 {
     RtcTime r;
@@ -518,18 +449,6 @@ static void cmd_date(Term *t, bool time)
                       r.hour, r.minute, r.second);
     else      tprintf(t, "The current date is: %04u-%02u-%02u",
                       r.year, r.month, r.day);
-}
-
-/* whoami: as Windows prints it, nova-pc\name in lower case (the account
- * signed in, um_accounts.c) */
-static void cmd_whoami(Term *t)
-{
-    char user[40] = "dean", line[64];
-    UmAccount a;
-    if (um_account_get(um_session_rid(), &a)) ksnprintf(user, sizeof(user), "%s", a.name);
-    ksnprintf(line, sizeof(line), "nova-pc\\%s", user[0] ? user : "dean");
-    for (char *p = line; *p; p++) if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + 32);
-    tprint(t, line);
 }
 
 static void cmd_sysinfo(Term *t)
@@ -559,20 +478,6 @@ static void cmd_sysinfo(Term *t)
         ksnprintf(line, sizeof(line), "%s%s", logo, b[i]);
         tprint_ex(t, K_NORMAL, 20, line);
     }
-}
-
-static void cmd_dmesg(Term *t)
-{
-    char *buf = kmalloc(16384);
-    if (!buf) return;
-    size_t n = klog_read(buf, 16384);
-    /* show the last ~60 lines */
-    int lines = 0;
-    size_t start = n;
-    while (start > 0 && lines < 60) { start--; if (buf[start] == '\n') lines++; }
-    if (start > 0) start++;
-    tprint_ex(t, K_DIM, 0, buf + start);
-    kfree(buf);
 }
 
 static void cmd_start(Term *t, int argc, char **argv)
@@ -639,101 +544,6 @@ static void cmd_start(Term *t, int argc, char **argv)
     AppLaunch(id);
 }
 
-/* -----------------------------------------------------------------------
- * Network commands
- * ----------------------------------------------------------------------- */
-
-/* devices: every PCI function found at boot and the driver that took it,
- * so a new machine shows at once what NovaOS runs on it and what it lacks
- * (docs/hardware.md) */
-static const char *vendor_name(UINT16 v)
-{
-    switch (v) {
-    case 0x8086: return "Intel";
-    case 0x10EC: return "Realtek";
-    case 0x1022: return "AMD";
-    case 0x1002: return "AMD/ATI";
-    case 0x10DE: return "NVIDIA";
-    case 0x14E4: return "Broadcom";
-    case 0x168C: case 0x17CB: return "Qualcomm";
-    case 0x144D: return "Samsung";
-    case 0x15B7: return "SanDisk/WD";
-    case 0x1987: return "Phison";
-    case 0x1C5C: return "SK hynix";
-    case 0x1E0F: return "KIOXIA";
-    case 0x1234: return "QEMU";
-    case 0x1B36: return "QEMU";
-    case 0x1AF4: return "virtio";
-    case 0x1013: return "Cirrus";
-    case 0x15AD: return "VMware";
-    default:     return "";
-    }
-}
-
-static void cmd_devices(Term *t)
-{
-    PciDevice d;
-    const char *drv;
-    int n = 0, with = 0, bridges = 0, without = 0;
-    tprint_ex(t, K_DIM, 0, "Slot     ID         Vendor      Class                Driver");
-    for (int i = 0; PciAt(i, &d, &drv); i++) {
-        bool bridge = d.class_code == 0x06;
-        const char *what = drv ? drv : bridge ? "(bridge)" : "no driver";
-        n++;
-        if (drv) with++;
-        else if (bridge) bridges++;
-        else without++;
-        char line[T_COLS];
-        int k = ksnprintf(line, sizeof(line), "%02x:%02x.%x  %04x:%04x  %s", d.bus, d.dev, d.func,
-                          d.vendor, d.device, vendor_name(d.vendor));
-        pad_to(line, k - (int)strlen(vendor_name(d.vendor)) + 12);    /* (ksnprintf has no %-12s) */
-        k = (int)strlen(line);
-        ksnprintf(line + k, sizeof(line) - k, "%s", PciClassName(&d));
-        pad_to(line, k + 21);
-        k = (int)strlen(line);
-        ksnprintf(line + k, sizeof(line) - k, "%s", what);
-        tprint_ex(t, drv || bridge ? K_NORMAL : K_ERROR, 0, line);
-    }
-    tprintf(t, "devices: %d PCI functions, %d with a driver, %d bridges, %d without a driver",
-            n, with, bridges, without);
-}
-
-/* usbcheck: the USB HID report parser on devices QEMU doesn't have
- * (media keys, five-button mice with a horizontal wheel, pens with tilt),
- * and the virtio-input pen and tablet decoding */
-static void usbcheck_say(void *ctx, const char *line) { tprint((Term *)ctx, line); }
-
-static void cmd_usbcheck(Term *t)
-{
-    int failed = UsbHidSelfCheck(usbcheck_say, t);
-    int vfailed = VirtioInputSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || vfailed < 0 ? -1 : failed + vfailed;
-    tprintf(t, "usbcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
-}
-
-/* hwcheck: the drivers for the reference laptop's devices QEMU can't
- * show (Phase 21.4), against modelled devices: the HD Audio controller
- * matching and a Realtek ALC257 codec with its headphone jack, the audio
- * DSP's boot (NHLT, SOF firmware, IPC4) on a modelled DSP, and an I2C-HID
- * touchpad; then what the real DSP did at boot.  hwcheck mic [sleep]:
- * SofModelMicrophones, SofModelSleep */
-static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
-{
-    if (a1 && is(a1, "mic")) {                      /* the modelled DSP live, as a recording device */
-        bool sleep = a2 && is(a2, "sleep");
-        int failed = sleep ? SofModelSleep(usbcheck_say, t) : SofModelMicrophones(usbcheck_say, t);
-        tprintf(t, "hwcheck mic%s: %s, %d failed", sleep ? " sleep" : "", failed ? "done" : "all passed", failed);
-        return;
-    }
-    int failed = HdaSelfCheck(usbcheck_say, t);
-    int sfailed = SofSelfCheck(usbcheck_say, t);
-    int ifailed = I2cHidSelfCheck(usbcheck_say, t);
-    failed = failed < 0 || sfailed < 0 || ifailed < 0 ? -1 : failed + sfailed + ifailed;
-    tprintf(t, "     audio DSP on this machine: %s", SofStatus());
-    tprintf(t, "     GPIO controller on this machine: %s", GpioStatus());
-    tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
-}
-
 static bool g_marked;          /* this command's end was marked already */
 static void done_mark(void)
 {
@@ -752,278 +562,6 @@ static void job_end(Term *t)
     if (t->job.con) UmConsoleRelease(t->job.con);
     if (t->job.vt) vterm_free(t->job.vt);
     memset(&t->job, 0, sizeof(t->job));
-}
-
-/* install [disk [/beside | /shrink | /reinstall] [/fat]]: what the Setup
- * app does, from the keyboard (and the self-tests): NovaOS onto @disk with
- * drive C: on NTFS, or FAT32; erasing it, or with /beside in its free space
- * next to the systems already on it (/shrink: after shrinking Windows'
- * volume to make that space), or /reinstall over NovaOS keeping drive C: */
-static void cmd_install(Term *t, int argc, char **argv)
-{
-    SetupDisk *d = kmalloc(8 * sizeof(SetupDisk));
-    if (!d) { terr(t, "Out of memory."); return; }
-    int n = SetupListDisks(d, 8);
-    if (argc < 2) {
-        for (int i = 0; i < n; i++) {
-            tprintf(t, "  %s  %u MiB  %s  %s%s%s", d[i].name, (unsigned)(d[i].bytes >> 20), d[i].model,
-                    d[i].contents, d[i].boot ? "  (NovaOS is running from it)" : "",
-                    d[i].too_small ? "  (too small)" : "");
-            for (int k = 0; k < d[i].nparts; k++)
-                tprintf(t, "      %s: %u MiB at %u MiB", d[i].parts[k].name, (unsigned)(d[i].parts[k].sectors >> 11),
-                        (unsigned)(d[i].parts[k].lba >> 11));
-            if (d[i].can_beside)
-                tprintf(t, "      NovaOS can go beside %s in %u MiB of free space (install %s /beside)",
-                        d[i].windows ? "Windows" : "what is there", (unsigned)(d[i].free_sectors >> 11), d[i].name);
-            if (d[i].can_shrink)
-                tprintf(t, "      NovaOS can go beside %s by shrinking its volume from %u MiB to %u MiB (%u MiB used) "
-                        "(install %s /shrink)", d[i].windows ? "Windows" : "what is there",
-                        (unsigned)(d[i].shrink_from >> 11), (unsigned)(d[i].shrink_to >> 11),
-                        (unsigned)(d[i].shrink_used >> 20), d[i].name);
-            else if (d[i].shrink_why[0] && !d[i].can_beside)
-                tprintf(t, "      %s", d[i].shrink_why);
-            if (d[i].can_reinstall)
-                tprintf(t, "      NovaOS can be reinstalled there, keeping drive C: and your files (install %s /reinstall)",
-                        d[i].name);
-            else if (d[i].nova && d[i].fat_c)
-                tprint(t, "      Drive C: there is FAT32 (an older NovaOS): it cannot be kept, as drive C: is NTFS now");
-        }
-        if (!n) tprint(t, "There are no disks to install on.");
-        if (NvmeBehindVmd())
-            tprint(t, "Intel VMD (RST) hides the NVMe disks: turn it off in the firmware setup.");
-        tprint(t, "Usage: install <disk> [/beside | /shrink | /reinstall]   (drive C: is a new NTFS volume;");
-        tprint(t, "       /beside keeps what is on the disk and uses its free space, /shrink first shrinks Windows'");
-        tprint(t, "       volume to make that space, /reinstall replaces NovaOS keeping drive C:; else the disk is erased)");
-        kfree(d);
-        return;
-    }
-    SetupDisk *pick = NULL;
-    bool fat = false;                 /* (/fat: refused, drive C: is NTFS now) */
-    SetupHow how = SETUP_ERASE;
-    for (int i = 2; i < argc; i++) {
-        if (is(argv[i], "/fat") || is(argv[i], "fat")) fat = true;
-        if (is(argv[i], "/beside") || is(argv[i], "beside")) how = SETUP_BESIDE;
-        if (is(argv[i], "/shrink") || is(argv[i], "shrink")) how = SETUP_SHRINK;
-        if (is(argv[i], "/reinstall") || is(argv[i], "reinstall")) how = SETUP_REINSTALL;
-    }
-    bool beside = how == SETUP_BESIDE || how == SETUP_SHRINK;
-    for (int i = 0; i < n && !pick; i++) if (is(argv[1], d[i].name)) pick = &d[i];
-    const char *why = !pick ? NULL : pick->boot ? "NovaOS is running from that disk."
-                    : pick->too_small ? "That disk is too small for NovaOS."
-                    : beside && !pick->gpt ? "That disk has no GPT: NovaOS goes beside other systems on GPT disks only."
-                    : beside && pick->nova ? "NovaOS is already installed on that disk."
-                    : beside && pick->holds_c ? "Drive C: is kept on that disk now."
-                    : how == SETUP_BESIDE && !pick->can_beside ? "That disk has too little free space for NovaOS (see 'install')."
-                    : how == SETUP_SHRINK && !pick->can_shrink ? (pick->shrink_why[0] ? pick->shrink_why
-                                                                  : "No volume on that disk can be shrunk to make room (see 'install').")
-                    : fat ? "Drive C: is NTFS now: Setup no longer formats it FAT32 (leave out /fat)."
-                    : how == SETUP_REINSTALL && pick->nova && pick->fat_c
-                          ? "Drive C: on that disk is FAT32 (an older NovaOS) and cannot be kept: copy your files off, then erase it."
-                    : how == SETUP_REINSTALL && !pick->can_reinstall ? "NovaOS is not installed on that disk."
-                    : NULL;
-    if (!pick) tprintf(t, "There is no disk named %s. Type 'install' to list them.", argv[1]);
-    else if (why) terr(t, why);
-    else if (!SetupStart(pick, how)) {
-        SetupStatus st;
-        SetupGetStatus(&st);
-        terr(t, st.error[0] ? st.error : "The installer is already running.");
-    } else {
-        Job *j = &t->job;
-        memset(j, 0, sizeof(*j));
-        j->kind = JOB_SETUP;
-        tprintf(t, how == SETUP_REINSTALL ? "Reinstalling NovaOS on %s (drive C: and your files are kept)..."
-                 : how == SETUP_SHRINK ? "Installing NovaOS beside the other systems on %s, shrinking Windows' volume to make room..."
-                 : beside ? "Installing NovaOS beside the other systems on %s (their partitions are kept)..."
-                 : "Installing NovaOS on %s (everything on it is erased)...", pick->name);
-    }
-    kfree(d);
-}
-
-/* update [check | install | channel [<url> | default]]: NovaOS's own
- * updates (fs/update.c), as the App Store's Updates page has them */
-/* systemreset /keep: Reset this PC, keeping your files (fs/reset.h), as
- * Windows' systemreset.exe opens it; it restarts at once */
-static void cmd_systemreset(Term *t, int argc, char **argv)
-{
-    if (argc != 2 || (!is(argv[1], "/keep") && !is(argv[1], "-keep"))) {
-        terr(t, "Usage: systemreset /keep   (removes the apps and settings, keeps your files; restarts now)");
-        return;
-    }
-    if (!ResetRequest()) {
-        terr(t, "Drive C: is not kept on a disk (NovaOS runs live): there is nothing to reset.");
-        return;
-    }
-    tprint(t, "Restarting to reset this PC. Your files and accounts stay.");
-    DesktopPowerRequest(POWER_RESTART);
-}
-
-/* watchdog: which hardware watchdog an update's first start runs under;
- * watchdog test: start it and never reload it, so it resets the PC */
-static void cmd_watchdog(Term *t, int argc, char **argv)
-{
-    char d[128];
-    WatchdogDescribe(d, sizeof(d));
-    if (argc < 2) {
-        tprintf(t, d[0] ? "Hardware watchdog: %s" : "No hardware watchdog NovaOS can use on this PC.", d);
-        return;
-    }
-    if (!is(argv[1], "test")) { terr(t, "Usage: watchdog [test]"); return; }
-    UmSaveAll();                                /* (the reset loses nothing) */
-    if (!WatchdogStart(5)) { terr(t, "No hardware watchdog NovaOS can use on this PC."); return; }
-    tprintf(t, "%s is running and is not reloaded: the PC resets in a few seconds.", d);
-}
-
-static void cmd_update(Term *t, int argc, char **argv)
-{
-    const char *sub = argc > 1 ? argv[1] : "check";
-    char ch[512];
-    if (is(sub, "channel")) {
-        if (argc > 2) UpdateSetChannel(is(argv[2], "default") ? NULL : argv[2]);
-        UpdateGetChannel(ch, sizeof(ch));
-        tprintf(t, "Update channel: %s", ch);
-        return;
-    }
-    if (is(sub, "open")) {                        /* Settings' NovaOS Update page */
-        SettingsOpenPage(SETTINGS_UPDATE);
-        tprint(t, "Opened Settings' NovaOS Update page.");
-        return;
-    }
-    if (!is(sub, "check") && !is(sub, "install")) {
-        terr(t, "Usage: update [check | install | open | channel [<url> | default]]");
-        return;
-    }
-    if (UpdateBootNotice()[0]) tprint(t, UpdateBootNotice());
-    UpdateStatus st;
-    UpdateGetStatus(&st);
-    if (st.state == UPDATE_READY) {
-        tprintf(t, "NovaOS %s is ready: restart to finish the update (shutdown /r).", st.version);
-        return;
-    }
-    bool inst = is(sub, "install");
-    if (!(inst ? UpdateInstall() : UpdateCheck())) {
-        UpdateGetStatus(&st);
-        terr(t, st.error[0] ? st.error : "The updater is busy.");
-        return;
-    }
-    UpdateGetChannel(ch, sizeof(ch));
-    tprintf(t, "This is NovaOS %s. Checking %s ...", NovaVersion(), ch);
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_UPDATE;
-}
-
-/* certutil -store my: the personal certificates */
-static void certutil_my(Term *t)
-{
-    int n = 0, slots = NetPersonalSlots();
-    tprint(t, "Personal (My):");
-    for (int i = 0; i < slots; i++) {
-        char name[64], issuer[64];
-        if (!NetPersonalName(i, name, sizeof(name), issuer, sizeof(issuer))) continue;   /* (removed) */
-        tprintf(t, "  %3d  %s  (issued by %s; private key present)", ++n, name[0] ? name : "(unnamed)",
-                issuer[0] ? issuer : "?");
-    }
-    tprintf(t, "%d certificate%s. CertUtil: -store command completed successfully.", n, n == 1 ? "" : "s");
-}
-
-/* certutil [-p PASSWORD] -importpfx [my] FILE [PASSWORD]: a PKCS #12
- * file's certificate and key into the personal store (Windows asks for the
- * password when -p is not given; NovaOS's Terminal takes it after the file) */
-static void certutil_importpfx(Term *t, int argc, char **argv)
-{
-    const char *password = NULL, *file = NULL;
-    bool cmd = false;
-    for (int i = 1; i < argc; i++) {
-        if (is(argv[i], "-p") && i + 1 < argc) password = argv[++i];
-        else if (is(argv[i], "-importpfx")) cmd = true;
-        else if (cmd && !file && (is(argv[i], "my") || is(argv[i], "-user") || is(argv[i], "-f"))) continue;
-        else if (cmd && !file) file = argv[i];
-        else if (cmd && !password) password = argv[i];
-        else { file = NULL; break; }
-    }
-    if (!file) { terr(t, "Usage: certutil [-p PASSWORD] -importpfx <file.pfx>"); return; }
-    RamNode *f = RamfsResolve(t->cwd, file);
-    if (!f || f->dir) { terr(t, "The system cannot find the file specified."); return; }
-    if (!RamfsLoad(f)) { terr(t, "The file could not be read."); return; }
-    char name[64], err[96];
-    if (!NetImportPfx(f->data, f->size, password ? password : "", name, sizeof(name), err, sizeof(err))) {
-        tprintf(t, "CertUtil: -importPFX command FAILED: %s", err);
-        return;
-    }
-    tprintf(t, "Certificate \"%s\" added to the personal store (My) with its private key.", name[0] ? name : "?");
-    tprint(t, "CertUtil: -importPFX command completed successfully.");
-}
-
-/* certutil -delstore [-user] root|my ID: stop trusting an imported root, or
- * take a certificate and its key out of the personal store (ID: its name,
- * or its SHA-1 thumbprint), here and in the registry */
-static void certutil_delstore(Term *t, int argc, char **argv)
-{
-    int a = 2;
-    if (a < argc && is(argv[a], "-user")) a++;
-    bool root = a < argc && is(argv[a], "root"), my = a < argc && is(argv[a], "my");
-    if ((!root && !my) || a + 2 != argc) { terr(t, "Usage: certutil -delstore root|my <name or SHA-1 thumbprint>"); return; }
-    char name[72], err[96];
-    int n = root ? NetDeleteRoots(argv[a + 1], name, sizeof(name), err, sizeof(err))
-                 : NetDeletePersonal(argv[a + 1], name, sizeof(name), err, sizeof(err));
-    if (!n) { tprintf(t, "CertUtil: -delstore command FAILED: %s", err); return; }
-    if (n == 1) tprintf(t, "Deleted certificate \"%s\" from the %s store.", name[0] ? name : "?",
-                        root ? "Trusted Root Certification Authorities" : "personal (My)");
-    else tprintf(t, "Deleted %d certificates from the %s store.", n,
-                 root ? "Trusted Root Certification Authorities" : "personal (My)");
-    tprint(t, "CertUtil: -delstore command completed successfully.");
-}
-
-/* certutil [-store]            list trusted roots
- * certutil -addstore root FILE  trust the CA certificate(s) in FILE
- * certutil -delstore root|my ID take one away
- * certutil -importpfx FILE, certutil -store my: the personal store */
-static void cmd_certutil(Term *t, int argc, char **argv)
-{
-    for (int i = 1; i < argc; i++)
-        if (is(argv[i], "-importpfx")) { certutil_importpfx(t, argc, argv); return; }
-    if (argc >= 2 && is(argv[1], "-delstore")) { certutil_delstore(t, argc, argv); return; }
-    if (argc >= 3 && is(argv[1], "-store") && is(argv[2], "my")) { certutil_my(t); return; }
-    if (argc >= 2 && is(argv[1], "-addstore")) {
-        if (argc < 4 || !is(argv[2], "root")) {
-            terr(t, "Usage: certutil -addstore root <file.crt>");
-            return;
-        }
-        RamNode *f = RamfsResolve(t->cwd, argv[3]);
-        if (!f || f->dir || RamfsReadOnly(f)) { terr(t, "The system cannot find the file specified."); return; }
-        char err[80];
-        if (!RamfsLoad(f)) { terr(t, "The file could not be read."); return; }
-        int n = NetImportRoots(f->data, f->size, err, sizeof(err));
-        if (!n) { tprintf(t, "CertUtil: -addstore command FAILED: %s", err); return; }
-        tprintf(t, "Added %d certificate%s to the Trusted Root Certification Authorities store.",
-                n, n == 1 ? "" : "s");
-        /* Programs with their own TLS (NetSurf) read the store's files */
-        RamNode *sys = RamfsResolve(NULL, "\\Windows\\System32");
-        RamNode *store = sys ? RamfsCreate(sys, "CertStore", true) : NULL;
-        if (store) {
-            char name[24];
-            ksnprintf(name, sizeof(name), "root%d.crt", RamfsCount(store) + 1);
-            RamNode *copy = RamfsCreate(store, name, false);
-            if (copy) RamfsWrite(copy, f->data, f->size);
-        }
-        tprint(t, "CertUtil: -addstore command completed successfully.");
-        return;
-    }
-    if (argc >= 2 && !is(argv[1], "-store")) {
-        terr(t, "Usage: certutil [-store [my]] | certutil -addstore root <file> | certutil -delstore root|my <name> | "
-                "certutil [-p PASSWORD] -importpfx <file.pfx>");
-        return;
-    }
-    int imported, n = NetRootCount(&imported);
-    tprint(t, "Trusted Root Certification Authorities:");
-    for (int i = 0; i < n; i++) {
-        char name[72];
-        bool user;
-        if (!NetRootName(i, name, sizeof(name), &user)) break;
-        tprintf(t, "  %3d  %s%s", i + 1, name[0] ? name : "(unnamed)", user ? "  [imported]" : "");
-    }
-    tprintf(t, "%d trusted roots (%d built in from the Mozilla CA list, %d imported).",
-            n, n - imported, imported);
 }
 
 static void proc_output(Term *t, const char *s, int n);
@@ -1093,51 +631,6 @@ static bool term_tick_files(WND *w)
             return true;
         }
         return changed;
-    }
-    if (j->kind == JOB_UPDATE) {
-        UpdateStatus st;
-        UpdateGetStatus(&st);
-        if (st.busy) {
-            if (st.state != UPDATE_DOWNLOADING || !st.step[0] || !strcmp(st.step, j->path)) return false;
-            strncpy(j->path, st.step, sizeof(j->path) - 1);
-            tprint(t, st.step);
-            return true;
-        }
-        char sz[24];
-        switch (st.state) {
-        case UPDATE_CURRENT:
-            tprintf(t, "NovaOS %s is up to date.", NovaVersion());
-            break;
-        case UPDATE_AVAILABLE:
-            AppFormatSize(st.size, sz, sizeof(sz));
-            tprintf(t, "NovaOS %s is available (%s)%s%s", st.version, sz, st.notes[0] ? ": " : ".", st.notes);
-            tprint(t, "Type 'update install' to install it.");
-            break;
-        case UPDATE_READY:
-            tprintf(t, "NovaOS %s is ready: restart to finish the update (shutdown /r).", st.version);
-            break;
-        default:
-            terr(t, st.error[0] ? st.error : "The update failed.");
-            break;
-        }
-        job_end(t);
-        return true;
-    }
-    if (j->kind == JOB_SETUP) {
-        SetupStatus st;
-        SetupGetStatus(&st);
-        if (st.state == SETUP_RUNNING) {
-            if (!st.step[0] || !strcmp(st.step, j->path)) return false;
-            strncpy(j->path, st.step, sizeof(j->path) - 1);
-            tprintf(t, "%d%%  %s", st.percent, st.step);
-            return true;
-        }
-        if (st.state == SETUP_DONE)
-            tprint(t, "NovaOS is installed. Restart without the USB stick or disc to start it from the disk.");
-        else
-            terr(t, st.error[0] ? st.error : "The installation failed.");
-        job_end(t);
-        return true;
     }
     return false;
 }
@@ -1464,6 +957,27 @@ static bool start_program(Term *t, RamNode *exe, const char *cmdline)
     return start_program_as(t, exe, cmdline, UmSpawnStart);
 }
 
+/* A program of C:\Windows\System32, whatever the current folder holds */
+static void start_system(Term *t, const char *name, const char *cmdline,
+                         UmSpawnJob *(*start)(RamNode *, const char *, RamNode *, UmConsole *))
+{
+    char path[64];
+    ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", name);
+    RamNode *exe = RamfsResolve(NULL, path);
+    if (exe) start_program_as(t, exe, cmdline, start);
+    else tprintf(t, "%s is missing.", name);
+}
+
+/* The commands nova.exe has (userland/programs/nova.c), run by their own names */
+static bool nova_command(const char *c)
+{
+    static const char *const names[] = { "mem", "devices", "lspci", "dmesg", "crashes", "vol", "sync", "update", "install",
+                                         "systemreset", "watchdog", "hwcheck", "usbcheck", "profile", "trace" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (is(c, names[i])) return true;
+    return false;
+}
+
 static void proc_finish(Term *t)
 {
     Job *j = &t->job;
@@ -1487,50 +1001,6 @@ static void proc_finish(Term *t)
     job_end(t);
 }
 
-static void cmd_tasklist(Term *t)
-{
-    UmProcInfo list[32];
-    int n = UmList(list, 32);
-    tprint(t, "Image Name                     PID   Mem Usage");
-    tprint(t, "========================= ======== ============");
-    tprint(t, "System                           4    (kernel)");
-    for (int i = 0; i < n; i++) {
-        char name[27];
-        int k = 0;
-        for (; list[i].name[k] && k < 25; k++) name[k] = list[i].name[k];
-        while (k < 26) name[k++] = ' ';
-        name[k] = '\0';
-        tprintf(t, "%s%8u %9u K%s", name, list[i].pid, list[i].mem_kb,
-                list[i].exited ? " (exiting)" : "");
-    }
-}
-
-static void cmd_taskkill(Term *t, int argc, char **argv)
-{
-    UINT32 pid = 0;
-    const char *image = NULL;
-    for (int i = 1; i + 1 < argc; i++) {
-        if (is(argv[i], "/pid") || is(argv[i], "-pid"))
-            for (const char *d = argv[i + 1]; *d >= '0' && *d <= '9'; d++) pid = pid * 10 + (UINT32)(*d - '0');
-        if (is(argv[i], "/im") || is(argv[i], "-im")) image = argv[i + 1];
-    }
-    if (image && !pid) {                         /* every process of that image name, as Windows' taskkill /IM */
-        UmProcInfo list[32];
-        int n = UmList(list, 32), hit = 0;
-        for (int i = 0; i < n; i++) {
-            if (list[i].exited || !is(list[i].name, image)) continue;
-            hit++;
-            if (UmKillPid(list[i].pid))
-                tprintf(t, "SUCCESS: Sent termination signal to the process \"%s\" with PID %u.", list[i].name, list[i].pid);
-        }
-        if (!hit) tprintf(t, "ERROR: The process \"%s\" not found.", image);
-        return;
-    }
-    if (!pid) { terr(t, "Usage: taskkill /PID <pid> | /IM <image name>"); return; }
-    if (UmKillPid(pid)) tprintf(t, "SUCCESS: Sent termination signal to the process with PID %u.", pid);
-    else tprintf(t, "ERROR: The process \"%u\" not found.", pid);
-}
-
 static void run_cmd(Term *t, char *cmdline);
 
 static void run(Term *t, char *cmdline)
@@ -1541,30 +1011,6 @@ static void run(Term *t, char *cmdline)
     if (!strncmp(s, "serial ", 7)) {                 /* serial on|off (see mirror) */
         g_mirror = !strcmp(s + 7, "on");
         tprint(t, g_mirror ? "Terminal output is copied to the serial port." : "Serial copy off.");
-        done_mark();
-        return;
-    }
-    if (!strncmp(s, "profile on", 10)) {                      /* the sampling profiler (ke/prof.c) */
-        const char *a = s + 10;                                 /* "profile on [DELAY LENGTH]" (ticks) */
-        UINT64 v[2] = { 0, 0 };
-        for (int i = 0; i < 2; i++) {
-            while (*a == ' ') a++;
-            while (*a >= '0' && *a <= '9') v[i] = v[i] * 10 + (UINT64)(*a++ - '0');
-        }
-        ProfStart(v[0], v[1]);
-        tprint(t, "Profiling: \"profile\" shows where the time went.");
-        done_mark();
-        return;
-    }
-    if (is(s, "profile")) {
-        ProfReport(prof_line, t);
-        done_mark();
-        return;
-    }
-    if (!strncmp(s, "trace ", 6) || is(s, "trace")) {        /* trace NAME|off (see UmSetTrace) */
-        const char *n = s[5] ? s + 6 : "off";
-        UmSetTrace(is(n, "off") ? NULL : n);
-        tprintf(t, is(n, "off") ? "System call tracing off." : "Failing system calls of %s go to the serial port.", n);
         done_mark();
         return;
     }
@@ -1678,41 +1124,22 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
     else if (is(c, "mkdir") || is(c, "md"))     cmd_mkdir(t, a1);
     else if (is(c, "del") || is(c, "rm") || is(c, "rmdir")) cmd_del(t, a1);
     else if (is(c, "copy") || is(c, "cp"))      cmd_copy(t, a1, argc > 2 ? argv[2] : NULL);
-    else if (is(c, "mem"))                      cmd_mem(t);
     else if (is(c, "uptime")) { char up[32]; AppUptime(up, sizeof(up)); tprintf(t, "Up %s", up); }
     else if (is(c, "date"))                     cmd_date(t, false);
     else if (is(c, "time"))                     cmd_date(t, true);
-    else if (is(c, "vol")) {
-        char d[96];
-        PersistDescribe(d, sizeof(d));
-        tprint(t, " Volume in drive C is kept in memory and saved to:");
-        tprint(t, d);
-    } else if (is(c, "sync")) {
-        UmSaveAll();
-        tprint(t, PersistActive() ? "Drive C: and the registry are saved." : "There is no disk to save to.");
-    }
     else if (is(c, "ver"))                      tprintf(t, "NovaOS [Version %s]", NovaVersion());
-    else if (is(c, "whoami"))                   cmd_whoami(t);
     else if (is(c, "sysinfo") || is(c, "neofetch")) cmd_sysinfo(t);
-    else if (is(c, "dmesg"))                    cmd_dmesg(t);
     else if (is(c, "start") || is(c, "open"))   cmd_start(t, argc, argv);
-    else if (is(c, "store")) {                   /* store.exe, with the rights the desktop gives the App Store itself */
-        RamNode *exe = RamfsResolve(NULL, "\\Windows\\System32\\store.exe");
-        if (exe) start_program_as(t, exe, original, UmSpawnStartFull);
-        else terr(t, "store.exe is missing.");
+    else if (is(c, "store")) start_system(t, "store.exe", original, UmSpawnStartFull);   /* (the desktop gives the App Store itself these rights) */
+    else if (nova_command(c)) {
+        UINT32 cap = (UINT32)strlen(original) + 8;
+        char *line = kmalloc(cap);
+        if (!line) { terr(t, "Not enough memory."); return; }
+        ksnprintf(line, cap, "nova %s", original);
+        start_system(t, "nova.exe", line, UmSpawnStart);
+        kfree(line);
     }
-    else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
     else if (is(c, "cls") || is(c, "clear"))    t->count = 0;
-    else if (is(c, "tasklist"))                 cmd_tasklist(t);
-    else if (is(c, "crashes"))                  cmd_crashes(t, a1);
-    else if (is(c, "usbcheck"))                 cmd_usbcheck(t);
-    else if (is(c, "hwcheck"))                  cmd_hwcheck(t, argc > 1 ? argv[1] : NULL, argc > 2 ? argv[2] : NULL);
-    else if (is(c, "devices") || is(c, "lspci")) cmd_devices(t);
-    else if (is(c, "install"))                  cmd_install(t, argc, argv);
-    else if (is(c, "update"))                   cmd_update(t, argc, argv);
-    else if (is(c, "systemreset"))              cmd_systemreset(t, argc, argv);
-    else if (is(c, "watchdog"))                 cmd_watchdog(t, argc, argv);
-    else if (is(c, "taskkill"))                 cmd_taskkill(t, argc, argv);
     else if (is(c, "exit"))                     WmDestroyWindow(t->w);
     else {
         AppId id;

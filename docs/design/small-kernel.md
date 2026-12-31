@@ -181,12 +181,15 @@ connection point and takes 14,769 lines out.
    accounts' calls
 6. File Explorer
 7. The Terminal's network commands, each a program: `ping`, `nslookup` and
-   `ipconfig`, `curl` and `wget`, and the rest of `netsh`. `certutil`
-   waits for the Wi-Fi sign-in's certificates (stage 2)
+   `ipconfig`, `curl` and `wget`, and the rest of `netsh`
 8. Settings, with `novasys.h` for what a service of stage 2 will answer
 9. App Store, on `winhttp`, which has TLS of its own outside the kernel.
    `store` in the Terminal is `store.exe`, which asks the open window
-10. Terminal, as the console host. The pseudo console it needs exists
+10. The Terminal's other commands: `nova.exe` (`update`, `install`,
+    `devices`, `mem` and the like), `certutil.exe` and `tasklist.exe`.
+    What the kernel alone knows it gives as text (`um_report.c`), and
+    the certificates stay in it until the Wi-Fi sign-in moves (stage 2)
+11. Terminal, as the console host. The pseudo console it needs exists
     (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
     consoles' cells until they move with it
 

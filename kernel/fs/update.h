@@ -110,10 +110,9 @@ void UpdateBootDone(void);
  * "NovaOS was updated from 0.1.0 to 0.1.1." or why it was not */
 const char *UpdateBootNotice(void);
 
-/* The update channel's URL (the default when none is set) */
+/* The update channel's URL: UPDATE_KEY's value "Channel", which "update
+ * channel" sets (userland/programs/nova.c), or the default */
 void UpdateGetChannel(char *out, int cap);
-/* Set it (saved in the registry); NULL or "" goes back to the default */
-void UpdateSetChannel(const char *url);
 
 /* Ask the channel for the newest version; false if busy (or live) with
  * why in the status */

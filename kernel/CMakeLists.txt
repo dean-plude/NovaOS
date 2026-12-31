@@ -220,6 +220,7 @@ set(KERNEL_C_SOURCES
     um/um_accounts.c
     um/um_crash.c
     um/um_eventlog.c
+    um/um_report.c
     um/um_setup.c
     um/um_system.c
     um/um_security.c

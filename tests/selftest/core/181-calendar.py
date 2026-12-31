@@ -69,7 +69,7 @@ def drive(nova):
 
 
 TESTS = [
-    Test('calendar', 'taskkill /im calendar.exe', [r'SUCCESS: .*"calendar\.exe"'], builtin=True, before=drive,
+    Test('calendar', 'taskkill /f /im calendar.exe', [r'SUCCESS: .*"calendar\.exe"'], builtin=True, before=drive,
          check=lambda nova: state['why']),
     Test('after calendar was killed', 'echo the desktop carries on', [r'the desktop carries on'], builtin=True,
          boot_expect=[r'\[UM\] calendar\.exe \(PID \d+\) exited with code [1-9]']),

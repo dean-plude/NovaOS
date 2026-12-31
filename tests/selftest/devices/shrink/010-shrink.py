@@ -164,11 +164,11 @@ def _disk_ok(nova):
 
 
 TESTS = [
-    Test('windows fills the disk', 'install',
+    Test('windows fills the disk', 'sudo install',
          [r'nvme0n1  3072 MiB', r'Windows \(NTFS\): 2400 MiB at 117 MiB', r'Windows recovery: 500 MiB at 2517 MiB',
           r'NovaOS can go beside Windows by shrinking its volume from 2400 MiB to 1\d\d\d MiB \(\d+ MiB used\)'],
          builtin=True, boot_expect=[r'\[SETUP\] Running from the installation USB stick']),
-    Test('setup shrinking windows', 'install',
+    Test('setup shrinking windows', 'sudo install',
          [r'nvme0n1  3072 MiB  [^\n]*NovaOS is installed on it', r'Windows \(NTFS\): 1\d\d\d MiB at 117 MiB',
           r'NOVA_EFI \(EFI System\): \d+ MiB at 1\d\d\d MiB', r'NOVADATA \(NTFS\): \d+ MiB at \d+ MiB',
           r'Windows recovery: 500 MiB at 2517 MiB',

@@ -1,0 +1,5 @@
+{
+  "system": true,
+  "sources": ["userland/programs/nova/*.c"],
+  "libs": ["user32", "advapi32"]
+}

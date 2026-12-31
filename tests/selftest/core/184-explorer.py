@@ -75,7 +75,7 @@ def drive(nova):
 
 
 TESTS = [
-    Test('explorer', 'taskkill /im explorer.exe', [r'SUCCESS: .*"explorer\.exe"'], builtin=True, before=drive,
+    Test('explorer', 'taskkill /f /im explorer.exe', [r'SUCCESS: .*"explorer\.exe"'], builtin=True, before=drive,
          check=lambda nova: state['why']),
     Test('after explorer was killed', 'type C:\\Exptest\\one.txt', [r'the first file'], builtin=True,
          boot_expect=[r'\[UM\] explorer\.exe \(PID \d+\) exited with code [1-9]']),

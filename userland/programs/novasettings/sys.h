@@ -90,11 +90,6 @@ void SysIp6Text(const unsigned char addr[16], char *out, int cap);
 int  SysCertificates(const char *store);
 unsigned SysFirewall(unsigned op, void *request, long long *result);        /* novafw.h's NOVAFWC_*: 0 or an HRESULT */
 
-/* The desktop's choices */
-bool SysSetTheme(unsigned theme);              /* kernel/wm/themes.h */
-bool SysSetPicture(const char *path);
-bool SysSetIconSet(const char *name);
-
 /* novaui.h's, for the files that include windows.h */
 bool UiThread(void (*fn)(void *), void *arg);
 

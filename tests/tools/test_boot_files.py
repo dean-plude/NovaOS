@@ -1,7 +1,7 @@
 """The files beside the kernel (userland/files -> \\EFI\\NOVA\\Files ->
 drive C:, kernel/fs/bootfiles.c): the wallpapers and pictures decode with the
 kernel's PNG decoder, the Beam icon set's .ico files hold PNG images the
-kernel decodes and are named as kernel/apps/appinfo.c names them, the
+kernel decodes and are named as userland/novaui/appinfo.c names them, the
 paths fit the boot protocol, and the brand guide's SVG files are
 well-formed."""
 from pathlib import Path
@@ -65,15 +65,15 @@ class BootFilesTests(unittest.TestCase):
                 self.assertEqual(sizes.get(f'{ico.stem}-{s}'), f'{s}x{s}', ico.name)
 
     def test_wallpapers_fit_the_decoder_limit(self):
-        limit = int(re.search(r'#define FILE_MAX\s+\((\d+)u << 20\)',
-                              (ROOT / 'kernel/wm/wallpaper.c').read_text()).group(1)) << 20
+        limit = int(re.search(r'#define PNG_MAX\s+\((\d+)u << 20\)',
+                              (ROOT / 'userland/novaui/pictures.c').read_text()).group(1)) << 20
         for name in WALLPAPERS + ['Aurora-Sunrise']:
             path = WALLPAPER / f'{name}.png'
             self.assertTrue(path.is_file(), path)
             self.assertLessEqual(path.stat().st_size, limit, path)
 
     def test_icon_set_names_match_the_kernel_and_the_brand_icons(self):
-        source = (ROOT / 'kernel/apps/appinfo.c').read_text()
+        source = (ROOT / 'userland/novaui/appinfo.c').read_text()
         table = source[source.index('g_names[K_COUNT] = {'):source.index('};', source.index('g_names[K_COUNT] = {'))]
         names = set(re.findall(r'"([a-z-]+)"', table))
         svgs = {p.stem for p in (BRAND / 'icons/apps').glob('*.svg')} | \

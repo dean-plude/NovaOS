@@ -63,6 +63,3 @@ INT32 TzBiasAt(const RtcTime *utc, bool *dst);
 /* Seconds since 1970, UTC */
 INT64 TzUnixNow(void);
 
-/* The local time now; local time for a UTC time */
-void TzLocalNow(RtcTime *out);
-void TzToLocal(const RtcTime *utc, RtcTime *out);

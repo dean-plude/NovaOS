@@ -2,9 +2,10 @@
  * wm.c — NovaOS Window Manager implementation
  *
  * Windows live in a fixed static pool.  Each frame the compositor restores
- * the cached desktop background, draws visible windows in ascending
- * z-order (each client clipped to its client area), draws the shell
- * overlay (dock, Start menu), then presents the back buffer.
+ * the cached desktop background (LAYER_DESKTOP's windows: novashell.exe's
+ * wallpaper and icons), draws the other visible windows in ascending
+ * z-order (each client clipped to its client area; the dock and Start are
+ * LAYER_SHELL's), then presents the back buffer.
  *
  * Frames follow Windows 11 dark mode: rounded corners, a soft shadow that
  * is stronger on the focused window, and 46x32 caption buttons with hover
@@ -16,11 +17,11 @@
 #include "../ke/prof.h"
 #include "../arch/x86_64/cpu.h"
 #include "wm.h"
-#include "desktop.h"
 #include "../um/um.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../lib/string.h"
+#include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 
@@ -31,8 +32,6 @@ static WND        g_windows[WM_MAX_WINDOWS];
 static bool       g_used[WM_MAX_WINDOWS];
 static int        g_next_id = 1;
 static int        g_next_z  = 1;
-static WmLayerFn  g_background;
-static WmLayerFn  g_overlay;
 static bool       g_ready;
 /* Redraw needed while the two differ: invalidations bump g_dirty_gen (from
  * any thread, even while a frame is being drawn: that frame may predate
@@ -52,7 +51,7 @@ static inline void mark_dirty(void)
 }
 static struct WND *by_id(int id);
 static GdiRect    g_work;
-static WmIconFn   g_icon_fn;
+static bool       g_acrylic = true;     /* programs' glass windows show as such (WmSetAcrylic) */
 
 /* Hit-test parts */
 enum { HT_NONE, HT_CLIENT, HT_CAPTION, HT_MIN, HT_MAX, HT_CLOSE, HT_RESIZE };
@@ -115,8 +114,6 @@ void WmInitialize(void)
     memset(g_used,    0, sizeof(g_used));
     g_next_id = 1;
     g_next_z  = 1;
-    g_background = NULL;
-    g_overlay    = NULL;
     g_work  = RECT(0, 0, GdiScreenW(), GdiScreenH());
     g_ready = true;
     mark_dirty();
@@ -124,7 +121,6 @@ void WmInitialize(void)
             WM_MAX_WINDOWS);
 }
 
-void WmSetIconPainter(WmIconFn fn) { g_icon_fn = fn; }
 void WmSetWorkArea(GdiRect r) { g_work = r; }
 GdiRect WmWorkArea(void)      { return g_work; }
 
@@ -175,14 +171,34 @@ bool WmNeedsRedraw(void)          { return __atomic_load_n(&g_dirty_gen, __ATOMI
 /* -----------------------------------------------------------------------
  * Window list
  * ----------------------------------------------------------------------- */
+/* A full-screen program has the keyboard: the active window covers the
+ * whole primary display, as a game in full-screen mode does (SDL's
+ * borderless full-screen window, or a captionless window the size of the
+ * screen).  The dock steps aside for it, as Windows' taskbar does, and
+ * comes back when the program goes to a window or loses the keyboard. */
+bool WmFullScreen(void)
+{
+    static bool was;
+    if (g_secure) return was;                  /* (behind the sign-in screen or a prompt, as it was) */
+    was = false;
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
+        const WND *w = &g_windows[i];
+        if (!g_used[i] || !w->active || !w->visible || w->minimized || w->look.layer) continue;
+        GdiRect f = w->frame;
+        was = f.x <= 0 && f.y <= 0 && f.x + f.w >= GdiScreenW() && f.y + f.h >= GdiScreenH();
+    }
+    return was;
+}
+
 static bool shown(const WND *w)
 {
     int i = (int)(w - g_windows);
-    return g_used[i] && w->visible && !w->minimized;
+    return g_used[i] && w->visible && !w->minimized && !(w->look.yields && WmFullScreen());
 }
 
-/* Stacking: by layer, popups above every normal window, then by z */
-static long long zkey(const WND *w) { return ((long long)w->look.layer << 44) + (w->popup ? (1LL << 40) : 0) + w->z; }
+/* Stacking: by layer, popups above every normal window, then by z (in the
+ * shell's layer the last to come: its quiet windows are popups, its menus not) */
+static long long zkey(const WND *w) { return w->look.layer * (1LL << 44) + (w->popup && !w->look.layer ? (1LL << 40) : 0) + w->z; }
 
 /* It has the keyboard and the mouse in reach: every window, or while the
  * sign-in screen or UAC's prompt is wanted, that one */
@@ -225,13 +241,6 @@ static WND *next_focus(const WND *except)
     return best;
 }
 
-WND *WmCreateWindow(const char *title, GdiRect frame, UINT32 style,
-                    GdiColor client_bg, GdiColor accent,
-                    WndPaintFn on_paint, void *user)
-{
-    return WmCreateWindowEx(title, frame, style, client_bg, accent, on_paint, user, true);
-}
-
 WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
                       GdiColor client_bg, GdiColor accent,
                       WndPaintFn on_paint, void *user, bool activate)
@@ -248,7 +257,6 @@ WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
         w->client_bg = client_bg;
         w->accent    = accent;
         w->visible   = true;
-        w->app       = -1;
         w->on_paint  = on_paint;
         w->user      = user;
         w->session   = UmCurrentSession();
@@ -313,6 +321,8 @@ void WmDestroyWindow(WND *w)
     if (g_rcapture == w) g_rcapture = NULL;
     if (g_hover_client == w) g_hover_client = NULL;
     g_used[i] = false;
+    if (w->look.layer == LAYER_DESKTOP) GdiCacheInvalidate();
+    kfree(w->icon);
     memset(w, 0, sizeof(*w));
     if (was_active) activate_next(NULL, owner, prev);
     mark_dirty();
@@ -325,6 +335,7 @@ void WmShowWindow(WND *w, bool visible)
     bool hide_active = !visible && w->visible && w->active;
     w->visible = visible;
     if (hide_active) activate_next(w, w->owner, w->prev_active);    /* as Windows does when the active window hides */
+    if (w->look.layer == LAYER_DESKTOP) GdiCacheInvalidate();
     mark_dirty();
 }
 
@@ -556,13 +567,14 @@ void WmToggleMaximize(WND *w)
     WmSnap(w, w->maximized ? WM_SNAP_RESTORE : WM_SNAP_MAX);
 }
 
-int WmListWindows(WND **out, int max)
+static int list_windows(WND **out, int max, bool owned)
 {
     WND *all[WM_MAX_WINDOWS];
     int n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
-        if (!g_used[i] || !w->visible || w->popup || w->owner || w->look.layer) continue;   /* the dock and Alt+Tab list top windows */
+        if (!g_used[i] || !w->visible || w->popup || w->look.layer) continue;
+        if (w->owner && !(owned && (w->style & WS_TITLEBAR))) continue;
         int j = n++;
         while (j > 0 && all[j - 1]->z < w->z) { all[j] = all[j - 1]; j--; }
         all[j] = w;
@@ -571,6 +583,9 @@ int WmListWindows(WND **out, int max)
     for (int i = 0; i < n; i++) out[i] = all[i];
     return n;
 }
+
+int WmListWindows(WND **out, int max) { return list_windows(out, max, false); }   /* the dock and Alt+Tab list top windows */
+int WmListTitled(WND **out, int max)  { return list_windows(out, max, true); }
 
 /* Win+D: windows minimized by the last "show desktop", by id */
 static int g_desk_ids[WM_MAX_WINDOWS];
@@ -607,17 +622,6 @@ GdiRect WmClientRect(const WND *w)
     return RECT(r.x + b, r.y + top, r.w - 2 * b, r.h - top - b);
 }
 
-WND *WmFindApp(int app)
-{
-    WND *best = NULL;
-    for (int i = 0; i < WM_MAX_WINDOWS; i++) {
-        WND *w = &g_windows[i];
-        if (!g_used[i] || w->app != app || w->away) continue;
-        if (!best || w->z > best->z) best = w;
-    }
-    return best;
-}
-
 /* -----------------------------------------------------------------------
  * Sign-ins (fast user switching)
  * ----------------------------------------------------------------------- */
@@ -643,6 +647,7 @@ void WmSetSession(UINT32 rid)
     }
     g_session = rid;
     g_drag = g_resize = g_capture = g_press = g_hover = g_grab = g_rcapture = g_hover_client = NULL;
+    GdiCacheInvalidate();                   /* (its own desktop) */
     int shown_n = 0, away_n = 0, focus = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         WND *w = &g_windows[i];
@@ -695,11 +700,26 @@ void WmSetSecure(int how, UINT32 serial)
     mark_dirty();
 }
 
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)
+void WmSetAcrylic(bool on)
 {
-    g_background = background;
-    g_overlay    = overlay;
-    WmInvalidateBackground();
+    if (on != g_acrylic) mark_dirty();
+    g_acrylic = on;
+}
+
+bool WmAcrylic(void) { return g_acrylic; }
+
+void WmSetLook(WND *w, const NovaLayer *look)
+{
+    w->look = *look;
+    if (w->look.nrect < 0 || w->look.nrect > 2) w->look.nrect = 0;
+    w->no_activate = look->quiet != 0;
+    if (w->visible) mark_dirty();
+}
+
+bool WmShellActive(void)
+{
+    const WND *w = WmActiveWindow();
+    return w && w->look.layer == LAYER_SHELL;
 }
 
 /* -----------------------------------------------------------------------
@@ -725,6 +745,16 @@ static bool resizable(const WND *w)
     return tileable(w) && !w->maximized && !w->own_frame;   /* (the program's own borders say where it resizes) */
 }
 
+/* Whether @w, whose frame holds (x, y), takes the mouse there */
+static bool takes_mouse(const WND *w, int x, int y)
+{
+    for (int i = 0; i < w->look.nrect; i++) {
+        const NovaLayerRect *r = &w->look.rect[i];
+        if (pt_in(RECT(w->frame.x + r->x, w->frame.y + r->y, r->w, r->h), x, y)) return true;
+    }
+    return !w->look.nrect;
+}
+
 static WND *hit(int x, int y, int *part)
 {
     WND *best = NULL;
@@ -739,7 +769,7 @@ static WND *hit(int x, int y, int *part)
         GdiRect f = w->frame;
         if (resizable(w))                   /* grab band reaches outside the frame */
             f = RECT(f.x - EDGE_OUT, f.y - EDGE_OUT, f.w + 2 * EDGE_OUT, f.h + 2 * EDGE_OUT);
-        if (!pt_in(f, x, y)) continue;
+        if (!pt_in(f, x, y) || !takes_mouse(w, x, y)) continue;
         if (!best || zkey(w) > zkey(best)) best = w;
     }
     *part = HT_NONE;
@@ -1026,8 +1056,6 @@ void WmMouseMove(int x, int y)
     }
 }
 
-bool WmMouseCaptured(void) { return g_drag || g_resize || g_capture || g_press || g_grab || g_rcapture; }
-
 bool WmMouseOther(int x, int y, WmMouseMsg msg, int dz)
 {
     g_wheel = dz;
@@ -1097,7 +1125,7 @@ bool WmKey(const KeyEvent *k)
 static void draw_button(const WND *w, int part, GdiColor title_bg, GdiColor fg)
 {
     GdiRect b = button_rect(w, part);
-    int rad = w->acrylic && DesktopAurora() ? 16 : CORNER;
+    int rad = w->acrylic && g_acrylic ? 16 : CORNER;
     bool hot = (g_hover == w && g_hover_part == part);
     GdiColor bg = title_bg;
     if (hot) {
@@ -1148,10 +1176,23 @@ static void paint_client(WND *w)
     GdiResetClip();
 }
 
-/* Whether what is behind @w shows blurred */
-static bool blurs(const WND *w)
+/* The parts of a layer's window with something of the desktop's behind its pixels */
+static int glass_parts(const WND *w, GdiRect out[2])
 {
-    return w->look.layer ? w->look.blur && w->look.tint_alpha : w->acrylic && DesktopAurora();
+    const NovaLayer *k = &w->look;
+    if (!k->tint_alpha) return 0;
+    out[0] = w->frame;
+    for (int i = 0; i < k->nrect; i++)
+        out[i] = RECT(w->frame.x + k->rect[i].x, w->frame.y + k->rect[i].y, k->rect[i].w, k->rect[i].h);
+    return k->nrect ? k->nrect : 1;
+}
+
+/* Where what is behind @w shows blurred */
+static int blurred_parts(const WND *w, GdiRect out[2])
+{
+    if (w->look.layer) return w->look.blur ? glass_parts(w, out) : 0;
+    out[0] = w->frame;
+    return w->acrylic && g_acrylic ? 1 : 0;
 }
 
 static void draw_window(WND *w)
@@ -1159,12 +1200,15 @@ static void draw_window(WND *w)
     GdiRect f   = w->frame;
     if (w->look.layer) {
         const NovaLayer *k = &w->look;
-        if (blurs(w)) GdiBackdrop(f, k->radius, k->blur, (GdiColor)k->tint, k->tint_alpha);
-        else if (k->tint_alpha) GdiRoundAlpha(f, k->radius, (GdiColor)k->tint, k->tint_alpha);
+        GdiRect r[2];
+        for (int i = 0, n = glass_parts(w, r); i < n; i++) {
+            if (k->blur) GdiBackdrop(r[i], k->radius, k->blur, (GdiColor)k->tint, k->tint_alpha);
+            else GdiRoundAlpha(r[i], k->radius, (GdiColor)k->tint, k->tint_alpha);
+        }
         paint_client(w);
         return;
     }
-    bool acrylic = w->acrylic && DesktopAurora();
+    bool acrylic = w->acrylic && g_acrylic;
     int     rad = w->maximized || w->popup ? 0 : acrylic ? 16 : CORNER;
     GdiColor title_bg = w->active ? TITLE_ACTIVE : TITLE_INACTIVE;
     GdiColor title_fg = w->active ? TEXT_ACTIVE  : TEXT_INACTIVE;
@@ -1191,8 +1235,8 @@ static void draw_window(WND *w)
 
         /* App mark + title, clipped so it never runs under the buttons */
         GdiSetClip(RECT(f.x, f.y, f.w - btns * BTN_W, WM_TITLEBAR_H));
-        if (!g_icon_fn || !g_icon_fn(w, f.x + 10, f.y + 8, 16))
-            GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
+        if (w->icon) GdiDrawImage(RECT(f.x + 10, f.y + 8, 16, 16), w->icon, WM_ICON_PX, WM_ICON_PX);
+        else GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
         GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
         GdiResetClip();
 
@@ -1230,14 +1274,16 @@ static GdiRect with_backdrops(GdiRect r)
         grew = false;
         for (int i = 0; i < WM_MAX_WINDOWS; i++) {
             const WND *w = &g_windows[i];
-            if (!shown(w) || !blurs(w)) continue;
-            GdiRect f = w->frame, b = RECT(f.x - 40, f.y - 40, f.w + 80, f.h + 80);
-            if (!meets(r, painted_rect(w)) ||
-                (r.x <= b.x && r.y <= b.y && r.x + r.w >= b.x + b.w && r.y + r.h >= b.y + b.h)) continue;
-            int x0 = r.x < b.x ? r.x : b.x, y0 = r.y < b.y ? r.y : b.y;
-            int x1 = r.x + r.w > b.x + b.w ? r.x + r.w : b.x + b.w, y1 = r.y + r.h > b.y + b.h ? r.y + r.h : b.y + b.h;
-            r = RECT(x0, y0, x1 - x0, y1 - y0);
-            grew = true;
+            GdiRect p[2];
+            for (int k = 0, n = shown(w) ? blurred_parts(w, p) : 0; k < n; k++) {
+                GdiRect f = p[k], b = RECT(f.x - 40, f.y - 40, f.w + 80, f.h + 80);
+                if (!meets(r, w->look.layer ? f : painted_rect(w)) ||
+                    (r.x <= b.x && r.y <= b.y && r.x + r.w >= b.x + b.w && r.y + r.h >= b.y + b.h)) continue;
+                int x0 = r.x < b.x ? r.x : b.x, y0 = r.y < b.y ? r.y : b.y;
+                int x1 = r.x + r.w > b.x + b.w ? r.x + r.w : b.x + b.w, y1 = r.y + r.h > b.y + b.h ? r.y + r.h : b.y + b.h;
+                r = RECT(x0, y0, x1 - x0, y1 - y0);
+                grew = true;
+            }
         }
     }
     return r;
@@ -1289,14 +1335,7 @@ static bool compose(const GdiRect *part, UINT32 gen)
 {
     if (!GdiSetBounds(part)) { g_drawn_gen = gen; return true; }   /* (off screen) */
 
-    /* 1. Desktop background (wallpaper + icons), cached between frames */
-    if (!GdiCacheRestore()) {
-        if (part) return false;                  /* (the cache is made from a whole frame) */
-        if (g_background) g_background();
-        GdiCacheSave();
-    }
-
-    /* 2. Windows, ascending z-order */
+    /* The windows, ascending z-order */
     WND *order[WM_MAX_WINDOWS];
     int  n = 0;
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
@@ -1309,7 +1348,19 @@ static bool compose(const GdiRect *part, UINT32 gen)
         }
         order[j] = w;
     }
-    for (int i = 0; i < n; i++)
+
+    /* 1. Desktop background (wallpaper + icons), cached between frames */
+    int back = 0;
+    while (back < n && order[back]->look.layer == LAYER_DESKTOP) back++;
+    if (!GdiCacheRestore()) {
+        if (part) return false;                  /* (the cache is made from a whole frame) */
+        for (int i = 0; i < GdiMonitorCount(); i++) GdiFillRect(GdiMonitorRect(i), SECURE_COLOR);   /* (no shell yet) */
+        for (int i = 0; i < back; i++) draw_window(order[i]);
+        GdiCacheSave();
+    }
+
+    /* 2. The others */
+    for (int i = back; i < n; i++)
         if (order[i]->look.layer != LAYER_SECURE && (!part || GdiInClip(painted_rect(order[i])))) draw_window(order[i]);
 
     /* Where a window being dragged to a screen edge would be tiled */
@@ -1322,9 +1373,8 @@ static bool compose(const GdiRect *part, UINT32 gen)
         GdiRoundRect(p, 10, GDI_TRANSPARENT, GDI_C(0xC8, 0xE4, 0xFF));
     }
 
-    /* 3. Overlay (dock, Start menu) */
+    /* 3. The sign-in screen or UAC's prompt */
     GdiResetClip();
-    if (g_overlay) g_overlay();
     if (g_secure) draw_secure(order, n, part);
 
     if (part && GdiBoundsSpoiled()) return false;

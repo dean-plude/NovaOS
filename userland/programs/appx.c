@@ -49,7 +49,7 @@
  * - records each application's tile logo (its VisualElements'
  *   Square44x44Logo, else Square150x150Logo: the file on disk, a scale or
  *   target-size variant of it as Windows' resource lookup picks one) and
- *   whether it is listed (AppListEntry); the shell (kernel/wm/desktop.c)
+ *   whether it is listed (AppListEntry); the shell (novashell.exe)
  *   lists the package's applications in the Start menu from the package
  *   repository, as Windows' Start lists packaged apps, and Settings > Apps
  *   lists the packages and removes them (programs/novasettings/apps.c).

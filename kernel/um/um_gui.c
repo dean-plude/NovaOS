@@ -24,9 +24,9 @@
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
 #include "../gdi/font.h"
-#include "../apps/apps.h"
 #include "../ke/waitq.h"
 #include "../wm/desktop.h"
+#include "../wm/shell.h"
 #include "../wm/tablet.h"
 #include "../drivers/gamepad.h"
 #include "../wm/kbdlayout.h"
@@ -35,6 +35,7 @@
 #include "../io/pnp.h"
 #include "../fs/setupapi.h"
 #include "../../userland/include/novasys.h"
+#include "../../userland/include/novashell.h"
 #include "../drivers/virtio_gpu.h"
 #include "../ke/scheduler.h"
 #include "../ke/smp.h"
@@ -196,6 +197,7 @@ typedef struct {
                                           * balloon shows all the same) */
     char       tip[128];
     UINT32    *px;                       /* GUI_TRAY_PX squared (kmalloc) */
+    UINT32     gen;                      /* another number whenever px is another picture */
 } GuiTray;
 static GuiTray g_tray[GUI_TRAY];
 static UINT32  g_tray_seq;
@@ -913,12 +915,10 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     WND *w = WmCreateWindowEx(title[0] ? title : popup ? "" : "Program", frame, style,
                               GDI_C(0xF3, 0xF3, 0xF3), GDI_C(0x00, 0x78, 0xD4), gui_paint, g, activate);
     if (w) {
-        w->app = -1;
         if (!popup) {                       /* its icon: the program's own file */
             const char *path = p->name;
             for (int m = 0; m < p->nmodules; m++) if (!p->modules[m].dll && p->modules[m].path[0]) { path = p->modules[m].path; break; }
             strncpy(w->program, path, sizeof(w->program) - 1);
-            w->app = AppForProgram(path);   /* e.g. netsurf.exe -> its dock icon */
         }
         w->fixed_size = !(gc.flags & GUI_RESIZABLE);
         w->paint_lock_free = true;          /* gui_paint: the program's memory, under DesktopLock */
@@ -1528,9 +1528,10 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 #define CTL_WINDOWS        69
 #define CTL_FOREGROUND     70
 /* LAYER: ptr = NovaLayer (userland/include/novalayer.h): the window (hwnd),
- * not shown yet, is over the others, and its pixels are drawn by their
- * opacity over what the layer says, as with GLASS.  LAYER_SECURE is
- * logonui.exe's (user32's NovaSetLayer, for novaui.dll).  Returns 1 */
+ * not shown yet, is under or over the others, and its pixels are drawn
+ * by their opacity over what the layer says, as with GLASS; again, for one
+ * that shows: another look.  LAYER_SECURE is logonui.exe's, the others
+ * novashell.exe's (user32's NovaSetLayer, for novaui.dll).  Returns 1 */
 #define CTL_LAYER          71
 #define GUI_TAGS         2048
 #define GUI_TAG_MIN      4               /* keeps every handle above 0xFFFF */
@@ -2437,6 +2438,7 @@ static void present_damage(UINT32 id, UINT64 ptr)
     GdiRect cr = w ? WmClientRect(w) : RECT(0, 0, 0, 0);
     spin_unlock_irqrestore(&g_gui_lock, st);
     if (!w) { WmInvalidate(); return; }
+    if (w->look.layer == LAYER_DESKTOP) { WmInvalidateBackground(); return; }
     int x0 = r[0] / k, y0 = r[1] / k, x1 = r[2] / k + 1, y1 = r[3] / k + 1;   /* (logical, rounded out) */
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
@@ -2494,16 +2496,25 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
     if (!NT_SUCCESS(CopyFromUser(in, (const void *)(uintptr_t)ptr, need))) { kfree(in); return 0; }
     if (op == 2) {                                          /* where it is (Shell_NotifyIconGetRect) */
         INT32 out[4] = { 0, 0, 0, 0 };
-        DesktopLock();
-        for (int i = 0; i < GUI_TRAY && !rv; i++) {
-            GuiTray *e = &g_tray[i];
-            GdiRect r;
-            if (e->used && e->proc == p && e->win == (UINT32)h && e->uid == in->uid && DesktopTrayRect(i, &r)) {
-                out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
-                rv = 1;
+        /* An icon added just now is not in the shell's dock yet (Explorer
+         * has placed it when NIM_ADD returns): wait for that, a second at most */
+        bool shown = true;
+        for (int tries = 0; shown && !rv && tries < 100; tries++) {
+            if (tries) sched_sleep_tick();
+            shown = false;
+            DesktopLock();
+            for (int i = 0; i < GUI_TRAY && !rv; i++) {
+                GuiTray *e = &g_tray[i];
+                GdiRect r;
+                if (!e->used || e->proc != p || e->win != (UINT32)h || e->uid != in->uid) continue;
+                shown = !(e->flags & 5);
+                if (shown && ShellTrayRect(i, &r)) {
+                    out[0] = r.x; out[1] = r.y; out[2] = r.w; out[3] = r.h;
+                    rv = 1;
+                }
             }
+            DesktopUnlock();
         }
-        DesktopUnlock();
         kfree(in);
         return rv && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, out, sizeof(out))) ? 1 : 0;
     }
@@ -2552,7 +2563,7 @@ static UINT64 tray_ctl(UmProcess *p, UINT64 h, UINT64 op, UINT64 ptr)
             t->flags = in->flags & 7;
             strncpy(t->tip, tip, sizeof(t->tip) - 1);
             t->tip[sizeof(t->tip) - 1] = '\0';
-            if (px) { kfree(t->px); t->px = px; px = NULL; }
+            if (px) { static UINT32 gen; kfree(t->px); t->px = px; t->gen = ++gen; px = NULL; }
             if (!t->px) t->flags &= ~2u;
             rv = 1;
         }
@@ -2574,9 +2585,16 @@ int UmTrayList(UmTrayView *out, int max)
         if (!t->used || (t->flags & 5) || n >= max) continue;   /* (hidden ones and toasts are not shown) */
         int j = n++;
         while (j > 0 && g_tray[out[j - 1].slot].seq > t->seq) { out[j] = out[j - 1]; j--; }
-        out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, GUI_TRAY_PX, t->tip };
+        out[j] = (UmTrayView){ i, t->flags & 2 ? t->px : NULL, t->flags & 2 ? t->gen : 0, t->tip };
     }
     return n;
+}
+
+bool UmTrayPixels(int slot, UINT32 *out)
+{
+    if (slot < 0 || slot >= GUI_TRAY || !g_tray[slot].used || !(g_tray[slot].flags & 2)) return false;
+    memcpy(out, g_tray[slot].px, GUI_TRAY_PX * GUI_TRAY_PX * sizeof(UINT32));
+    return true;
 }
 
 /* The balloon to show (under DesktopLock): false if there is none, or its
@@ -2588,7 +2606,7 @@ bool UmTrayBalloon(UmBalloonView *v)
     if (!win_lookup(g_tray[i].proc, g_tray[i].win)) { tray_free(&g_tray[i]); return false; }
     if (g_tray[i].flags & 1) return false;
     *v = (UmBalloonView){ i, g_balloon.seq, g_balloon.flags, g_balloon.title, g_balloon.text,
-                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, GUI_TRAY_PX, (g_tray[i].flags & 4) != 0 };
+                          g_tray[i].flags & 2 ? g_tray[i].px : NULL, (g_tray[i].flags & 4) != 0 };
     return true;
 }
 
@@ -2624,12 +2642,10 @@ typedef struct {
 } JumpIn;
 typedef struct {
     UmProcess *proc;
-    UINT32     seq;
     int        n;
     struct { char title[48], path[260], args[256]; } t[JUMP_TASKS];
 } GuiJump;
 static GuiJump *g_jump[GUI_JUMP];        /* (under DesktopLock) */
-static UINT32   g_jump_seq;
 
 static int jump_slot(UmProcess *p)
 {
@@ -2684,16 +2700,15 @@ static UINT64 jump_ctl(UmProcess *p, UINT64 op, UINT64 ptr)
     int slot = -1;
     for (int i = 0; j && i < GUI_JUMP && slot < 0; i++) if (!g_jump[i]) slot = i;
     if (j && slot < 0) { kfree(j); j = NULL; }             /* (full: none) */
-    if (j) { j->seq = ++g_jump_seq; g_jump[slot] = j; }
+    if (j) g_jump[slot] = j;
     DesktopUnlock();
     if (j) kprintf("[UM] %s (PID %u): a jump list of %d task%s\n", p->name, p->pid, j->n, j->n == 1 ? "" : "s");
     return count && !j ? 0 : 1;
 }
 
 /* The jump list tasks of window @w's process (under DesktopLock; the
- * strings stay while it is held), at most @max; *@seq changes whenever the
- * list does */
-int UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq)
+ * strings stay while it is held), at most @max */
+int UmJumpTasks(struct WND *w, UmJumpView *out, int max)
 {
     UmProcess *p = NULL;
     for (int i = 0; w && i < GUI_MAX_WINDOWS && !p; i++)
@@ -2703,7 +2718,6 @@ int UmJumpTasks(struct WND *w, UmJumpView *out, int max, UINT32 *seq)
     GuiJump *j = g_jump[s];
     int n = 0;
     for (; n < j->n && n < max; n++) out[n] = (UmJumpView){ j->t[n].title, j->t[n].path, j->t[n].args };
-    if (seq) *seq = j->seq;
     return n;
 }
 
@@ -2909,6 +2923,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopLock();
         bool caption;
         WND *w = WmWindowAt(pt[0], pt[1], &caption);
+        if (w && w->look.layer) w = NULL;                /* (the desktop, the dock) */
         for (int i = 0; w && i < GUI_MAX_WINDOWS; i++) {
             GuiWin *g = &g_win[i];
             if (g->used && g->wnd == w && g->proc) { out[0] = (INT32)g->id; out[1] = (INT32)g->proc->pid; out[2] = (INT32)g->accept; break; }
@@ -2916,6 +2931,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopUnlock();
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
     }
+    if (a2 == SHELL_CTL) return ShellCtl(a1, a3, a4);
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
     if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
     if (a2 == CTL_JUMP) return jump_ctl(p, a3, a4);
@@ -2943,7 +2959,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         DesktopLock();
         for (int i = 0; i < GUI_MAX_WINDOWS; i++) {
             const GuiWin *g = &g_win[i];
-            if (!g->used || !g->hwnd || !g->wnd || g->host || g->wnd->away || g->proc == p || (a3 && g->cls != (UINT32)a3)) continue;
+            if (!g->used || !g->hwnd || !g->wnd || g->host || g->wnd->away || g->wnd->look.layer || g->proc == p || (a3 && g->cls != (UINT32)a3)) continue;
             int j = n < 64 ? n++ : 63;
             while (j > 0 && z[j - 1] < g->wnd->z) { z[j] = z[j - 1]; out[j] = out[j - 1]; j--; }
             z[j] = g->wnd->z; out[j] = g->hwnd;
@@ -2977,7 +2993,9 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (!path) return 0;
         bool ok = NT_SUCCESS(CopyFromUser(path, (const void *)(uintptr_t)a4, 1024));
         path[1023] = 0;
-        ok = ok && DesktopOpenPath(path);
+        DesktopLock();
+        ok = ok && ShellOpen(path);
+        DesktopUnlock();
         kfree(path);
         return ok ? 1 : 0;
     }
@@ -3257,9 +3275,10 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             return rv;
         }
         case CTL_LAYER:
-            if (w->visible || !(um_is_system(UM_LOGONUI) && layer.layer == LAYER_SECURE)) break;
-            w->look = layer;
-            g->glass = true;
+            if (layer.layer == LAYER_SECURE ? !um_is_system(UM_LOGONUI) : !layer.layer || !um_is_shell()) break;
+            if (w->visible && w->look.layer != layer.layer) break;
+            WmSetLook(w, &layer);
+            g->glass = layer.layer != LAYER_DESKTOP;     /* (that is all there is behind the windows) */
             rv = 1;
             break;
         case CTL_GLASS:
@@ -3448,7 +3467,7 @@ static bool overlay_alone(GuiWin *g, GdiRect r, int *head, GdiRect *sr)
         r.y + r.h > cr.y + (cr.h < g->ch ? cr.h : g->ch))
         return false;
     if (!overlay_place(r, head, sr)) return false;
-    if (!WmRectUncovered(g->wnd, r) || DesktopOverlayCovers(r)) return false;
+    if (!WmRectUncovered(g->wnd, r) || WmSecure()) return false;
     int ch;
     return !GdiCursorBox(&ch, &cur) || ch != *head || !rect_meets(cur, *sr);
 }

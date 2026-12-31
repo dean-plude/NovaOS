@@ -129,7 +129,8 @@ the kernel starts itself and watches.
   process the kernel started for that job may make: map a window's bitmap
   read-only, take the input queue, present a frame. The kernel checks the
   process, not its name.
-- **Rights**: each its own account, none the user's. A compositor with the
+- **Rights**: the shell's are the user's, as Explorer's are: it starts the
+  user's programs. The other two have none of the user's. A compositor with the
   user's rights could be debugged by any of the user's programs, and
   through it they could read an administrator's window. The sign-in and UAC
   screens are apart from the shell so nothing in the user's session can
@@ -228,7 +229,12 @@ connection point and takes 14,769 lines out.
    the system and watches. The kernel keeps when one is wanted, who has
    the keyboard meanwhile and what an answer does (`novalogon.h`), and its
    window is in a layer over the others (`novalayer.h`) (done)
-2. The shell: wallpaper, icons, dock, Start, tray, Alt+Tab
+2. The shell: wallpaper, icons, dock, Start, tray, menus and Alt+Tab's
+   picture, as `novashell.exe`, one for each sign-in, as that user, which
+   the desktop starts and watches. The kernel keeps the windows, the keys
+   the desktop takes for itself and who has the keyboard, and tells the
+   shell what was pressed and which windows there are (`novashell.h`)
+   (done)
 3. The compositor and window frames, and then `kernel/gdi/`
 
 **Stage 4: devices.**
@@ -269,4 +275,5 @@ Lines under `kernel/`, from
 | The firewall's rules, as a service | 159,276 | 158,499 |
 | Passwords and account changes, into `lsass.exe` | 158,499 | 158,309 |
 | What nothing used | 158,309 | 142,603 |
-| The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,410 |
+| The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
+| The shell, as `novashell.exe` | 142,459 | 137,940 |

@@ -144,15 +144,3 @@ static void shift(const RtcTime *utc, INT32 bias, RtcTime *out)
     out->second = utc->second;
 }
 
-void TzToLocal(const RtcTime *utc, RtcTime *out)
-{
-    RtcTime u = *utc;
-    shift(&u, TzBiasAt(&u, NULL), out);
-}
-
-void TzLocalNow(RtcTime *out)
-{
-    RtcTime t;
-    rtc_read(&t);
-    TzToLocal(&t, out);
-}

@@ -1,19 +1,10 @@
 /*
- * desktop.h — NovaOS desktop shell (Explorer-style)
+ * desktop.h — the desktop loop: input, display modes, power and drawing
  *
- * Draws the NovaOS desktop on top of the window manager:
- *
- *   - the Aurora sunrise wallpaper, with a procedural fallback, or waves
- *   - an Aurora sidebar, top search and live calendar at 900x640 or larger
- *   - desktop icons (This PC, folders, NetSurf) with right-click menus
- *   - a floating dock: Start, search, pinned apps, a button for every
- *     other program window, tooltips and a clock
- *   - a Start menu with live search over apps, programs, settings and
- *     files, pinned apps, installed programs, recent items and power
- *   - an Alt+Tab switcher and Win-key shortcuts
- *
- * The shell registers itself with the WM as the background + overlay
- * layers, so WmComposite() produces the complete scene.
+ * The windows are wm.h's.  What is around them (the wallpaper, the icons,
+ * the dock, Start, menus) is novashell.exe's (shell.h), and what is over
+ * them all (the sign-in screen, UAC's prompt) is logonui.exe's (logon.h);
+ * the loop starts both, and again if one ends.
  */
 
 #pragma once
@@ -21,22 +12,12 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 
-/* Initialize the shell and register its layers with the window manager.
- * Must be called after WmInitialize() and GdiInitialize(). */
+/* Must be called after WmInitialize() and GdiInitialize(). */
 void DesktopInitialize(void);
 
-/* Render exactly one composited frame (wallpaper + windows + shell). */
-/* Where a program's tray icon is on the screen (UmTrayList's @slot; under
- * DesktopLock): false if it is not shown (hidden, or the tray is full) */
-bool DesktopTrayRect(int slot, GdiRect *r);
-
-/* Window-manager + shell event loop; runs as the 'desktop' kernel thread.
+/* Window-manager event loop; runs as the 'desktop' kernel thread.
  * Polls PS/2 input, drives the cursor, and recomposites on change. */
 void DesktopRun(void *arg);
-
-/* Open the file or folder at full path @path as a double click on it does,
- * from any thread: the desktop loop does it.  False: there is none. */
-bool DesktopOpenPath(const char *path);
 
 /* Shut down, restart or sleep from any thread: the desktop loop saves
  * drive C: and does it (NtShutdownSystem, ExitWindowsEx, SetSuspendState).
@@ -72,19 +53,5 @@ bool DesktopSetMonitorOrigin(int i, int x, int y, bool save);
  * registry (...\Video\{NovaOS-Display}\000N, LogPixels) for the next boot. */
 void DesktopSetMonitorDpi(int head, int dpi, bool save);
 
-/* Toggle the Start menu open/closed. */
-void DesktopToggleStart(void);
-
-/* Returns true if the shell has a usable framebuffer to draw on. */
+/* Returns true if there is a usable framebuffer to draw on. */
 bool DesktopAvailable(void);
-
-/* The shell may draw over @r (logical): the Start menu, a menu or Alt+Tab
- * is open, or @r reaches the dock (or its tooltips).  Desktop lock. */
-bool DesktopOverlayCovers(GdiRect r);
-
-/* Wallpaper / colour themes (themes.h; Settings > Personalization) */
-bool        DesktopAurora(void);          /* native apps may adapt to the Aurora palette */
-bool        DesktopSetTheme(int i);       /* false: there is no such theme */
-/* Draw the picture at C: path @path (a PNG, wallpaper.h) as the wallpaper:
- * the Aurora theme with it in place of its scene */
-void        DesktopSetPicture(const char *path);

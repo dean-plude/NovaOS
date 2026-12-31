@@ -11,6 +11,8 @@
 #include <wchar.h>
 #include "term.h"
 
+__declspec(dllimport) void UiFreshEnvironment(void);          /* novaui.h's */
+
 #define MAX_ARGS       32                /* a Windows program can take a long argument list (VLC takes nine) */
 #define CTL_SHELL_OPEN 66                /* kernel/um/um_gui.c: 1,024 bytes with what to open */
 #define NOT_FOUND      "The system cannot find the path specified."
@@ -291,6 +293,8 @@ static void cmd_copy(Term *t, const char *src, const char *dst)
 /* -----------------------------------------------------------------------
  * Programs and apps
  * ----------------------------------------------------------------------- */
+bool AppByName(const char *name, int *app);                /* novaui.dll's (appinfo.h) */
+
 /* What a double click on the desktop does with a file or folder, or an app
  * by name ("nova-app:calendar"); false if there is no such thing */
 static bool shell_open(const char *scheme, const char *what)
@@ -361,6 +365,7 @@ static void start_detached(Term *t, WCHAR *exe, int argc, char **argv)
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
         si.cb = sizeof(si);
+        UiFreshEnvironment();
         if (CreateProcessW(exe, w, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
@@ -394,7 +399,8 @@ static bool start_app(Term *t, const char *name, const char *arg)
         return true;
     }
     for (const char *c = name; *c; c++) if ((*c | 0x20) < 'a' || (*c | 0x20) > 'z') return false;
-    return shell_open("nova-app:", name);
+    int app;
+    return AppByName(name, &app) && shell_open("nova-app:", name);
 }
 
 static bool ends(const char *s, const char *end)

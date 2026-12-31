@@ -51,13 +51,15 @@ DOC = ('`switchtest` (Settings, Accounts: an account added there by the test, ty
        'fast user switching from the lock screen to it, a wrong password refused, while the first account\'s '
        'program keeps running; its profile and hive; back to the first account; signing the second out)')
 TESTS = [
+    # novashell draws Start and the dock; the desktop starts it again, and Start, which the next test opens, waits for it
+    Test('novashell killed', 'taskkill /f /im novashell.exe', [r'SUCCESS: .*"novashell\.exe"'], builtin=True),
     Test('switchtest', 'switchtest', [r'switchtest: \d+ passed, 0 failed'],
          timeout=420, shot=r'switchtest: the sign-in screen is up',
          acts=[(r'switchtest: add the account in Settings', add_in_settings),
                (r'switchtest: switch to novaswitch', to_second),
                (r'switchtest: the sign-in screen is up', right_password),
                (r'switchtest: switch back', back_to_first)],
-         boot_expect=[r'\[SETTINGS\] Added account novaswitch \(standard user\)',
+         boot_expect=[r'\[SHELL\] novashell\.exe ended: starting it again', r'\[SETTINGS\] Added account novaswitch \(standard user\)',
                       r'\[LOGON\] Wrong password for novaswitch',
                       r'\[LOGON\] Switched to novaswitch \(.+ stays signed in\)',
                       r'\[LOGON\] novaswitch signed out']),

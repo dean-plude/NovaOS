@@ -21,7 +21,6 @@
 #include "../nt/wlan.h"
 #include "../wm/desktop.h"
 #include "../wm/logon.h"
-#include "../apps/iconset.h"
 #include "../../userland/include/novasys.h"
 
 static UINT64 give(UINT64 ptr, const void *data, size_t n) { return NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, data, n)); }
@@ -112,30 +111,6 @@ static UINT64 stage(UINT64 ptr)
     return done;
 }
 
-/* The desktop's choices, which the user makes: the theme, the picture or
- * the icon set */
-static UINT64 personalize(UINT64 op, UINT64 ptr)
-{
-    char p[NOVASYS_PATH];
-    unsigned theme = 0;
-    bool ok = op == SYSTEM_CTL_THEME ? NT_SUCCESS(CopyFromUser(&theme, (const void *)(uintptr_t)ptr, sizeof(theme)))
-                                     : NT_SUCCESS(CopyFromUser(p, (const void *)(uintptr_t)ptr, sizeof(p)));
-    if (!ok) return 0;
-    p[sizeof(p) - 1] = '\0';
-    DesktopLock();                                           /* (and the files') */
-    if (op == SYSTEM_CTL_THEME) {
-        ok = DesktopSetTheme((int)theme);
-    } else if (op == SYSTEM_CTL_PICTURE) {
-        RamNode *f = (p[0] | 0x20) == 'c' && p[1] == ':' ? RamfsResolve(NULL, p + 2) : NULL;
-        ok = f && !f->dir;
-        if (ok) DesktopSetPicture(p + 2);
-    } else {
-        ok = !strchr(p, '\\') && !strchr(p, '/') && IconSetChoose(p);
-    }
-    DesktopUnlock();
-    return ok ? 1 : 0;
-}
-
 /* How a process of the caller's ended */
 static UINT64 process_exit(UINT64 ptr)
 {
@@ -193,7 +168,6 @@ UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
     case SYSTEM_CTL_EXIT:           return process_exit(ptr);
     case SYSTEM_CTL_SERIAL:         return serial(ptr);
     case SYSTEM_CTL_RESET:          return um_caller_is_admin() && ResetRequest() ? 1 : 0;
-    case SYSTEM_CTL_THEME: case SYSTEM_CTL_PICTURE: case SYSTEM_CTL_ICONSET: return personalize(op, ptr);
     }
     return 0;
 }

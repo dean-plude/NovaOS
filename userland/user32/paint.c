@@ -474,8 +474,9 @@ USERAPI int ReleaseDC(HWND h, HDC dc)
     return 1;
 }
 
-/* novaui.dll's: @h, not shown yet, goes over the other windows, where the
- * desktop lets this program have one (novalayer.h).  NovaDrawGlass draws in it */
+/* novaui.dll's: @h, not shown yet, goes under or over the other windows,
+ * where the desktop lets this program have one (novalayer.h); again, once
+ * it shows: another look.  NovaDrawGlass draws in it, but LAYER_DESKTOP's */
 USERAPI BOOL NovaSetLayer(HWND h, const NovaLayer *layer)
 {
     Wnd *w = W_quiet(h);

@@ -19,6 +19,7 @@
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
 #define WM_TITLEBAR_H    32
+#define WM_ICON_PX       32          /* a title bar's icon: 16 logical px at 2x */
 
 /* Window styles */
 #define WS_TITLEBAR   (1u << 0)   /* title bar (drag handle) */
@@ -66,6 +67,7 @@ typedef struct WND {
     NovaLayer  look;         /* a window of the desktop's own programs, not among the others
                               * (look.layer): what is drawn behind its pixels */
     GdiColor   accent;       /* colour of the small app mark in the title */
+    UINT32    *icon;         /* ... or its icon, WM_ICON_PX square, 0xAARRGGBB (kmalloc'd; novashell.exe draws it) */
     bool       visible;
     bool       minimized;
     bool       maximized;
@@ -91,7 +93,6 @@ typedef struct WND {
     bool       attention;    /* its dock button asks to be looked at
                               * (FlashWindowEx): until it is activated */
     int        z;            /* z-order; higher = nearer the top */
-    int        app;          /* owning app id (for the dock), or -1 */
     char       program[96];  /* program image path (e.g. "C:\\Programs\\winhello.exe") for
                               * windows of Windows programs: their icon */
     bool       popup;        /* menus, drop-downs, tooltips: no frame, not in the
@@ -139,9 +140,6 @@ typedef struct WND {
  * ----------------------------------------------------------------------- */
 void WmInitialize(void);
 
-WND *WmCreateWindow(const char *title, GdiRect frame, UINT32 style,
-                    GdiColor client_bg, GdiColor accent,
-                    WndPaintFn on_paint, void *user);
 /* The same, optionally without taking the focus (popups) */
 WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
                       GdiColor client_bg, GdiColor accent,
@@ -195,10 +193,10 @@ enum { WM_SECURE_OFF, WM_SECURE_DIM, WM_SECURE_HIDE };
 void WmSetSecure(int how, UINT32 serial);      /* @serial: another one is another number */
 bool WmSecure(void);
 
-/* Topmost window belonging to app `app`, or NULL (not one put away). */
-WND *WmFindApp(int app);
 /* Windows (minimized ones too), topmost first; returns how many (<= max). */
 int  WmListWindows(WND **out, int max);
+/* ... and the ones that others own (dialogs), if they have a title bar */
+int  WmListTitled(WND **out, int max);
 
 /* Tile a window: WM_SNAP_LEFT/RIGHT (half the work area), WM_SNAP_MAX,
  * or WM_SNAP_RESTORE (back to its normal size and place). */
@@ -221,12 +219,6 @@ void WmShowDesktopToggle(void);
 WND *WmWindowAt(int x, int y, bool *caption);
 /* A window by id (NULL if it is gone). */
 WND *WmWindowById(int id);
-
-/* Draws a window's icon in its title bar (set by the app layer); returns
- * false if the window has none, and it then shows a dot in its accent
- * colour. */
-typedef bool (*WmIconFn)(const WND *w, int x, int y, int size);
-void WmSetIconPainter(WmIconFn fn);
 
 /* Area windows may occupy on the primary monitor (the screen minus the
  * dock). */
@@ -258,7 +250,6 @@ UINT32 WmButtons(void);
 /* Run every window's on_tick hook (called by the desktop loop). */
 void WmTick(void);
 /* True while a window drag or client capture is in progress. */
-bool WmMouseCaptured(void);
 /* Deliver a key press to the focused window.  Alt+F4 closes it.
  * Returns true if a window took it. */
 bool WmKey(const KeyEvent *k);
@@ -266,11 +257,17 @@ bool WmKey(const KeyEvent *k);
 /* -----------------------------------------------------------------------
  * Composition
  * ----------------------------------------------------------------------- */
-typedef void (*WmLayerFn)(void);
-
-/* The desktop shell draws the background (wallpaper, icons: cached
- * between frames) and the overlay (dock, Start menu: always on top). */
-void WmSetDesktop(WmLayerFn background, WmLayerFn overlay);
+/* @w is one of the desktop's own programs' windows (novalayer.h).
+ * LAYER_DESKTOP's are drawn once and kept (WmInvalidateBackground) */
+void WmSetLook(WND *w, const NovaLayer *look);
+/* One of LAYER_SHELL's has the keyboard (Start, a menu) */
+bool WmShellActive(void);
+/* The active window covers the whole primary monitor, as a game does */
+bool WmFullScreen(void);
+/* Programs' glass windows show what is behind them blurred (the Aurora
+ * theme), or are plain */
+void WmSetAcrylic(bool on);
+bool WmAcrylic(void);
 
 /* Mark the scene as needing a redraw / the background as changed. */
 void WmInvalidate(void);

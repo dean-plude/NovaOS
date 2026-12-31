@@ -38,6 +38,29 @@ const AppInfo *AppGetInfo(AppId id)
     return (id >= 0 && id < APP_COUNT) ? &g_apps[id] : &g_apps[APP_TERMINAL];
 }
 
+bool AppByName(const char *name, AppId *out)
+{
+    static const struct { const char *cmd; AppId id; } names[] = {
+        { "terminal", APP_TERMINAL },            /* "cmd" runs cmd.exe */
+        { "explorer", APP_EXPLORER }, { "files", APP_EXPLORER },
+        { "notepad",  APP_NOTEPAD  },
+        { "settings", APP_SETTINGS }, { "control", APP_SETTINGS },
+        { "calendar", APP_CALENDAR }, { "clock", APP_CALENDAR },
+        { "browser",  APP_FIREFOX  },    /* "netsurf" itself runs the program */
+        { "photos",   APP_PHOTOS   }, { "pictures", APP_PHOTOS },
+        { "store",    APP_STORE    }, { "appstore", APP_STORE },
+        { "setup",    APP_SETUP    }, { "installer", APP_SETUP },
+        { "welcome",  APP_WELCOME  }, { "oobe", APP_WELCOME },
+        { "taskmgr",  APP_TASKMGR  }, { "taskmanager", APP_TASKMGR },
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const char *a = names[i].cmd, *b = name;
+        while (*a && (*b | 0x20) == *a) { a++; b++; }
+        if (!*a && !*b) { *out = names[i].id; return true; }
+    }
+    return false;
+}
+
 static const char *const g_names[K_COUNT] = {
     "terminal", "file-explorer", "notepad", "settings", "calendar", "web", "app-store", "photos",
     "install-novaos", "welcome", "folder", "folder-documents", "folder-downloads",
@@ -74,7 +97,7 @@ static void letter_tile(const AppInfo *a, int x, int y, int s)
 
 void AppDrawIcon(AppId id, int x, int y, int s)
 {
-    if (!IconDraw(IconSetApp(id), x, y, s)) AppDrawBuiltinIcon(id, x, y, s);   /* the chosen icon set's (iconset.c) */
+    if (!IconDraw(IconSetApp(id), x, y, s)) AppDrawBuiltinIcon(id, x, y, s);   /* the chosen icon set's (shell.c) */
 }
 
 void AppDrawBuiltinIcon(AppId id, int x, int y, int s)

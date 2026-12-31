@@ -97,21 +97,22 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   key pressed with a character, as Windows' CRT: a key release or Shift
   alone waiting in the console's input does not, and `_getch` reads past
   them; 64- and 32-bit), `reg export` and `reg import` (.reg files in
-  regedit's UTF-16 format; findstr reads them), `guitest auto`,
-  `inputtest` (side buttons, horizontal wheel, volume keys), `usbcheck`
-  (media keys, AC Pan, pen pressure, tilt and twist, virtio pens and
-  tablets), `anitest` (animated cursors and program pointers),
-  `cursortest` (system pointers, SetSystemCursor, cursors at the display
-  scale), `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections, cursors from
-  bitmaps with alpha or monochrome masks), `pentest` (a pen as
-  WM_POINTER* messages: enter, down, update, up, leave;
-  GetPointerPenInfo pressure, tilt, rotation, barrel and eraser;
-  DefWindowProc promotion to mouse with the pen signature in
-  GetMessageExtraInfo; WM_NCPOINTER* over a title bar and
-  WM_POINTERACTIVATE; the mouse as a pointer, entering and leaving
-  windows; 64- and 32-bit), `wintabtest` (wintab32 with no pen and with
-  a synthetic one: contexts, packets, pressure, tilt and rotation),
-  `dpitest` (per-monitor DPI: the manifest's `dpiAwareness`,
+  regedit's UTF-16 format; findstr reads them), a variable `reg add`
+  puts in `HKCU\Environment` reaches the next program started, and is
+  gone from the one after `reg delete`, `guitest auto`, `inputtest`
+  (side buttons, horizontal wheel, volume keys), `usbcheck` (media keys,
+  AC Pan, pen pressure, tilt and twist, virtio pens and tablets),
+  `anitest` (animated cursors and program pointers), `cursortest`
+  (system pointers, SetSystemCursor, cursors at the display scale),
+  `bmpcurtest` (1-, 4-, 8- and 16-bit DIB sections, cursors from bitmaps
+  with alpha or monochrome masks), `pentest` (a pen as WM_POINTER*
+  messages: enter, down, update, up, leave; GetPointerPenInfo pressure,
+  tilt, rotation, barrel and eraser; DefWindowProc promotion to mouse
+  with the pen signature in GetMessageExtraInfo; WM_NCPOINTER* over a
+  title bar and WM_POINTERACTIVATE; the mouse as a pointer, entering and
+  leaving windows; 64- and 32-bit), `wintabtest` (wintab32 with no pen
+  and with a synthetic one: contexts, packets, pressure, tilt and
+  rotation), `dpitest` (per-monitor DPI: the manifest's `dpiAwareness`,
   `GetDpiForMonitor`, `GetDpiForWindow`, `WM_DPICHANGED` and its
   suggested rectangle when the monitor goes to 192 DPI and back, and the
   window and monitor coordinates an aware, an unaware and a system-aware

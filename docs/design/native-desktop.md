@@ -3,16 +3,16 @@
 The default desktop theme, **Aurora**, adapts a user-supplied HTML
 prototype, kept unchanged as a design reference in
 [novaos-2030-reference.html](novaos-2030-reference.html). NovaOS does not
-run the prototype: the desktop is drawn natively by the kernel's window
-manager and software GDI (`kernel/wm/desktop.c`, `kernel/wm/aurora_workspace.h`,
-`kernel/wm/wm.c`), and none of the prototype's remote scripts, fonts,
+run the prototype: the desktop is drawn natively, by the shell
+(`userland/programs/novashell.c`, with `novashell/desk.c` for the
+workspace) and the kernel's window manager (`kernel/wm/wm.c`), and none of the prototype's remote scripts, fonts,
 images or API calls are loaded.
 
 ## From prototype to native code
 
 | Prototype feature | What NovaOS does |
 |---|---|
-| City wallpaper | `C:\Windows\Web\Wallpaper\Aurora-Sunrise.png` (a file beside the kernel, from `userland/files/`), or the picture chosen in Settings > Personalization, decoded off the desktop thread (`kernel/wm/wallpaper.c`); a procedural sunrise (`kernel/wm/aurora.h`) if there is none |
+| City wallpaper | `C:\Windows\Web\Wallpaper\Aurora-Sunrise.png` (a file beside the kernel, from `userland/files/`), or the picture chosen in Settings > Personalization, decoded off the desktop thread (`novashell/desk.c`); a procedural sunrise (`userland/novaui/themes.c`) if there is none |
 | Translucent surfaces | Blurred, tinted "glass" panels and window frames with rounded corners and drop shadows |
 | Home / Apps / Create / Explore | File Explorer / the Start menu / Notepad / Firefox |
 | Pinned apps | Notes (Notepad), Calendar, Photos, Terminal; then Settings, and Install NovaOS on the live media |

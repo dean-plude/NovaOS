@@ -2,16 +2,14 @@
  * themes.h — the desktop's colour themes: their names and the scenes they
  *            draw behind the windows, in any rectangle
  *
- * The desktop draws the chosen one (the Aurora theme with the wallpaper
- * picture in place of its scene, wallpaper.h), and Settings a small one of
- * each (userland/programs/novasettings.json compiles this file too, until
- * the desktop has left the kernel: docs/design/small-kernel.md).  Only the
- * GDI is needed.
+ * The desktop (novashell.exe) draws the chosen one, the Aurora theme with
+ * the wallpaper picture in place of its scene, and Settings a small one of
+ * each.  Part of novaui.dll (novaui.h includes this).
  */
 #pragma once
 
-#include "../include/types.h"
-#include "../gdi/gdi.h"
+#include "../../kernel/include/types.h"
+#include "../../kernel/gdi/gdi.h"
 
 #define THEME_AURORA 3                   /* the one a wallpaper picture belongs to; the first choice */
 /* ... and what is laid over its picture or scene */

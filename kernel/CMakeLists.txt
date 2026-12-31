@@ -276,23 +276,16 @@ set(KERNEL_C_SOURCES
     gdi/gdi.c
     gdi/raster.c
     gdi/syscursor.c
-    gdi/png.c
-    gdi/icon.c
     gdi/font_inter.c
     wm/wm.c
     wm/desktop.c
     wm/logon.c
-    wm/themes.c
-    wm/wallpaper.c
+    wm/shell.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c
     wm/tablet.c
-    apps/apps.c
-    apps/ui.c
-    apps/appinfo.c
-    apps/glyphs.c
-    apps/iconset.c
+    lib/inflate.c
     lib/string.c
 )
 
@@ -325,11 +318,11 @@ file(GLOB UACPI_SOURCES "${UACPI_DIR}/source/*.c")
 set_source_files_properties(${UACPI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND KERNEL_C_SOURCES ${UACPI_SOURCES})
 
-# libvterm 0.3.3 (third_party/libvterm, MIT): the Terminal's VT emulator for
-# full-screen console programs; the C library it uses is apps/vterm_libc.h
+# libvterm 0.3.3 (third_party/libvterm, MIT): consoles' VT emulator for
+# full-screen programs; the C library it uses is um/vterm_libc.h
 file(GLOB VTERM_SOURCES "${VTERM_DIR}/src/*.c")
 set_source_files_properties(${VTERM_SOURCES} PROPERTIES COMPILE_OPTIONS
-    "-w;-include;${CMAKE_CURRENT_SOURCE_DIR}/apps/vterm_libc.h")
+    "-w;-include;${CMAKE_CURRENT_SOURCE_DIR}/um/vterm_libc.h")
 list(APPEND KERNEL_C_SOURCES ${VTERM_SOURCES})
 
 # The Windows userland (userland/, tools/build_userland.py): system DLLs and

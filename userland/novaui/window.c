@@ -22,7 +22,7 @@ typedef struct WND WND;
 #define WM_WAKE     (WM_USER + 1)
 #define WM_NEWS     (WM_USER + 2)        /* to the thread: UiNews */
 #define WM_REDRAW   (WM_USER + 3)
-enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_RUP = 6, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_RUP = 6, M_WHEEL = 9, M_LEAVE = 10, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
 /* user32's, for this DLL (paint.c, dpi.c) */
 __declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
 __declspec(dllimport) BOOL WINAPI NovaSetLayer(HWND h, const NovaLayer *layer);
@@ -104,6 +104,9 @@ static void paint(HWND h, WND *w)
     EndPaint(h, &ps);
 }
 
+/* The window is drawn again after a key or a mouse event, which may close it */
+static void again(HWND h, const WND *w) { if (!nui_by_hand(w)) InvalidateRect(h, NULL, FALSE); }
+
 /* A key press with the character it types in the user's layout.  With Ctrl
  * or Alt held it is the key's own character (Ctrl+S gives 's'), as
  * shortcuts want it, unless the two make AltGr's */
@@ -130,14 +133,14 @@ static void key(HWND h, WND *w, WPARAM vk, LPARAM lp)
         n = ToUnicode((UINT)vk, (UINT)k.scan, ks, c, 3, 0);
     }
     if (n > 0) k.wch = c[0];                               /* (-1: an accent waiting for its letter) */
+    again(h, w);
     nui_key(w, &k);
-    InvalidateRect(h, NULL, FALSE);
 }
 
 static void mouse(HWND h, WND *w, int msg, LPARAM lp)
 {
+    again(h, w);
     nui_mouse(w, msg, (short)LOWORD(lp), (short)HIWORD(lp));
-    InvalidateRect(h, NULL, FALSE);
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -154,8 +157,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_ACTIVATE:
+        again(h, w);
         nui_active(w, LOWORD(wp) != WA_INACTIVE);
-        InvalidateRect(h, NULL, FALSE);
         return DefWindowProcW(h, m, wp, lp);
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
         SetCapture(h);
@@ -166,7 +169,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         mouse(h, w, M_UP, lp);
         return 0;
     case WM_MOUSEMOVE:
+        if (nui_wants_moves(w)) {
+            TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, h, 0 };
+            TrackMouseEvent(&t);
+        }
         if ((wp & MK_LBUTTON) || nui_wants_moves(w)) mouse(h, w, M_MOVE, lp);
+        return 0;
+    case WM_MOUSELEAVE:
+        if (nui_by_hand(w)) mouse(h, w, M_LEAVE, MAKELPARAM(-1, -1));
         return 0;
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
         static int part;                                   /* (less than a notch, kept) */
@@ -175,8 +185,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         part += (short)HIWORD(wp);
         int notches = part / WHEEL_DELTA;
         part -= notches * WHEEL_DELTA;
+        again(h, w);
         if (notches) nui_wheel(w, m == WM_MOUSEWHEEL ? M_WHEEL : M_HWHEEL, p.x, p.y, notches);
-        InvalidateRect(h, NULL, FALSE);
         return 0;
     }
     case WM_KEYDOWN:
@@ -296,46 +306,64 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
     return made(CreateWindowExW(0, CLASS_NAME, t, WS_OVERLAPPEDWINDOW, p.x, p.y, fw, fh, NULL, NULL, inst, NULL), bg);
 }
 
-/* The primary monitor, and its scale (as it is now: the system's DPI is what
- * it was when the program started) */
-static int primary(RECT *r)
+typedef struct { int i; HMONITOR m; } Nth;
+static BOOL CALLBACK nth(HMONITOR m, HDC dc, LPRECT r, LPARAM p)
 {
-    POINT none = { 0, 0 };
-    HMONITOR m = MonitorFromPoint(none, MONITOR_DEFAULTTOPRIMARY);
+    Nth *n = (Nth *)p;
+    (void)dc; (void)r;
+    if (n->i-- == 0) n->m = m;
+    return n->m == NULL;
+}
+
+/* Monitor @i and its scale (as they are now: the system's DPI is what it
+ * was when the program started); 0: there is none */
+static int monitor(int i, RECT *r)
+{
+    Nth n = { i, NULL };
     MONITORINFO mi = { .cbSize = sizeof(mi) };
     UINT dpi = 96;
-    GetMonitorInfoW(m, &mi);
-    GetDpiForMonitorInternal(m, 0, &dpi, &dpi);
+    EnumDisplayMonitors(NULL, NULL, nth, (LPARAM)&n);
+    if (!n.m || !GetMonitorInfoW(n.m, &mi)) return 0;
+    GetDpiForMonitorInternal(n.m, 0, &dpi, &dpi);
     *r = mi.rcMonitor;
     return scale_of(dpi);
 }
 
-void UiScreen(int *cw, int *ch)
+int UiScreen(int i, int *cw, int *ch)
 {
-    RECT r = { 0, 0, 0, 0 };
-    int s = ready() ? primary(&r) : 1;
+    RECT r;
+    int s = ready() ? monitor(i, &r) : 0;
+    if (!s) return 0;
     *cw = (r.right - r.left) / s;
     *ch = (r.bottom - r.top) / s;
+    return 1;
 }
 
-WND *WmOpenLayer(const char *title, int x, int y, int cw, int ch, const NovaLayer *layer)
+WND *WmOpenLayer(const char *title, int i, int x, int y, int cw, int ch, const NovaLayer *layer)
 {
     HINSTANCE inst = ready();
-    if (!inst) return NULL;
     RECT m;
-    int s = primary(&m);
+    int s = inst ? monitor(i, &m) : 0;
+    if (!s) return NULL;
     WCHAR t[128];
     wide(title, t, 128);
-    HWND h = CreateWindowExW(0, CLASS_NAME, t, WS_POPUP, m.left + x * s, m.top + y * s, cw * s, ch * s, NULL, NULL, inst, NULL);
+    HWND h = CreateWindowExW(layer->quiet ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0, CLASS_NAME, t, WS_POPUP,
+                             m.left + x * s, m.top + y * s, cw * s, ch * s, NULL, NULL, inst, NULL);
     if (h && !NovaSetLayer(h, layer)) { DestroyWindow(h); h = NULL; }
     WND *w = made(h, 0);
-    if (w) nui_layer(w);
+    if (w) nui_layer(w, layer->layer != LAYER_DESKTOP);
     return w;
 }
 
+void WmSetLook(WND *w, const NovaLayer *layer) { NovaSetLayer(nui_hwnd(w), layer); }
+void UiRedraw(WND *w) { InvalidateRect(nui_hwnd(w), NULL, FALSE); }
 void UiWake(void *hwnd) { if (hwnd) PostMessageW(hwnd, WM_WAKE, 0, 0); }
 
-void WmShow(WND *w) { ShowWindow(nui_hwnd(w), SW_SHOW); }
+void WmShow(WND *w)
+{
+    HWND h = nui_hwnd(w);
+    ShowWindow(h, GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE ? SW_SHOWNOACTIVATE : SW_SHOW);
+}
 void WmShowBehind(WND *w)
 {
     ShowWindow(nui_hwnd(w), SW_SHOWNOACTIVATE);

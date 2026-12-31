@@ -50,7 +50,7 @@
 #include "../arch/x86_64/paging.h"
 #include "../arch/x86_64/xstate.h"
 #include "userland_files.h"
-#include "../gdi/png.h"
+#include "../lib/inflate.h"
 #include "../drivers/virtio_gpu.h"
 #include "../nt/nt.h"
 
@@ -1532,16 +1532,6 @@ RamNode *UmDosHost(RamNode *exe, const char *cmdline, char **host_cmd)
     *host_cmd = c;
     kprintf("[UM] %s is a DOS program: ntvdm.exe runs it\n", exe->name);
     return vdm;
-}
-
-/* IMAGE_SUBSYSTEM_*: 2 GUI, 3 console (0: not a PE image) */
-UINT16 um_pe_subsystem(RamNode *f)
-{
-    if (!RamfsLoad(f) || !um_pe_machine(f)) return 0;
-    const UINT8 *d = (const UINT8 *)f->data;
-    UINT32 nt = rd32(d + 0x3C);
-    if (nt + 24 + 70 > f->size) return 0;
-    return rd16(d + nt + 24 + 68);                      /* OptionalHeader.Subsystem (PE32 and PE32+) */
 }
 
 /* OptionalHeader.DllCharacteristics (PE32 and PE32+): 0x100 NX_COMPAT,
@@ -3623,6 +3613,7 @@ typedef struct {
     RamNode   *exe, *cwd;
     char      *cmdline;
     int        system;                      /* UM_SERVICES ...: as the system, in no account's sign-in */
+    UINT32     shell;                       /* the account whose desktop it is (novashell.exe) */
     int        elevate;                     /* UM_ELEVATE_* */
 } SpawnJob;
 
@@ -3638,6 +3629,41 @@ bool um_is_system(int which)
 }
 
 bool UmSystemRunning(int which) { return g_system_pid[which] != 0; }
+
+/* novashell.exe, one for each sign-in that has been on the screen (under DesktopLock) */
+#define SHELLS 16
+#define SHELL_STARTING 0xFFFFFFFFu
+static struct { UINT32 rid, pid; UINT64 again; } g_shell[SHELLS];   /* pid 0: not before tick @again */
+
+UINT32 um_shell_pid(UINT32 rid)
+{
+    for (int i = 0; i < SHELLS; i++) if (g_shell[i].rid == rid && g_shell[i].pid != SHELL_STARTING) return g_shell[i].pid;
+    return 0;
+}
+
+bool um_shell_wanted(UINT32 rid)
+{
+    for (int i = 0; i < SHELLS; i++) if (g_shell[i].rid == rid) return !g_shell[i].pid && sched_ticks() >= g_shell[i].again;
+    return rid != 0;
+}
+
+bool um_is_shell(void)
+{
+    UmProcess *p = UmCurrent();
+    for (int i = 0; p && i < SHELLS; i++) if (g_shell[i].pid == p->pid) return true;
+    return false;
+}
+
+static void shell_now(UINT32 rid, UINT32 pid)
+{
+    int at = -1;
+    for (int i = SHELLS - 1; i >= 0; i--) if (g_shell[i].rid == rid || (at < 0 && !g_shell[i].pid)) at = i;
+    for (int i = 0; i < SHELLS; i++) if (g_shell[i].rid == rid) at = i;
+    if (at < 0) return;
+    g_shell[at].rid = rid;
+    g_shell[at].pid = pid;
+    g_shell[at].again = sched_ticks() + 100;
+}
 
 /* Called with the desktop lock held once; @j is freed */
 static void spawn_run(SpawnJob *j, bool yield)
@@ -3658,11 +3684,16 @@ static void spawn_run(SpawnJob *j, bool yield)
         }
         g_system_pid[j->system] = p->pid;           /* (before it runs: um_is_system) */
     }
+    if (p && j->shell) {
+        p->session = j->shell;
+        shell_now(j->shell, p->pid);
+    }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, err, sizeof(err));
     if (p) UmDetach(p);
     else {
         kprintf("[UM] Cannot start %s: %s\n", j->exe->name, err);
         if (j->system) { g_system_pid[j->system] = 0; g_system_end[j->system] = sched_ticks(); }
+        if (j->shell) shell_now(j->shell, 0);
     }
     RamfsUnpin(j->exe);
     RamfsUnref(j->cwd);
@@ -3678,7 +3709,7 @@ static void spawn_thread(void *arg)
 }
 
 /* False: out of memory */
-static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, int system, int elevate)
+static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, int system, UINT32 shell, int elevate)
 {
     SpawnJob *j = kzalloc(sizeof(*j));
     if (!j) return false;
@@ -3690,6 +3721,7 @@ static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, int sys
     j->exe = exe;
     j->cwd = cwd ? cwd : RamfsRoot();
     j->system = system;
+    j->shell = shell;
     j->elevate = elevate;
     RamfsPin(exe);
     RamfsRef(j->cwd);
@@ -3701,34 +3733,27 @@ static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, int sys
     return true;
 }
 
-bool UmIsGuiProgram(RamNode *exe)
-{
-    return exe && !exe->dir && um_pe_subsystem(exe) == 2;
-}
-
-bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
-{
-    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_MANIFEST);
-}
-
-bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
-{
-    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_ASK);
-}
-
 bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_OWN);
+    return spawn_start(exe, cmdline, cwd, 0, 0, UM_ELEVATE_OWN);
 }
 
 bool UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, 0, UM_ELEVATE_FULL);
+    return spawn_start(exe, cmdline, cwd, 0, 0, UM_ELEVATE_FULL);
 }
 
 bool UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, which, UM_ELEVATE_MANIFEST);
+    return spawn_start(exe, cmdline, cwd, which, 0, UM_ELEVATE_MANIFEST);
+}
+
+bool UmSpawnShell(UINT32 rid, RamNode *exe, const char *cmdline, RamNode *cwd)
+{
+    shell_now(rid, SHELL_STARTING);
+    if (spawn_start(exe, cmdline, cwd, 0, rid, UM_ELEVATE_MANIFEST)) return true;
+    shell_now(rid, 0);
+    return false;
 }
 
 /* (five seconds for the services, one for the others: someone may be signing in) */
@@ -3846,6 +3871,7 @@ void UmPoll(void)
         if (p->released) {
             for (int s = 0; s < UM_SYSTEMS; s++)
                 if (p->pid == g_system_pid[s]) { g_system_pid[s] = 0; g_system_end[s] = sched_ticks(); }
+            for (int s = 0; s < SHELLS; s++) if (p->pid == g_shell[s].pid) shell_now(g_shell[s].rid, 0);
             plock(); g_procs[i] = NULL; punlock();
             IrqState st = ob_lock();                /* handles opened by others outlive it */
             if (p->exit_ob) { p->exit_ob->count = (INT32)p->exit_status; p->exit_ob->proc = NULL; p->exit_ob = NULL; }

@@ -65,6 +65,22 @@ void nui_paint(WND *w, unsigned *px, int w_px, int h_px)
     idle(w->scale);
 }
 
+/* @px, drawn over black, and @tmp, the same over white, into colours
+ * multiplied by their opacity */
+static void with_opacity(unsigned *px, const unsigned *tmp, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        int b = px[i] & 0xFFFFFF, d = (int)(tmp[i] >> 8 & 0xFF) - (int)(b >> 8 & 0xFF);
+        int a = 255 - (d < 0 ? 0 : d), top = b >> 16;
+        if ((b >> 8 & 0xFF) > top) top = b >> 8 & 0xFF;
+        if ((b & 0xFF) > top) top = b & 0xFF;
+        px[i] = (unsigned)(a > top ? a : top) << 24 | (unsigned)b;
+    }
+}
+
+static GdiColor g_nothing;                 /* what this pass is over */
+void UiClear(GdiRect r, int radius) { GdiRoundRect(r, radius, g_nothing, GDI_TRANSPARENT); }
+
 /* The drawing has no opacity of its own, so it is done twice, over black
  * and over white: where the two agree it covers all, and what is left of
  * the difference is what shows through.  The one over black is the colour
@@ -74,18 +90,40 @@ void nui_paint_glass(WND *w, unsigned *px, unsigned *tmp, int w_px, int h_px)
     for (int pass = 0; pass < 2; pass++) {
         target(pass ? tmp : px, w_px, h_px, w->scale);
         GdiRect all = WmClientRect(w);
-        GdiFillRect(all, pass ? GDI_WHITE : GDI_BLACK);
+        g_nothing = pass ? GDI_WHITE : GDI_BLACK;
+        GdiFillRect(all, g_nothing);
         GdiSetClip(all);
         if (w->on_paint) w->on_paint(w);
         idle(w->scale);
     }
-    for (size_t i = 0, n = (size_t)w_px * h_px; i < n; i++) {
-        int b = px[i] & 0xFFFFFF, d = (int)(tmp[i] >> 8 & 0xFF) - (int)(b >> 8 & 0xFF);
-        int a = 255 - (d < 0 ? 0 : d), top = b >> 16;
-        if ((b >> 8 & 0xFF) > top) top = b >> 8 & 0xFF;
-        if ((b & 0xFF) > top) top = b & 0xFF;
-        px[i] = (unsigned)(a > top ? a : top) << 24 | (unsigned)b;
+    with_opacity(px, tmp, (size_t)w_px * h_px);
+}
+
+bool UiRender(UINT32 *out, int px, void (*draw)(void *arg), void *arg)
+{
+    size_t n = (size_t)px * px;
+    int s = g.s;
+    unsigned *tmp = nui_alloc(n * sizeof(*tmp), 0);
+    if (!tmp) return false;
+    for (int pass = 0; pass < 2; pass++) {
+        GdiRect all = RECT(0, 0, px / 2, px / 2);
+        target(pass ? tmp : out, px, px, 2);
+        GdiFillRect(all, pass ? GDI_WHITE : GDI_BLACK);
+        GdiSetClip(all);
+        draw(arg);
     }
+    idle(s);
+    with_opacity(out, tmp, n);
+    nui_release(tmp);
+    for (size_t i = 0; i < n; i++) {                       /* (the colours by themselves) */
+        unsigned a = out[i] >> 24, c = 0;
+        for (int k = 0; a && k < 24; k += 8) {
+            unsigned v = (out[i] >> k & 0xFF) * 255 / a;
+            c |= (v > 255 ? 255 : v) << k;
+        }
+        out[i] = a << 24 | c;
+    }
+    return true;
 }
 
 GdiRect WmClientRect(const WND *w)
@@ -128,9 +166,15 @@ void nui_key(WND *w, const NuiKey *k)
 
 int   nui_tick(WND *w)                 { return w->on_tick && w->on_tick(w); }
 void  nui_open(WND *w, const char *what) { if (w->on_open) w->on_open(w, what); }
-void  nui_active(WND *w, int on)       { w->active = on != 0; }
+void  nui_active(WND *w, int on)
+{
+    if (w->active == (on != 0)) return;
+    w->active = on != 0;
+    if (w->on_active) w->on_active(w);
+}
 void  nui_scale(WND *w, int scale)     { w->scale = scale; idle(scale); }
-void  nui_layer(WND *w)                { w->glass = w->alt_keys = true; }
+void  nui_layer(WND *w, int glass)     { w->glass = glass != 0; w->alt_keys = true; }
+int   nui_by_hand(const WND *w)        { return w->by_hand; }
 int   nui_wants_moves(const WND *w)    { return w->hover; }
 int   nui_wants_right(const WND *w)    { return w->rbutton; }
 int   nui_wants_alt(const WND *w)      { return w->alt_keys; }

@@ -1,15 +1,15 @@
 /*
- * settings_pages.h — Settings' pages: their names, ms-settings: names and
- *                    search words
+ * novasettings.h — Settings' pages: their names, ms-settings: names and
+ *                  search words
  *
  * Settings is a program (userland/programs/novasettings.c); the shell
- * includes this too, so that Start's search lists the pages and an
- * ms-settings: link names one (docs/design/small-kernel.md).  They are in
- * the order its sidebar shows them.
+ * (novashell.c) includes this too, so that Start's search lists the pages
+ * and an ms-settings: link names one.  They are in the order its sidebar
+ * shows them.
  */
 #pragma once
 
-#include "../include/types.h"
+#include "../../kernel/include/types.h"
 
 enum {
     SETTINGS_SYSTEM,

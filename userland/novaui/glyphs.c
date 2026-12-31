@@ -5,8 +5,8 @@
 
 #include "glyphs.h"
 #include "shapes.h"
-#include "../lib/string.h"
-#include "../ke/printf.h"
+#include "../../kernel/lib/string.h"
+#include "../../kernel/ke/printf.h"
 
 void AppDrawGlyph(Glyph g, int x, int y, int s, GdiColor c)
 {

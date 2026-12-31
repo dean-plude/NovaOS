@@ -127,7 +127,6 @@ static void publish(void)
 }
 
 bool   LogonActive(void) { return g_mode != LOGON_NONE; }
-bool   LogonSecure(void) { return g_screen != LOGON_NONE; }
 UINT32 LogonSerial(void) { return g_serial; }
 
 /* -----------------------------------------------------------------------

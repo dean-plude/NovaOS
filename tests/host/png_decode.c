@@ -1,6 +1,7 @@
-/* Decode PNG files with the kernel's own decoder (kernel/gdi/png.c) and
+/* Decode PNG files with NovaOS's own decoder (userland/novaui/png.c) and
  * print "<width>x<height>" for each, or "FAIL <path>". */
-#include "../../kernel/gdi/png.c"
+#include "../../userland/novaui/png.c"
+#include "../../kernel/lib/inflate.c"
 #include <stdio.h>
 #include <stdlib.h>
 

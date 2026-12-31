@@ -1,15 +1,14 @@
 /*
  * glyphs.h — the built-in icon style, and what kinds of file there are
  *
- * Like ui.h, compiled for the kernel's desktop and apps and for novaui.dll
- * until those have left the kernel (docs/design/small-kernel.md).
+ * Part of novaui.dll (novaui.h includes this).
  */
 
 #pragma once
 
-#include "../include/types.h"
-#include "../gdi/gdi.h"
-#include "../gdi/icon.h"
+#include "../../kernel/include/types.h"
+#include "../../kernel/gdi/gdi.h"
+#include "icon.h"
 
 /* Single-colour line glyphs (sidebars, toolbars, the tray), in the same
  * line weight as the app icons */
@@ -31,7 +30,7 @@ void AppDrawPcIcon(int x, int y, int size);          /* "This PC" */
 void AppDrawProgramTile(const char *name, int x, int y, int size);
 
 /* The icon set's image for each of these, or NULL to draw the built-in one
- * (iconset.c in the kernel, novaui's shell.c) */
+ * (shell.c) */
 GdiIcon *IconSetFile(void);
 GdiIcon *IconSetPc(void);
 GdiIcon *IconSetFolder(FolderKind k);

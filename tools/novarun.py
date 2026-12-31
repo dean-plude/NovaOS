@@ -278,6 +278,12 @@ class Nova:
         self.boot_log = out
         if not self.qmp:
             self.qmp = Qmp(self.sock)
+        # The desktop's own program (Start, the dock) or, with a password set, the sign-in screen
+        for i in range(240):
+            log = open(self.serial_path, 'rb').read()
+            if b'[SHELL] Desktop shell ready' in log or b'[LOGON] Sign-in screen' in log:
+                break
+            time.sleep(0.25)
         time.sleep(2)
         # The first-boot setup and the installation disc's installer open by
         # themselves, as programs: once they have, or one would take the

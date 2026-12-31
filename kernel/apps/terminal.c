@@ -1107,16 +1107,9 @@ static void cmd_netsh_wlan(Term *t, int argc, char **argv)
     j->cur = adapter;
 }
 
-static void netsh_out(void *t, bool err, const char *line)
-{
-    if (err) terr((Term *)t, line);
-    else tprint((Term *)t, line);
-}
-
 static void cmd_netsh(Term *t, int argc, char **argv)
 {
     if (argc > 1 && is(argv[1], "wlan")) { cmd_netsh_wlan(t, argc, argv); return; }
-    if (argc > 1 && is(argv[1], "advfirewall")) { NetshAdvfirewall(argc, argv, netsh_out, t); return; }
     static const char usage[] =
         "Usage: netsh interface ipv4 set address [name=]Ethernet [source=]dhcp\n"
         "       netsh interface ipv4 set address [name=]Ethernet [source=]static [address=]IP [mask=]MASK [[gateway=]IP]\n"
@@ -2458,7 +2451,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
         }
     }
     else if (is(c, "ipconfig") || is(c, "ifconfig")) cmd_ipconfig(t, a1);
-    else if (is(c, "netsh"))                    cmd_netsh(t, argc, argv);
+    else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
     else if (is(c, "ping"))                     cmd_ping(t, argc, argv);
     else if (is(c, "nslookup"))                 cmd_nslookup(t, a1);
     else if (is(c, "wget"))                     cmd_fetch(t, argc, argv, true);

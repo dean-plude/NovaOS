@@ -309,7 +309,6 @@ set(KERNEL_C_SOURCES
     apps/explorer.c
     apps/ui.c
     apps/settings.c
-    apps/netsh_fw.c
     apps/settings_firewall.c
     apps/settings_bluetooth.c
     apps/settings_apps.c

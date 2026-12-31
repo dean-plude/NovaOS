@@ -574,14 +574,15 @@ network and switches it between Public and Private, turns the firewall on
 or off for each profile (Domain, Private, Public), and lists the rules,
 each with its own switch (changes need an administrator).  Programs and
 installers add their rules through the Windows Firewall API, and the
-Terminal does it the Windows way:
+Terminal does it the Windows way, with `sudo` for what changes the
+firewall:
 
 ```text
 netsh advfirewall show currentprofile
-netsh advfirewall firewall add rule name="Game server" dir=in action=allow protocol=TCP localport=27015
+sudo netsh advfirewall firewall add rule name="Game server" dir=in action=allow protocol=TCP localport=27015
 netsh advfirewall firewall show rule name="Game server"
-netsh advfirewall firewall delete rule name="Game server"
-netsh advfirewall set publicprofile state on
+sudo netsh advfirewall firewall delete rule name="Game server"
+sudo netsh advfirewall set publicprofile state on
 ```
 
 Rules and profiles are kept where Windows keeps them, under

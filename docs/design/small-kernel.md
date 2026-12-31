@@ -218,3 +218,4 @@ Lines under `kernel/`, from
 | The start | | 185,841 |
 | Calendar, with `novaui.dll` | 185,861 | 185,780 |
 | Notepad | 185,780 | 185,446 |
+| Photos | 185,446 | 185,162 |

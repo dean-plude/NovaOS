@@ -181,6 +181,7 @@ set(KERNEL_C_SOURCES
     fs/partition.c
     fs/persist.c
     fs/setup.c
+    fs/volumes.c
     fs/bootfiles.c
     fs/update.c
     fs/recovery.c

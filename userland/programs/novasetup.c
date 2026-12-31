@@ -6,10 +6,10 @@
  * over NovaOS, keeping drive C:; or the whole disk erased: the disk's
  * partitions are drawn as a map), confirm (drive C: is a new NTFS volume,
  * which the installed system uses in place), watch the progress, then
- * restart into the installed system.  The kernel does the work
- * (kernel/fs/setup.c, reached through setupapi.h): it writes a disk while
- * NovaOS runs from another, and goes on if this window is closed; opened
- * again, the window shows how far it is.
+ * restart into the installed system.  setuphost.exe does the work
+ * (setuphost.c, asked through novasetup.h): it writes a disk while NovaOS
+ * runs from another, and goes on if this window is closed; opened again,
+ * the window shows how far it is.
  *
  * The desktop starts it as administrator, because the user asks for it
  * there; started any other way, UAC asks (novaui-admin.manifest).
@@ -18,10 +18,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../kernel/fs/setupapi.h"
+#include <novasetup.h>
 
-__declspec(dllimport) UINT64 NtNovaGuiCtl(UINT64 hwnd, UINT64 op, UINT64 arg, void *p);
 __declspec(dllimport) int ExitWindowsEx(unsigned flags, unsigned reason);
+__declspec(dllimport) unsigned long long GetTickCount64(void);
 #define EWX_REBOOT 2
 
 enum { PG_WELCOME, PG_DISK, PG_HOW, PG_CONFIRM, PG_PROGRESS, PG_DONE, PG_FAILED };
@@ -384,25 +384,38 @@ static void setup_paint(WND *w)
 /* ---------------------------------------------------------------------------
  * Input
  * ------------------------------------------------------------------------- */
+/* Asks setuphost.exe @what (its answer is good until the next question) */
+static const SetupAnswer *ask(unsigned what, const SetupDisk *disk, SetupHow how, bool *ok)
+{
+    static SetupQuestion q;
+    static SetupAnswer a;
+    memset(&q, 0, sizeof(q));
+    q.what = what;
+    q.how = how;
+    if (disk) q.disk = *disk;
+    *ok = SetupAsk(&q, &a);
+    return &a;
+}
+
 static void refresh_disks(Setup *s)
 {
-    NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_INFO, &s->info);
-    s->ndisks = (int)NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_DISKS, s->disks);
+    bool ok;
+    s->info = ask(SETUP_ASK_INFO, NULL, 0, &ok)->info;
+    const SetupAnswer *a = ask(SETUP_ASK_DISKS, NULL, 0, &ok);
+    s->ndisks = a->ok;
+    memcpy(s->disks, a->disk, sizeof(s->disks));
     UiLog("novasetup: %d disks\n", s->ndisks);
     s->sel = -1;
     for (int i = 0; i < s->ndisks && s->sel < 0; i++)
         if (disk_usable(&s->disks[i]) && !s->disks[i].boot) s->sel = i;
 }
 
-static void get_status(SetupStatus *st) { NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_STATUS, st); }
-
-static bool start(const Setup *s)
+static bool start(Setup *s)
 {
-    SetupRequest q;
-    memset(&q, 0, sizeof(q));
-    q.disk = s->disks[s->sel];
-    q.how = chosen(s);
-    return NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_START, &q) != 0;
+    bool ok;
+    const SetupAnswer *a = ask(SETUP_ASK_START, &s->disks[s->sel], chosen(s), &ok);
+    s->st = a->status;
+    return a->ok != 0;
 }
 
 static void next(WND *w)
@@ -418,7 +431,6 @@ static void next(WND *w)
     case PG_HOW:      s->page = PG_CONFIRM; break;
     case PG_CONFIRM:
         s->page = start(s) ? PG_PROGRESS : PG_FAILED;
-        get_status(&s->st);
         break;
     case PG_DONE:     ExitWindowsEx(EWX_REBOOT, 0); break;
     case PG_FAILED:   WmDestroyWindow(w); break;
@@ -480,9 +492,11 @@ static void setup_key(WND *w, const KeyEvent *k)
 static bool setup_tick(WND *w)
 {
     Setup *s = w->user;
-    if (s->page != PG_PROGRESS) return false;
-    SetupStatus st = s->st;
-    get_status(&st);
+    static unsigned long long next_ask;
+    if (s->page != PG_PROGRESS || GetTickCount64() < next_ask) return false;
+    next_ask = GetTickCount64() + 200;
+    bool ok;
+    SetupStatus st = ask(SETUP_ASK_STATUS, NULL, 0, &ok)->status;       /* (failed, if setuphost.exe is gone) */
     bool changed = st.percent != s->st.percent || strcmp(st.step, s->st.step) || st.state != s->st.state;
     s->st = st;
     if (st.state == SETUP_DONE)   s->page = PG_DONE;
@@ -502,9 +516,10 @@ int main(void)
     Setup *s = calloc(1, sizeof(Setup));
     if (!s) return 1;
     s->sel = -1;
-    NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_INFO, &s->info);
-    get_status(&s->st);
-    if (s->st.state == SETUP_RUNNING) s->page = PG_PROGRESS;   /* reopened while installing */
+    bool ok;
+    s->st = ask(SETUP_ASK_STATUS, NULL, 0, &ok)->status;
+    if (ok && s->st.state == SETUP_RUNNING) s->page = PG_PROGRESS;   /* reopened while installing */
+    s->info = ask(SETUP_ASK_INFO, NULL, 0, &ok)->info;
     WND *w = WmOpen("Install NovaOS", W, H, UI_BG);
     if (!w) { free(s); return 1; }
     w->user     = s;

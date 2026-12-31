@@ -10,9 +10,9 @@
  * may be ordinary kernel pointers.  Interrupts are off for the call, one
  * CPU at a time, and the caller's x87/SSE/AVX state is saved around it.
  *
- * Setup adds the firmware boot entry for a disk it installed with these
- * (kernel/fs/setup.c), as Windows' SetFirmwareEnvironmentVariable and
- * `bcdedit /set {fwbootmgr}` do.
+ * Setup (setuphost.exe) adds the firmware boot entry for a disk it
+ * installed with these, through NtSetSystemEnvironmentValueEx, as Windows'
+ * SetFirmwareEnvironmentVariable and `bcdedit /set {fwbootmgr}` do.
  */
 
 #pragma once

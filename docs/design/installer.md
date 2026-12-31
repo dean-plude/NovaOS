@@ -20,7 +20,20 @@ recovery boot belong to step 33.3 ([recovery.md](recovery.md)).
 <img src="../screenshots/install-where.png" alt="Setup's Where page: Windows' partitions and NovaOS in the free space" width="640">
 <img src="../screenshots/install-confirm.png" alt="Setup's confirm page: drive C: is a new NTFS volume, used in place" width="640">
 
-`SetupListDisks` (`kernel/fs/setup.c`) reads each disk's partition table
+Setup's window and the Terminal's `install` only ask: what they ask for is
+done by `setuphost.exe` (`userland/programs/setuphost.c`), a program that
+is started when an administrator asks for the first time, goes on if the
+window is closed, and ends when it has had nothing to do for a while. They
+talk through a named pipe (`novasetup.h`). It writes the disk as any
+administrator's program does, through `\\.\PhysicalDriveN`: it takes the
+disk from the kernel first, which then unmounts that disk's drives and
+lets nobody else write its volumes, and gives it back at the end. If it
+dies half way the kernel takes the disk back by itself. FAT, NTFS and
+partition tables it reads and writes with the kernel's own code, which is
+built into it. What stays in the kernel is the media NovaOS started from,
+for the engine to copy, and moving drive C: to the new disk.
+
+`SetupListDisks` (`userland/programs/setuphost/list.c`) reads each disk's partition table
 (`DiskReadLayout`, `kernel/fs/partition.c`), names each partition from its
 volume (`"Windows (NTFS)"`, `"SYSTEM (EFI System)"`) or its GPT type
 (`"Microsoft reserved"`, `"Windows recovery"`), finds the free spaces
@@ -92,7 +105,8 @@ leaves Windows' ESP as it was.
 Boot Manager" first in `BootOrder`, so NovaOS's ESP alone would not be
 started. As the last step of an installation (beside Windows or on the
 whole disk) Setup calls the firmware's runtime services, `GetVariable` and
-`SetVariable` (`kernel/hal/efi.c`, as Windows'
+`SetVariable` (`kernel/hal/efi.c`, reached with
+`NtSetSystemEnvironmentValueEx`, as Windows'
 `SetFirmwareEnvironmentVariable` and `bcdedit /set {fwbootmgr}` do): it
 writes `Boot####` "NovaOS" for `\EFI\BOOT\BOOTX64.EFI` on `NOVA_EFI`
 (reusing the entry that already names that partition on a reinstall, else
@@ -154,7 +168,7 @@ install.
 **Shrinking Windows' volume.** Most PCs sold with Windows have no free
 space: Windows' volume runs up to its recovery partition. When a GPT disk
 has too little free space, `SetupListDisks` mounts each NTFS basic data
-partition read-only and asks `NtfsShrinkLimit` (`kernel/fs/ntfs.c`) how
+partition read-only and asks `NtfsShrinkLimit` (`userland/programs/setuphost/shrink.c`) how
 small it could get: not at all if Windows did not leave it clean (a
 transaction waiting in `$LogFile`, a chkdsk pending, hibernated or Fast
 Startup, the checks NovaOS already makes before writing to a Windows
@@ -210,14 +224,19 @@ writes the firmware's boot entry again (the one naming that ESP is
 reused). Windows' partitions on the disk are not touched.
 
 **The tests.** `tests/host/ntfs_shrink.c` (run by
-`tests/tools/test_ntfs_shrink.py`) runs the real `ntfs.c` on a RAM disk: a
+`tests/tools/test_ntfs_shrink.py`) runs the real `ntfs.c` and `shrink.c` on
+a RAM disk: a
 96 MiB volume of NovaOS's own format, two thirds full, two in three files
 deleted and a large file written into the holes, shrunk to 44 MiB
 (`$MFTMirr`, `$LogFile` and files move); from a disk cut to the new size
 it must mount, be checked with nothing to put right, hold every file byte
 for byte and pass `scripts/ntfs-check.py`; then the shrink is cut off at
 points through its writes and each disk must do the same at its old size
-or its new one. The devices suite's `shrink` boot
+or its new one. `tests/host/setup_install.c` (`test_setup_install.py`) runs
+all of the engine but its Windows half on a disk in memory: on an empty
+disk, beside Windows, shrinking Windows, over NovaOS with drive C: kept,
+and with the disk failing part way, when Windows' partitions and files must
+be whole each time. The devices suite's `shrink` boot
 (`tests/selftest/devices/shrink`) is the PC: an NVMe disk laid out as
 Windows Setup does (ESP, reserved, a 2400 MiB NTFS volume made by mkntfs
 whose 50 files lie past its middle, a 500 MiB recovery partition at the

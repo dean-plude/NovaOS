@@ -5,6 +5,7 @@
 #include "bootlog.h"
 #include "fat.h"
 #include "persist.h"
+#include "volumes.h"
 #include "setup.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
@@ -34,7 +35,7 @@ void BootLogAttach(BlockDev *d)
     if (g_dev || !SetupLiveFromUsb() || !d->removable) return;
     FatVol *v[8];
     bool blank;
-    int n = PersistFindVolumes(d, v, 8, &blank);
+    int n = DiskFatVolumes(d, v, 8, &blank);
     for (int i = 0; i < n; i++) {
         FatEntry e;
         UINT64 lba;

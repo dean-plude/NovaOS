@@ -238,7 +238,8 @@ it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
 For each program, **Get** downloads it to `C:\Downloads`, **Install** installs it (by
 running its setup program or Windows Installer package, or by unpacking
 its archive with 7-Zip), and **Open** starts it.  Installed programs also
-appear in Start.  In the Terminal, `store install <name>` does the same.
+appear in Start.  In the Terminal, `store install <name>` does the same,
+once you say Yes to the administrator prompt.
 When the App Store has a newer version of an installed program, its
 button says **Update** and its row says which version you have; **My
 apps** lists those first and the sidebar shows how many there are.
@@ -298,7 +299,8 @@ administrator** (ShellExecute's `runas`) asks the same way.
 
 Programs that are not elevated may read `C:\Windows`, `C:\Programs` and
 `HKEY_LOCAL_MACHINE` but not change them, as on Windows: only an
-installer or a program run as administrator writes there.  In the
+installer or a program run as administrator writes there.  The same goes
+for the Terminal's own `copy`, `del` and `mkdir`.  In the
 Terminal, `sudo <command>` runs a program as administrator in the same
 window after the same prompt, as Windows 11's `sudo` does.  Programs the
 App Store installs, and `.msi` packages opened from File Explorer (after

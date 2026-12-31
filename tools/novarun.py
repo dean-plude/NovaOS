@@ -289,6 +289,7 @@ class Nova:
         time.sleep(1)
         self.qmp.type('terminal\n')
         time.sleep(3)
+        self.wait_open('novaterminal.exe', '[TERMINAL] Open')
         self.sr.read_new()
         self.qmp.type('serial on\n')
         self.sr.wait('[TERM-DONE]', 30)

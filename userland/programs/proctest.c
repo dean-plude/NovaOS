@@ -4,11 +4,13 @@
  *   proctest            run the tests
  *   proctest touch F    (child) create file F
  *   proctest console    (child) exit with the number of processes on its console
+ *   proctest sleep      (child) sleep for 30 s
  *   proctest write H S  (child) write S to handle H (decimal), at its current position
  *
  * CREATE_SUSPENDED: the child does nothing until ResumeThread.
  * CREATE_NEW_CONSOLE: the child is alone on a console of its own (a
- * Terminal window that closes when it ends); without it, it shares ours.
+ * Terminal window that closes when it ends, and ends it when the Terminal
+ * is stopped); without it, it shares ours.
  * File positions: an inherited or duplicated handle shares the open file's
  * position, so parent and child writes follow each other.
  */
@@ -94,6 +96,27 @@ static void new_console(void)
     check(GetConsoleProcessList(ids, 8) == here, "our console is as it was");
 }
 
+/* The Terminal that shows a console ends: so do the programs on it, as when
+ * a Windows console window is closed */
+static void console_window_ends(void)
+{
+    PROCESS_INFORMATION pi;
+    if (!start("sleep", CREATE_NEW_CONSOLE, FALSE, 0, &pi)) { check(0, "CreateProcess(CREATE_NEW_CONSOLE) again"); return; }
+    HWND w = 0;
+    for (int i = 0; i < 100 && !(w = FindWindowA(0, g_self)); i++) Sleep(100);
+    check(w != 0, "the new console has a window with the program's name");
+    DWORD pid = 0;
+    HANDLE terminal = 0;
+    if (w && GetWindowThreadProcessId(w, &pid)) terminal = OpenProcess(0x0001 /* PROCESS_TERMINATE */, FALSE, pid);
+    check(terminal && pid != pi.dwProcessId, "the window is another process's");
+    check(WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT, "the program runs");
+    if (terminal) {
+        TerminateProcess(terminal, 1);
+        CloseHandle(terminal);
+        check((DWORD)finish(&pi) == 0xC000013A, "it ends when the window's process is stopped (STATUS_CONTROL_C_EXIT)");
+    } else { TerminateProcess(pi.hProcess, 1); finish(&pi); }
+}
+
 static HANDLE open_new(const char *f, BOOL inherit)
 {
     SECURITY_ATTRIBUTES sa = { sizeof(sa), 0, inherit };
@@ -175,6 +198,7 @@ int main(int argc, char **argv)
         printf("proctest: %s\n", "a console process");
         return (int)GetConsoleProcessList(ids, 16);
     }
+    if (argc >= 2 && !strcmp(argv[1], "sleep")) { Sleep(30000); return 0; }
     if (argc >= 4 && !strcmp(argv[1], "write")) {
         unsigned long long v = strtoull(argv[2], 0, 10);
         HANDLE h = v == 1 ? GetStdHandle(STD_OUTPUT_HANDLE) : (HANDLE)(ULONG_PTR)v;
@@ -184,6 +208,7 @@ int main(int argc, char **argv)
 
     suspended();
     new_console();
+    console_window_ends();
     positions();
     printf("proctest: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -189,8 +189,9 @@ connection point and takes 14,769 lines out.
     `devices`, `mem` and the like), `certutil.exe` and `tasklist.exe`.
     What the kernel alone knows it gives as text (`um_report.c`), and
     the certificates stay in it until the Wi-Fi sign-in moves (stage 2)
-11. Terminal, as the console host. The pseudo console it needs exists
-    (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
+11. Terminal, as the console host: `novaterminal.exe` on a pseudo console
+    (`novacon.h`), which `CreateProcess` opens too for a program that
+    asks for a console of its own. `libvterm` stays in the kernel for the
     consoles' cells until they move with it
 
 **Stage 2: the services.**

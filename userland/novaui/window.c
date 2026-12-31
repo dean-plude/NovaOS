@@ -18,7 +18,8 @@ typedef struct WND WND;
 #define TICK_MS     100
 #define OPEN_ID     0x4E55494Fu          /* WmActivateOpenWith's WM_COPYDATA: UTF-8 text */
 #define OPEN_TEXT_MAX   1024
-enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+#define WM_WAKE     (WM_USER + 1)
+enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_RUP = 6, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
 __declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
 
 static int g_open;                                         /* windows not yet destroyed */
@@ -90,6 +91,7 @@ static void key(HWND h, WND *w, WPARAM vk, LPARAM lp)
     if (!GetKeyboardState(ks)) memset(ks, 0, sizeof(ks));
     NuiKey k;
     memset(&k, 0, sizeof(k));
+    k.vk = (int)vk;
     k.scan = (int)(lp >> 16) & 0xFF;
     k.extended = (lp >> 24) & 1;
     k.shift = (ks[VK_SHIFT] & 0x80) != 0;
@@ -158,8 +160,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         key(h, w, wp, lp);
         return 0;
-    case WM_TIMER:
-        if (wp == TICK_TIMER && nui_tick(w)) InvalidateRect(h, NULL, FALSE);
+    case WM_SYSKEYDOWN:
+        if (!nui_wants_alt(w) || wp == VK_MENU || wp == VK_F4 || wp == VK_SPACE) break;
+        key(h, w, wp, lp);
+        return 0;
+    case WM_RBUTTONUP:
+        if (!nui_wants_right(w)) break;
+        mouse(h, w, M_RUP, lp);
+        return 0;
+    case WM_TIMER: case WM_WAKE:
+        if ((m == WM_WAKE || wp == TICK_TIMER) && nui_tick(w)) InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_COPYDATA: {
         const COPYDATASTRUCT *d = (const COPYDATASTRUCT *)lp;
@@ -249,6 +259,8 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
     SetTimer(h, TICK_TIMER, TICK_MS, NULL);
     return w;
 }
+
+void UiWake(void *hwnd) { if (hwnd) PostMessageW(hwnd, WM_WAKE, 0, 0); }
 
 void WmShow(WND *w) { ShowWindow(nui_hwnd(w), SW_SHOW); }
 void WmShowBehind(WND *w)

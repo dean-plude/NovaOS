@@ -12,6 +12,7 @@
 
 #define NOVA_BUILD_KERNEL32
 #include <winternl.h>
+#include <novacon.h>
 #include "k32.h"
 
 void *memcpy(void *d, const void *s, size_t n);
@@ -2028,7 +2029,6 @@ K32 BOOL WINAPI GetNumberOfConsoleMouseButtons(LPDWORD n) { *n = 2; return TRUE;
  * separate threads carrying its byte streams to and from the host's pipes.
  * ----------------------------------------------------------------------- */
 #define PSEUDO_MAGIC 0x4350594Eu
-enum { CON_PSEUDO_CREATE = 32, CON_PSEUDO_RESIZE, CON_PSEUDO_INPUT, CON_PSEUDO_OUTPUT, CON_PSEUDO_EOF };   /* (kernel/um/um_syscall.c) */
 
 typedef struct {
     DWORD magic;

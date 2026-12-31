@@ -108,8 +108,6 @@ typedef struct WND {
     bool       paint_lock_free; /* on_paint needs only the desktop lock (else it
                               * runs under the big kernel lock: smp.h, and the
                               * file-system lock) */
-    bool       paint_fs_free; /* on_paint reads no files, or takes the file-system
-                              * lock itself around what does (a built-in app's) */
     WndKeyFn   on_key;       /* key pressed while focused */
     bool       key_releases; /* on_key also gets releases (pressed = false) */
     bool       presents;     /* a program's: it redraws itself and says where

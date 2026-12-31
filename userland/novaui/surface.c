@@ -112,9 +112,13 @@ void nui_wheel(WND *w, int msg, int x_px, int y_px, int notches)
     nui_mouse(w, msg, x_px, y_px);
 }
 
+static int g_vk;
+UINT32 WmKeyCode(void) { return (UINT32)g_vk; }
+
 void nui_key(WND *w, const NuiKey *k)
 {
     if (!w->on_key) return;
+    g_vk = k->vk;
     KeyEvent e = { .scancode = (UINT8)k->scan, .extended = k->extended, .pressed = true, .shift = k->shift,
                    .ctrl = k->ctrl, .alt = k->alt, .altgr = k->altgr, .wch = k->wch };
     if (k->wch == '\r') e.wch = '\n';                      /* Enter, as the desktop's keys give it */
@@ -127,6 +131,8 @@ void  nui_open(WND *w, const char *what) { if (w->on_open) w->on_open(w, what); 
 void  nui_active(WND *w, int on)       { w->active = on != 0; }
 void  nui_scale(WND *w, int scale)     { w->scale = scale; idle(scale); }
 int   nui_wants_moves(const WND *w)    { return w->hover; }
+int   nui_wants_right(const WND *w)    { return w->rbutton; }
+int   nui_wants_alt(const WND *w)      { return w->alt_keys; }
 int   nui_glass(const WND *w)          { return w->glass ? (int)(w->bg | 1u << 24) : 0; }
 int   nui_scale_of(const WND *w)       { return w->scale; }
 void *nui_hwnd(const WND *w)           { return w->hwnd; }

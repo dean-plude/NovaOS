@@ -10,14 +10,20 @@
  * and prints what the App Store says: novastore/ask.h.  What becomes of an
  * install is the App Store's to say, in its window and as "[STORE] NAME:
  * ..." in the debug log.
+ *
+ * An administrator's App Store installs with that account's full rights, so
+ * for the commands that change programs UAC asks here first, as it does for
+ * Windows' winget.  A standard user's asks for an administrator itself.
  */
 #include <windows.h>
+#include <winternl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "novastore/ask.h"
 
 #define OPEN_ID 0x4E55494Fu                 /* novaui's WmActivateOpenWith */
+#define CTL_SHELL_OPEN 66                   /* kernel/um/um_gui.c: 1,024 bytes with what to open */
 
 static StoreAsk g_ask = { .magic = STORE_ASK_MAGIC };
 
@@ -27,35 +33,67 @@ static HWND window(void)
     return FindWindowW(L"NovaUI", t);
 }
 
+/* The desktop opens it, with the rights it gives the App Store */
 static HWND start(bool quiet)
+{
+    char what[1024] = "nova-app:store /quiet";
+    HWND h = NULL;
+    if (!quiet) what[14] = 0;
+    if (!NtNovaGuiCtl(0, CTL_SHELL_OPEN, 0, what)) return NULL;
+    for (int tries = 0; !(h = window()) && tries < 300; tries++) Sleep(100);
+    return h;
+}
+
+/* This is an administrator's program with a standard user's rights (UAC) */
+static bool limited(void)
+{
+    HANDLE t;
+    DWORD n, type = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return false;
+    if (!GetTokenInformation(t, TokenElevationType, &type, sizeof(type), &n)) type = 0;
+    CloseHandle(t);
+    return type == 3;                       /* TokenElevationTypeLimited */
+}
+
+/* The same command as administrator once UAC's prompt agrees, on this console */
+static int as_administrator(void)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    WCHAR cmd[] = L"novastore.exe /quiet", exe[MAX_PATH];
-    HWND h = NULL;
-    GetSystemDirectoryW(exe, MAX_PATH);
-    lstrcatW(exe, L"\\novastore.exe");
-    if (!quiet) cmd[13] = 0;
+    WCHAR exe[MAX_PATH];
+    DWORD code = 1;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return NULL;
-    while (!(h = window()) && WaitForSingleObject(pi.hProcess, 100) == WAIT_TIMEOUT) {}
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH) ||
+        !CreateProcessW(exe, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        printf("Could not ask for an administrator's rights.\n");
+        return 1;
+    }
+    if (NT_SUCCESS(NtNovaAccount(NOVA_ACCOUNT_ELEVATE, pi.hProcess, 0, 0, 0, 0))) {
+        ResumeThread(pi.hThread);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+        printf("The operation was canceled by the user.\n");
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    return h;
+    return (int)code;
 }
 
 int main(int argc, char **argv)
 {
     static const char *const alone[] = { "open", "close", "refresh", "updates", "update" };
     static const char *const named[] = { "install", "update", "remove" };
-    bool ok = false;
+    bool ok = false, change = false;
     for (int i = 0; i < 5; i++) ok |= argc == 2 && !_stricmp(argv[1], alone[i]);
-    for (int i = 0; i < 3; i++) ok |= argc > 2 && !_stricmp(argv[1], named[i]);
-    if (!ok) {
+    for (int i = 0; i < 3; i++) change |= argc > 2 && !_stricmp(argv[1], named[i]);
+    if (!ok && !change) {
         printf("Usage: store install|update|remove <program name> | store update | store open | store refresh | store updates | store close\n");
         return 1;
     }
+    if (change && limited()) return as_administrator();
     for (int i = 1; i < argc; i++) {        /* "store install Mesa 3D" */
         size_t n = strlen(g_ask.cmd);
         snprintf(g_ask.cmd + n, sizeof(g_ask.cmd) - n, "%s%s", i > 1 ? " " : "", argv[i]);
@@ -81,7 +119,7 @@ int main(int argc, char **argv)
         }
         if (!r) Sleep(100);
     }
-    /* (it answers only a program with at least its own rights) */
+    /* (an administrator's changes programs only for one with its own rights) */
     const char volatile *a = g_ask.answer;
     if (!*a) { printf("The App Store was opened by an administrator: run this with sudo.\n"); return 1; }
     printf("%s\n", g_ask.answer);

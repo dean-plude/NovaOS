@@ -105,8 +105,10 @@ asking to write.
 Who runs elevated without the person asking: the App Store and
 Settings, which the desktop starts with an administrator's own full token
 (`UmSpawnDetachedFull`), and so the App Store's installers and its 7-Zip
-unpacking; the Terminal's `store` command, which starts
-`System32\store.exe` the same way.  A standard user's App Store runs as
+unpacking.  `store.exe` in the Terminal has the user's own rights like any
+program there, so for a command that changes programs (`install`,
+`update NAME`, `remove`) it asks UAC for the administrator's, and the App
+Store does those only for a `store.exe` that has them.  A standard user's App Store runs as
 that user: it looks and downloads, and to install, update or remove it
 starts itself again through UAC's prompt.  What the App Store opens is
 started by the desktop, with the user's ordinary rights.  An `.msi` opened from File Explorer asks first (Windows'
@@ -125,7 +127,8 @@ folder in `C:\Programs` that users may change, as its installer's
 users-modify permission would make it (`FsecShareFolder`).  In the
 Terminal, `sudo <command>` asks and runs the command's program as
 administrator in the same window, as Windows 11's `sudo` in its inline
-mode; the self-tests that change the machine (`regtest`, the MSI,
+mode (a file command of the Terminal's own, such as `sudo copy`, goes to
+`cmd.exe` for that); the self-tests that change the machine (`regtest`, the MSI,
 service, printer, COM registration and driver tests, `reg add HKLM...`)
 are typed that way (`Test(elevated=True)` in `tools/selftest.py`) and the
 harness answers Yes, as one runs them on Windows.

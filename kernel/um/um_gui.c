@@ -462,8 +462,9 @@ static void gui_paint(WND *w)
 static UmProcess *active_process(void)
 {
     WND *w = WmActiveWindow();
-    if (w && w->on_paint == gui_paint && w->user) return ((GuiWin *)w->user)->proc;
-    return TerminalProgram(w);                  /* a console program while its Terminal is active */
+    if (!w || w->on_paint != gui_paint || !w->user) return NULL;
+    UmProcess *p = ((GuiWin *)w->user)->proc, *c = um_console_front(p);
+    return c ? c : p;                           /* a console program while its Terminal is active */
 }
 
 static UINT32 g_clip_pid;                       /* the process whose ClipCursor holds (0: none) */
@@ -1510,9 +1511,10 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 /* SHELL_OPEN: ptr = 1,024 bytes with a full path, UTF-8, NUL-terminated:
  * the desktop opens it as a double click on it does (a folder in File
  * Explorer, a document in its app, a program, a package, a shortcut's
- * target), or an "ms-settings:" name's page of Settings, as the user; so not for programs of low integrity (a
- * browser's sandbox).  hwnd and arg are 0.  Returns 1 if there is such
- * a file or folder */
+ * target); or an "ms-settings:" name's page of Settings, or "nova-app:"
+ * and an app's name (desktop.c, app_uri).  As the user, so not for programs
+ * of low integrity (a browser's sandbox).  hwnd and arg are 0.  Returns 1
+ * if there is such a file, folder or app */
 #define CTL_SHELL_OPEN     66
 /* 67: SETUP_CTL, the installer (fs/setupapi.h, um_setup.c)
  * 68: SYSTEM_CTL, what Settings asks (userland/include/novasys.h, um_system.c) */

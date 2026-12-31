@@ -15,6 +15,7 @@
 #include "../fs/reset.h"
 #include "../fs/update.h"
 #include "../hal/display.h"
+#include "../hal/serial.h"
 #include "../net/net.h"
 #include "../wm/desktop.h"
 #include "../apps/iconset.h"
@@ -156,6 +157,48 @@ static UINT64 cert(UINT64 ptr)
     return r;
 }
 
+/* How a process of the caller's ended */
+static UINT64 process_exit(UINT64 ptr)
+{
+    NovaSysExit q;
+    if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)ptr, sizeof(q)))) return 0;
+    if (!q.process) {
+        ksnprintf(q.why, sizeof(q.why), "%s", UmCurrent()->start_error);
+        return give(ptr, &q, sizeof(q));
+    }
+    UmObject *o = um_handle_object_limited(UmCurrent(), q.process, UO_PROCESS);
+    if (!o) return 0;
+    q.name[0] = q.why[0] = q.report[0] = '\0';
+    IrqState s = ob_lock();
+    const UmProcess *p = o->proc;
+    q.exited = o->signaled;
+    q.status = p ? p->exit_status : (UINT32)o->count;
+    if (p) {
+        ksnprintf(q.name, sizeof(q.name), "%s", p->name);
+        ksnprintf(q.why, sizeof(q.why), "%s", p->why);
+        ksnprintf(q.report, sizeof(q.report), "%s", p->crash_report);
+    }
+    ob_unlock(s);
+    um_ob_unref(o);
+    return give(ptr, &q, sizeof(q));
+}
+
+static UINT64 serial(UINT64 ptr)
+{
+    static volatile bool on;                                 /* one switch for every Terminal */
+    NovaSysSerial q;
+    char buf[512];
+    if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)ptr, sizeof(q)))) return 0;
+    if (q.op != NOVASYS_SERIAL_WRITE) { on = q.op == NOVASYS_SERIAL_ON; return 1; }
+    for (UINT32 at = 0; on && at < q.len;) {
+        UINT32 n = q.len - at < sizeof(buf) ? q.len - at : sizeof(buf);
+        if (!NT_SUCCESS(CopyFromUser(buf, (const void *)(uintptr_t)(q.text + at), n))) return 0;
+        kserial_write(buf, n);
+        at += n;
+    }
+    return 1;
+}
+
 UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
 {
     if (um_caller_integrity() < 0x2000) return 0;            /* (a sandboxed program) */
@@ -167,6 +210,8 @@ UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
     case SYSTEM_CTL_UPDATE_INSTALL: return UpdateInstall() ? 1 : 0;
     case SYSTEM_CTL_REPORT:         return UmSystemReport(ptr);
     case SYSTEM_CTL_CERT:           return cert(ptr);
+    case SYSTEM_CTL_EXIT:           return process_exit(ptr);
+    case SYSTEM_CTL_SERIAL:         return serial(ptr);
     case SYSTEM_CTL_RESET:          return um_caller_is_admin() && ResetRequest() ? 1 : 0;
     case SYSTEM_CTL_THEME: case SYSTEM_CTL_PICTURE: case SYSTEM_CTL_ICONSET: return personalize(op, ptr);
     }

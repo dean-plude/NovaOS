@@ -502,10 +502,17 @@ static int   g_open_n;
 
 static bool settings_uri(const char *path) { return !strncmp(path, "ms-settings:", 12); }
 
+/* "nova-app:calendar": an app by name, as from the Start menu, and
+ * "nova-app:store /quiet": the App Store behind the other windows, for its
+ * command (userland/programs/store.c) */
+#define STORE_QUIET "nova-app:store /quiet"
+static bool app_uri(const char *path, AppId *id) { return !strncmp(path, "nova-app:", 9) && AppByName(path + 9, id); }
+
 bool DesktopOpenPath(const char *path)
 {
     FsLock();
-    bool there = settings_uri(path) || RamfsResolve(NULL, path) != NULL;
+    AppId id;
+    bool there = settings_uri(path) || !strcmp(path, STORE_QUIET) || app_uri(path, &id) || RamfsResolve(NULL, path) != NULL;
     FsUnlock();
     size_t n = strlen(path) + 1;
     char *copy = there ? kmalloc(n) : NULL;
@@ -524,10 +531,14 @@ static void open_queued(void)
     if (!g_open_n) return;
     FsLock();
     for (int i = 0; i < g_open_n; i++) {
-        RamNode *f = settings_uri(g_open_q[i]) ? NULL : RamfsResolve(NULL, g_open_q[i]);
+        AppId id;
+        RamNode *f;
         if (settings_uri(g_open_q[i])) SettingsOpenUri(g_open_q[i]);
-        else if (f && f->dir) AppOpenFolder(f);
-        else if (f) AppOpenFile(f);
+        else if (!strcmp(g_open_q[i], STORE_QUIET)) AppOpenStoreQuiet();
+        else if (app_uri(g_open_q[i], &id)) AppLaunch(id);
+        else if (!(f = RamfsResolve(NULL, g_open_q[i]))) {}
+        else if (f->dir) AppOpenFolder(f);
+        else AppOpenFile(f);
         kfree(g_open_q[i]);
     }
     g_open_n = 0;

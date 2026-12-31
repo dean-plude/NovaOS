@@ -34,6 +34,8 @@ struct WND {
     bool (*on_tick)(WND *w);                  /* ten times a second: true to be drawn again */
     void (*on_close)(WND *w);                 /* the window is going: free `user` */
     void (*on_open)(WND *w, const char *what);   /* WmActivateOpenWith's text, from another start of the app */
+    bool  rbutton;                            /* on_mouse also gets WM_MOUSE_RUP */
+    bool  alt_keys;                           /* on_key also gets Alt with another key (not Alt+F4, Alt+Space), and F10 */
     void *hwnd;                               /* novaui's, from here on */
     GdiColor bg;
     int   scale;
@@ -54,6 +56,11 @@ void    WmDestroyWindow(WND *w);
 /* In on_mouse for WM_MOUSE_WHEEL and WM_MOUSE_HWHEEL: notches, + away from
  * the user or to the right */
 int     WmWheelDelta(void);
+/* In on_key: the key's Windows virtual-key code (VK_*) */
+UINT32  WmKeyCode(void);
+/* on_tick is called soon, once: from a thread of the app's that has news
+ * for it, which has only the window's hwnd.  Nothing if @hwnd is gone */
+void    UiWake(void *hwnd);
 /* Where the client area's top left is on the screen, logical */
 void    WmClientOrigin(const WND *w, int *x, int *y);
 /* An app with one window calls this first: if a window with this title is

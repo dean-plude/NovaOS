@@ -13,15 +13,13 @@
 #include <novanet.h>
 #include <novawlan.h>
 #include <novafw.h>
+#include "pc.h"
 
 typedef unsigned long long U64;
 
 /* This PC */
 void SysInfo(NovaSysInfo *out);                /* asked again at most once a second */
 bool SysIsAdmin(void);                         /* this program may change the machine */
-void SysCpuName(char *out, int cap);
-void SysUptime(char *out, int cap);            /* "1h 02m 05s" */
-void SysMemory(U64 *total, U64 *used);         /* bytes */
 void SysDisk(NovaSysDisk *out);
 bool SysReset(void);                           /* the next start resets this PC; false: nothing to reset, or not allowed */
 void SysRestart(void);

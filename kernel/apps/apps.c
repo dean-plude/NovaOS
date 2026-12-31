@@ -73,6 +73,7 @@ static const struct { AppId id; const char *exe; Start start; } g_system_apps[] 
     { APP_SETTINGS, "novasettings.exe", UmSpawnDetachedFull },   /* userland/programs/novasettings.c (changes what an administrator may) */
     { APP_STORE,    "novastore.exe", UmSpawnDetachedFull },      /* userland/programs/novastore.c (installs as an administrator) */
     { APP_TASKMGR,  "taskmgr.exe",  UmSpawnDetached },      /* userland/programs/taskmgr.c */
+    { APP_TERMINAL, "novaterminal.exe", UmSpawnDetached },  /* userland/programs/novaterminal.c */
 };
 #define N_SYSTEM_APPS (sizeof(g_system_apps) / sizeof(g_system_apps[0]))
 
@@ -82,13 +83,18 @@ static bool system_app_run(AppId id, const char *args, RamNode *cwd)
 {
     for (size_t i = 0; i < N_SYSTEM_APPS; i++) {
         if (g_system_apps[i].id != id) continue;
-        char path[RAMFS_PATH_MAX + 32], cmd[RAMFS_PATH_MAX + 32];
+        char path[RAMFS_PATH_MAX + 32];
         ksnprintf(path, sizeof(path), "\\Windows\\System32\\%s", g_system_apps[i].exe);
         RamNode *exe = RamfsResolve(NULL, path);
-        ksnprintf(cmd, sizeof(cmd), args && args[0] ? "%s %s" : "%s", g_system_apps[i].exe, args);
-        kprintf("[APPS] Starting %s\n", cmd);
-        if (!exe || !g_system_apps[i].start(exe, cmd, cwd ? cwd : exe->parent))
+        UINT32 cap = (UINT32)strlen(g_system_apps[i].exe) + 2 + (args ? (UINT32)strlen(args) : 0);
+        char *cmd = kmalloc(cap);
+        if (cmd) {
+            ksnprintf(cmd, cap, args && args[0] ? "%s %s" : "%s", g_system_apps[i].exe, args);
+            kprintf("[APPS] Starting %s\n", cmd);
+        }
+        if (!exe || !cmd || !g_system_apps[i].start(exe, cmd, cwd ? cwd : exe->parent))
             kprintf("[APPS] Cannot start %s: %s\n", AppGetInfo(id)->name, exe ? "out of memory" : "not installed");
+        kfree(cmd);
         return true;
     }
     return false;
@@ -102,6 +108,18 @@ static bool system_app_launch(AppId id, RamNode *file)
     RamfsPath(file, path, sizeof(path));
     ksnprintf(args, sizeof(args), "\"%s\"", path);
     return system_app_run(id, args, file->parent);
+}
+
+/* A Terminal in @cwd (NULL: the Documents folder) that runs @cmd (NULL: none)
+ * as if it had been typed there */
+void TerminalRun(const char *cmd, RamNode *cwd)
+{
+    if (!cwd || !cwd->dir) cwd = RamfsResolve(NULL, "\\Documents");
+    UINT32 cap = cmd ? (UINT32)strlen(cmd) + 6 : 0;
+    char *args = cap ? kmalloc(cap) : NULL;
+    if (args) ksnprintf(args, cap, "/run %s", cmd);
+    system_app_run(APP_TERMINAL, args, cwd ? cwd : RamfsRoot());
+    kfree(args);
 }
 
 /* An open Settings window takes the page over from the new process */
@@ -138,14 +156,16 @@ void AppLaunch(AppId id)
         WND *w = WmFindApp(id);
         if (w) { WmSetActive(w); return; }
     }
+    if (id == APP_TERMINAL) { TerminalRun(NULL, NULL); return; }
     if (system_app_launch(id, NULL)) return;
     switch (id) {
-    case APP_TERMINAL: TerminalOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
     default:           PlaceholderOpen(id); break;
     }
 }
+
+void AppOpenStoreQuiet(void) { system_app_run(APP_STORE, "/quiet", NULL); }
 
 void AppActivate(AppId id)
 {
@@ -625,50 +645,6 @@ UINT64 UiTicks(void) { return sched_ticks(); }
 
 /* (Free space on drives D:, ... comes from the volume's writer when there is one) */
 extern UINT64 RamfsDriveFree(const RamNode *n) __attribute__((weak));
-
-void AppDriveSpace(RamNode *n, UINT64 *total, UINT64 *free)
-{
-    *total = *free = 0;
-    while (n && n->parent) n = n->parent;
-    if (!n || n == RamfsRoot()) {                  /* drive C: lives in memory */
-        uint64_t t = 0, f = 0, u = 0;
-        pmm_stats(&t, &f, &u);
-        *total = t * 4096; *free = f * 4096;
-        return;
-    }
-    RamfsDriveInfo(n, NULL, NULL, total);
-    if (RamfsDriveFree) *free = RamfsDriveFree(n);
-}
-
-void AppCpuName(char *buf, int cap)
-{
-    if (!buf || cap <= 0) return;
-    buf[0] = '\0';
-    if (cpuid(0x80000000u, 0).eax < 0x80000004u) {
-        ksnprintf(buf, (size_t)cap, "x86-64 processor");
-        return;
-    }
-    char brand[49];
-    for (UINT32 i = 0; i < 3; i++) {
-        CpuidResult r = cpuid(0x80000002u + i, 0);
-        memcpy(brand + i * 16 + 0,  &r.eax, 4);
-        memcpy(brand + i * 16 + 4,  &r.ebx, 4);
-        memcpy(brand + i * 16 + 8,  &r.ecx, 4);
-        memcpy(brand + i * 16 + 12, &r.edx, 4);
-    }
-    brand[48] = '\0';
-    const char *p = brand;
-    while (*p == ' ') p++;                       /* brand is left-padded */
-    ksnprintf(buf, (size_t)cap, "%s", p);
-}
-
-void AppUptime(char *buf, int cap)
-{
-    UINT64 s = sched_ticks() / 100;
-    unsigned h = (unsigned)(s / 3600), m = (unsigned)((s / 60) % 60), sec = (unsigned)(s % 60);
-    if (h) ksnprintf(buf, (size_t)cap, "%uh %02um %02us", h, m, sec);
-    else   ksnprintf(buf, (size_t)cap, "%um %02us", m, sec);
-}
 
 /* -----------------------------------------------------------------------
  * Icons

@@ -27,6 +27,8 @@ enum {
     SYSTEM_CTL_ICONSET,        /* ptr = NOVASYS_PATH bytes, a folder of C:\Windows\Web\Icons ("": the built-in icons) */
     SYSTEM_CTL_REPORT,         /* ptr = NovaSysReport; NOVASYS_REPORT_* */
     SYSTEM_CTL_CERT,           /* ptr = NovaSysCert; 1 done, or 0 with its error */
+    SYSTEM_CTL_EXIT,           /* ptr = NovaSysExit: how a process ended; 1, or 0 if the handle is not a process's */
+    SYSTEM_CTL_SERIAL,         /* ptr = NovaSysSerial: the Terminal's text on the serial port; 1 */
 };
 
 #define NOVASYS_PATH  260
@@ -74,6 +76,25 @@ typedef struct {
     unsigned long long text;                 /* where the text goes: lines, each with its \n */
     unsigned int       cap, len;             /* the room there, and what came */
 } NovaSysReport;
+
+/* How the process @process (a handle) ended, in words the kernel has: the
+ * Terminal shows them under a program that crashed or was stopped.
+ * @process 0: @why says why the last program the caller tried did not start */
+typedef struct {
+    unsigned long long process;
+    unsigned int       exited, status;
+    char               name[64];             /* "hello.exe" */
+    char               why[96];              /* "crashed: ...", "stopped (Ctrl+C)", or "" if it ended by itself */
+    char               report[80];           /* the crash report's path, or "" */
+} NovaSysExit;
+
+/* "serial on" in a Terminal: every Terminal's text goes to the serial port
+ * too, for a test harness that drives it */
+enum { NOVASYS_SERIAL_OFF, NOVASYS_SERIAL_ON, NOVASYS_SERIAL_WRITE };   /* WRITE: nothing while it is off */
+typedef struct {
+    unsigned int       op, len;
+    unsigned long long text;
+} NovaSysSerial;
 
 /* The certificates HTTPS and the Wi-Fi sign-in trust and use (certutil.exe) */
 enum {

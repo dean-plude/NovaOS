@@ -31,7 +31,7 @@ bool AppByName(const char *name, AppId *out);
  * alone ("netsurf.exe" -> APP_NETSURF), or -1 for programs without a dock
  * entry.  A path outside System32 is never one of the system's own apps. */
 int  AppForProgram(const char *exe);
-/* Run a program found by UmFindProgram: GUI programs (PE subsystem 2)
+/* Run a program: GUI programs (PE subsystem 2)
  * on their own with no console window, by their full path; console
  * programs in a new Terminal window.  @cmdline (the Terminal's) includes
  * the program name. */
@@ -44,6 +44,9 @@ bool AppRunAppx(RamNode *pkg);
 /* Recently opened documents and folders (newest first), for the Start menu */
 void AppNoteRecentFile(RamNode *node);
 int  AppRecentFiles(RamNode **out, int max);
+
+/* The App Store behind the other windows, which keep the keyboard */
+void AppOpenStoreQuiet(void);
 
 /* Open specific content */
 void AppOpenFolder(RamNode *dir);    /* File Explorer */
@@ -76,24 +79,9 @@ GdiIcon *AppProgramIcon(const char *name);
 WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,
                      GdiColor client_bg);
 
-/* Format helpers */
-void AppDriveSpace(RamNode *n, UINT64 *total, UINT64 *free);   /* the size and free bytes of @n's drive */
-
-/* System information shared by Terminal and Settings */
-void AppCpuName(char *buf, int cap);                    /* CPUID brand string */
-void AppUptime(char *buf, int cap);                     /* "1h 02m 05s" */
-
 /* Implemented by the individual apps */
-void TerminalOpen(void);
-/* A new Terminal in @cwd (NULL: Documents) that runs @cmd as if typed */
+/* A new Terminal in @cwd (NULL: Documents) that runs @cmd (NULL: none) as if typed */
 void TerminalRun(const char *cmd, RamNode *cwd);
-/* CREATE_NEW_CONSOLE (see terminal.c) */
-struct UmConsole; struct UmProcess;
-int  TerminalConsoleNew(const char *title, RamNode *cwd, struct UmConsole **con);
-bool TerminalConsoleAdopt(int id, struct UmProcess *p);
-/* The program running in Terminal window @w (NULL: @w is not a Terminal,
- * or no program runs in it).  Desktop lock held. */
-struct UmProcess *TerminalProgram(WND *w);
 
 /* Shortcuts (.lnk files) */
 typedef struct {

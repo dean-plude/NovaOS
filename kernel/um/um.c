@@ -3088,32 +3088,6 @@ static void destroy(UmProcess *p)
     kfree(p);
 }
 
-RamNode *UmFindProgram(RamNode *cwd, const char *name)
-{
-    char buf[RAMFS_PATH_MAX];
-    bool has_ext = strchr(name, '.') != NULL;
-    const char *dirs[] = { NULL, "\\Programs", "\\Windows\\System32" };
-    bool path = strchr(name, '\\') || strchr(name, ':');
-    for (int d = 0; d < 3; d++) {
-        if (path && d) break;
-        for (int e = 0; e < 3; e++) {
-            if (e && has_ext) break;
-            ksnprintf(buf, sizeof(buf), "%s%s", name, e == 1 ? ".com" : e == 2 ? ".exe" : "");
-            RamNode *base = d ? RamfsResolve(NULL, dirs[d]) : cwd;
-            if (!base && d) continue;
-            RamNode *n = RamfsResolve(base, buf);
-            if (n && !n->dir) return n;
-        }
-    }
-    /* programs installed in a folder of their own: C:\Programs\NAME\NAME.exe */
-    if (!path && !has_ext && strlen(name) < 64) {
-        ksnprintf(buf, sizeof(buf), "\\Programs\\%s\\%s.exe", name, name);
-        RamNode *n = RamfsResolve(NULL, buf);
-        if (n && !n->dir) return n;
-    }
-    return NULL;
-}
-
 /* A 32-bit (WoW) or 64-bit address-space layout */
 void um_set_layout(UmProcess *p, bool wow)
 {
@@ -3205,7 +3179,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
         }
         p->token = e;
         um_ob_unref(old);
-        kprintf("[UM] %s runs as administrator (%s)\n", exe->name, elevate == UM_ELEVATE_ASK ? "sudo" : "its manifest asks to");
+        kprintf("[UM] %s runs as administrator (%s)\n", exe->name, elevate == UM_ELEVATE_ASK ? "the desktop asked" : "its manifest asks to");
     }
     /* NORMAL_PRIORITY_CLASS, or an IDLE or BELOW_NORMAL creator's class,
      * as on Windows (CreateProcess's *_PRIORITY_CLASS flags set it after) */
@@ -3375,14 +3349,18 @@ void um_exit_thread(UINT32 status)
         p->exit_status = p->kill_pending ? p->kill_status : status;
         p->exit_time = um_now_100ns();
         p->exited = true;
-        if (p->exit_ob) { p->exit_ob->signaled = true; um_ob_wake(p->exit_ob); }
     }
     bool last = p->exited && t->exit_code == status && p->live_threads == 0;
     UINT32 code = p->exit_status;
     ob_unlock(s);
     um_unlock_excl(&p->lock);
     um_thread_drop_token(t);
-    if (last) kprintf("[UM] %s (PID %u) exited with code %u (0x%x)\n", p->name, p->pid, code, code);
+    if (last) {                                  /* (logged before anyone waiting for it goes on) */
+        kprintf("[UM] %s (PID %u) exited with code %u (0x%x)\n", p->name, p->pid, code, code);
+        s = ob_lock();
+        if (p->exit_ob) { p->exit_ob->signaled = true; um_ob_wake(p->exit_ob); }
+        ob_unlock(s);
+    }
     sched_exit_current();
 }
 
@@ -3658,95 +3636,59 @@ void UmKill(UmProcess *p, UINT32 status)
     ob_unlock(s);
 }
 
-bool UmHasExited(UmProcess *p, UINT32 *status, char *why, int why_cap)
-{
-    if (!p->exited) return false;
-    if (status) *status = p->exit_status;
-    if (why && why_cap) ksnprintf(why, why_cap, "%s", p->why);
-    return true;
-}
-
-void UmRelease(UmProcess *p)
-{
-    if (!p) return;
-    if (!p->exited) UmKill(p, 1);
-    p->released = true;
-}
-
 /* -----------------------------------------------------------------------
  * Starting a program without holding up the desktop: the images are
- * mapped on a worker thread (which lets go of the desktop lock while it
- * copies), and the desktop polls for the result.  All fields change under
- * the desktop lock.
+ * mapped on a worker thread, which lets go of the desktop lock while it
+ * copies.  It has no console and runs on its own.
  * ----------------------------------------------------------------------- */
-struct UmSpawnJob {
+typedef struct {
     RamNode   *exe, *cwd;
-    UmConsole *con;
     char      *cmdline;
-    UmProcess *proc;
-    char       err[160];
-    bool       done, abandoned, detached;
     bool       service;                     /* in no account's sign-in (services.exe) */
     int        elevate;                     /* UM_ELEVATE_* */
-};
+} SpawnJob;
 
 static UINT32 g_services_pid;                /* services.exe, which runs as long as the PC does */
 static UINT64 g_services_end;                /* when it ended all the same; 0 it has not */
 
-static void spawn_free(UmSpawnJob *j)
+/* Called with the desktop lock held once; @j is freed */
+static void spawn_run(SpawnJob *j, bool yield)
 {
+    char err[160];
+    /* (services.exe: as administrator, nobody asked, as Windows' runs as
+     * the system; it writes the services' state in HKLM) */
+    UmProcess *p = um_spawn_image(j->exe, j->cwd, NULL, yield, j->service ? UM_ELEVATE_SILENT : j->elevate,
+                                  err, sizeof(err));
+    if (p && j->service) p->session = 0;
+    if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, err, sizeof(err));
+    if (p && j->service) g_services_pid = p->pid;
+    if (p) UmDetach(p);
+    else kprintf("[UM] Cannot start %s: %s\n", j->exe->name, err);
     RamfsUnpin(j->exe);
     RamfsUnref(j->cwd);
-    UmConsoleRelease(j->con);
     kfree(j->cmdline);
     kfree(j);
 }
 
-/* Called with the desktop lock held once */
-static void spawn_run(UmSpawnJob *j, bool yield)
-{
-    /* (services.exe: as administrator, nobody asked, as Windows' runs as
-     * the system; it writes the services' state in HKLM) */
-    UmProcess *p = um_spawn_image(j->exe, j->cwd, j->con, yield,
-                                  j->service ? UM_ELEVATE_SILENT : j->elevate,
-                                  j->err, sizeof(j->err));
-    if (p && j->service) p->session = 0;
-    if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, j->err, sizeof(j->err));
-    if (p && j->service) g_services_pid = p->pid;
-    j->proc = p;
-    j->done = true;
-}
-
 static void spawn_thread(void *arg)
 {
-    UmSpawnJob *j = arg;
     DesktopLock();
-    spawn_run(j, true);
-    if (j->detached) {                      /* runs on its own */
-        if (j->proc) UmDetach(j->proc);
-        else kprintf("[UM] Cannot start %s: %s\n", j->exe->name, j->err);
-        spawn_free(j);
-    } else if (j->abandoned) {              /* nobody is waiting any more */
-        UmRelease(j->proc);
-        spawn_free(j);
-    }
+    spawn_run(arg, true);
     DesktopUnlock();
 }
 
-static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con, bool detached, bool service,
-                               int elevate)
+/* False: out of memory */
+static bool spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, bool service, int elevate)
 {
-    UmSpawnJob *j = kzalloc(sizeof(*j));
-    if (!j) return NULL;
+    SpawnJob *j = kzalloc(sizeof(*j));
+    if (!j) return false;
     char *dos;
     exe = UmDosHost(exe, cmdline, &dos);
     if (dos) j->cmdline = dos;
     else if ((j->cmdline = kmalloc(strlen(cmdline) + 1))) strcpy(j->cmdline, cmdline);
-    if (!j->cmdline) { kfree(j); return NULL; }
+    if (!j->cmdline) { kfree(j); return false; }
     j->exe = exe;
     j->cwd = cwd ? cwd : RamfsRoot();
-    j->con = um_console_ref(con);
-    j->detached = detached;
     j->service = service;
     j->elevate = elevate;
     RamfsPin(exe);
@@ -3755,13 +3697,8 @@ static UmSpawnJob *spawn_start(RamNode *exe, const char *cmdline, RamNode *cwd, 
         DesktopLock();                      /* no thread: start it here */
         spawn_run(j, false);
         DesktopUnlock();
-        if (detached) {
-            if (j->proc) UmDetach(j->proc);
-            spawn_free(j);
-            return (UmSpawnJob *)1;         /* (UmSpawnDetached only tests it) */
-        }
     }
-    return j;
+    return true;
 }
 
 bool UmIsGuiProgram(RamNode *exe)
@@ -3769,44 +3706,29 @@ bool UmIsGuiProgram(RamNode *exe)
     return exe && !exe->dir && um_pe_subsystem(exe) == 2;
 }
 
-UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
-{
-    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_MANIFEST);
-}
-
-UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
-{
-    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_ASK);
-}
-
-UmSpawnJob *UmSpawnStartFull(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
-{
-    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_FULL);
-}
-
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_MANIFEST) != NULL;
+    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_MANIFEST);
 }
 
 bool UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_ASK) != NULL;
+    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_ASK);
 }
 
 bool UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_OWN) != NULL;
+    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_OWN);
 }
 
 bool UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, false, UM_ELEVATE_FULL) != NULL;
+    return spawn_start(exe, cmdline, cwd, false, UM_ELEVATE_FULL);
 }
 
 bool UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd)
 {
-    return spawn_start(exe, cmdline, cwd, NULL, true, true, UM_ELEVATE_MANIFEST) != NULL;
+    return spawn_start(exe, cmdline, cwd, true, UM_ELEVATE_MANIFEST);
 }
 
 bool UmServicesEnded(void)
@@ -3816,37 +3738,9 @@ bool UmServicesEnded(void)
     return true;
 }
 
-bool UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap)
-{
-    if (!j->done) return false;
-    *proc = j->proc;
-    if (err) { strncpy(err, j->err, (size_t)err_cap - 1); err[err_cap - 1] = '\0'; }
-    spawn_free(j);
-    return true;
-}
-
-void UmSpawnAbandon(UmSpawnJob *j)
-{
-    if (!j) return;
-    if (j->done) { UmRelease(j->proc); spawn_free(j); }
-    else j->abandoned = true;
-}
-
 void UmDetach(UmProcess *p)
 {
     if (p) p->released = true;          /* reclaimed by UmPoll once it exits */
-}
-
-/* A process made by CreateProcess is released when its process object
- * goes; holding that object keeps it */
-void UmHold(UmProcess *p)
-{
-    if (p && p->exit_ob) um_ob_ref(p->exit_ob);
-}
-
-void UmUnhold(UmProcess *p)
-{
-    if (p && p->exit_ob) um_ob_unref(p->exit_ob);
 }
 
 /* GetConsoleProcessList: the running processes attached to @c */
@@ -3865,7 +3759,6 @@ int um_console_pids(UmConsole *c, UINT32 *out, int max)
     return n;
 }
 
-UINT32      UmPid(const UmProcess *p)  { return p->pid; }
 const char *UmName(const UmProcess *p) { return p->name; }
 
 /* Free the kernel side of threads that have ended and are off the CPU */
@@ -4069,11 +3962,25 @@ int UmThreadList(UINT32 pid, UmThreadInfo *out, int max)
 /* Ctrl+C: every program on the console (a command interpreter and what it runs) */
 void UmKillConsole(UmConsole *con, UINT32 status)
 {
-    if (!con) return;
-    for (int i = 0; i < UM_MAX_PROCS; i++) {
+    for (int i = 0; con && i < UM_MAX_PROCS; i++) {
+        plock();                                 /* (it is not freed meanwhile) */
         UmProcess *p = g_procs[i];
         if (p && p->con == con && !p->exited) UmKill(p, status);
+        punlock();
     }
+}
+
+/* The program a Terminal window shows is the foreground process while the
+ * window is active, as on Windows: the first one started on its console */
+UmProcess *um_console_front(const UmProcess *host)
+{
+    UmProcess *first = NULL;
+    for (int i = 0; i < UM_MAX_PROCS; i++) {
+        UmProcess *p = g_procs[i];
+        if (p && p->con && !p->exited && um_console_host(p->con) == host->pid &&
+            (!first || p->create_time < first->create_time)) first = p;
+    }
+    return first;
 }
 
 /* Sign-out: every program running in @rid's sign-in is ended */
@@ -4093,11 +4000,3 @@ UINT32 UmCurrentSession(void)
     return p ? p->session : um_session_rid();
 }
 
-bool UmKillPid(UINT32 pid)
-{
-    for (int i = 0; i < UM_MAX_PROCS; i++) {
-        UmProcess *p = g_procs[i];
-        if (p && p->pid == pid && !p->exited) { UmKill(p, 1); return true; }
-    }
-    return false;
-}

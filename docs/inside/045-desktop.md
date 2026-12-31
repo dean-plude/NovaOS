@@ -22,8 +22,8 @@
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
     (`welcome.exe`), Settings (`novasettings.exe`), the App Store
-    (`novastore.exe`) and Install NovaOS (`novasetup.exe`) are programs of
-    their own on `novaui.dll`; the Terminal follows them out of the kernel
+    (`novastore.exe`), Install NovaOS (`novasetup.exe`) and the Terminal
+    (`novaterminal.exe`) are programs of their own on `novaui.dll`
     ([design/small-kernel.md](design/small-kernel.md)).
   - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
     table of pages (each with its name, icon, Windows' `ms-settings:`

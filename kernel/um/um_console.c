@@ -62,7 +62,6 @@ struct UmConsole {
     UmConInput      in[IN_RECS];
     UINT32          in_head, in_tail;
     volatile bool   in_eof;
-    volatile bool   waiting;                 /* a program is blocked reading */
     char            pend[4];                 /* UTF-8 bytes of a character a read could not fit */
     int             pend_n;
     volatile UINT32 in_mode, out_mode;       /* SetConsoleMode */
@@ -74,6 +73,8 @@ struct UmConsole {
     UmObject       *out_ob;                  /* a pseudo console's object (not referenced): signaled
                                                 while output waits to be read or the console has ended */
     volatile bool   out_ended;               /* ClosePseudoConsole: its reader stops */
+    volatile bool   unread;                  /* its pseudo console is gone: nobody reads the output any more */
+    volatile UINT32 host_pid;                /* NovaOS's Terminal showing it (CON_HOST_INFO), or 0 */
     char            vt_in[32];               /* a pseudo console's host: an unfinished key sequence */
     UINT8           vt_in_n;
     bool            vt_in_cr;                /* (its last byte was CR: a LF after it is not another Enter) */
@@ -327,7 +328,7 @@ static int screen_feed(UmConsole *c, UmConsoleScreen *s, const char *data, int l
 {
     bool active = s == &c->screen[c->active_screen];
     bool cr = !(c->out_mode & CON_NEWLINE_NO_RETURN);
-    bool pseudo = __atomic_load_n(&c->out_ob, __ATOMIC_ACQUIRE) != NULL;
+    bool pseudo = __atomic_load_n(&c->out_ob, __ATOMIC_ACQUIRE) != NULL && !c->host_pid;
     int from = 0, done = 0;
     for (int i = 0; i <= len; i++) {
         if (i < len && (data[i] != '\n' || !cr)) continue;
@@ -502,6 +503,7 @@ static int console_write_locked(UmConsole *c, const char *data, int len)
     int done = 0;
     while (done < len) {
         UINT32 used = c->out_head - c->out_tail;
+        if (c->unread) return len;                      /* (the cells have it; the window is gone) */
         if (used == OUT_SIZE) {                         /* full: let the Terminal drain */
             if (p && um_stopping()) break;
             out_changed(c);                             /* (a pseudo console's reader may be waiting) */
@@ -521,11 +523,16 @@ static int console_write_locked(UmConsole *c, const char *data, int len)
 /* @o (NULL: none) is signaled while output waits or the console has ended */
 void um_console_set_output_object(UmConsole *c, UmObject *o)
 {
+    c->unread = !o;                                 /* (first: a writer waiting for room holds the lock) */
     um_lock(&c->out_lock);
     __atomic_store_n(&c->out_ob, o, __ATOMIC_RELEASE);
     um_unlock(&c->out_lock);
     out_changed(c);
 }
+
+/* The process of NovaOS's Terminal that shows @c, or 0 (novacon.h) */
+void um_console_set_host(UmConsole *c, UINT32 pid) { c->host_pid = pid; }
+UINT32 um_console_host(const UmConsole *c)         { return c->host_pid; }
 
 void um_console_end_output(UmConsole *c)
 {
@@ -620,26 +627,6 @@ void UmConsoleKey(UmConsole *c, UINT16 vk, UINT16 scan, UINT16 ch, UINT32 ctrl, 
     r.key.ch     = ch;
     r.key.ctrl   = ctrl;
     UmConsolePushInput(c, &r, 1);
-}
-
-/* Terminal → program: text typed (a line in line mode).  "\r\n" or "\n"
- * is Enter. */
-void UmConsoleWrite(UmConsole *c, const char *data, int len)
-{
-    for (int i = 0; i < len; i++) {
-        UINT32 ch = (UINT8)data[i];
-        if (ch == '\r' && i + 1 < len && data[i + 1] == '\n') continue;
-        if (ch == '\n') ch = '\r';
-        else if (ch >= 0xC0 && i + 1 < len) {           /* UTF-8 */
-            int k = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
-            ch &= 0x3F >> k;
-            for (int j = 0; j < k && i + 1 < len; j++) ch = ch << 6 | ((UINT8)data[++i] & 0x3F);
-            if (ch >= 0x10000) ch = '?';
-        }
-        UINT16 vk = ch == '\r' ? 0x0D : ch == 8 ? 0x08 : ch == 9 ? 0x09 : ch == 0x1B ? 0x1B :
-                    (ch >= 'a' && ch <= 'z') ? (UINT16)(ch - 32) : (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == ' ' ? (UINT16)ch : 0;
-        UmConsoleKey(c, vk, 0, (UINT16)ch, 0, true);
-    }
 }
 
 void UmConsoleEof(UmConsole *c)
@@ -871,7 +858,6 @@ void UmConsolePseudoResize(UmConsole *c, int cols, int rows)
     um_unlock(&c->out_lock);
 }
 
-bool   UmConsoleWantsInput(UmConsole *c)  { return c->waiting; }
 UINT32 UmConsoleInputMode(UmConsole *c)   { return c->in_mode; }
 UINT32 UmConsoleOutputMode(UmConsole *c)  { return c->out_mode; }
 
@@ -955,21 +941,18 @@ int um_console_read(UmConsole *c, char *buf, int cap, UmProcess *p)
                 }
                 n = put_utf8(c, buf, n, cap, ch);
             }
-            c->waiting = false;
             in_changed(c);
             spin_unlock_irqrestore(&c->in_lock, s);
             return n;
         }
         if (c->in_eof) {
             c->in_eof = false;
-            c->waiting = false;
             in_changed(c);
             spin_unlock_irqrestore(&c->in_lock, s);
             return 0;
         }
         spin_unlock_irqrestore(&c->in_lock, s);
-        if (p && um_stopping()) { c->waiting = false; return -1; }
-        c->waiting = true;
+        if (p && um_stopping()) return -1;
         sched_wait();
     }
 }
@@ -990,7 +973,6 @@ int um_console_records(UmConsole *c, UmConInput *out, int max, bool remove, bool
         }
         spin_unlock_irqrestore(&c->in_lock, s);
         if (um_stopping()) return -1;
-        c->waiting = true;
         sched_wait();
     }
 }

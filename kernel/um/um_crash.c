@@ -179,11 +179,6 @@ void um_crash_report(UmProcess *p, const char *what, UINT32 status, UINT64 rip, 
     queue(q);
 }
 
-const char *UmCrashReport(const UmProcess *p)
-{
-    return p->crash_report;
-}
-
 /* -----------------------------------------------------------------------
  * A kernel crash
  * ----------------------------------------------------------------------- */

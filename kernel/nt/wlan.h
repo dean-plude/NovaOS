@@ -1,6 +1,6 @@
 /*
  * wlan.h — the Wi-Fi adapters NovaOS's WDI upper edge (kernel/nt/wdi.c)
- * drives, for the rest of the kernel: netsh wlan (kernel/apps/terminal.c)
+ * drives, for the rest of the kernel: netsh wlan (um_wlan.c)
  * lists them, scans with them and connects them; a connected one carries
  * the network stack's traffic (net.c's adapter, kernel/net/net.h)
  */

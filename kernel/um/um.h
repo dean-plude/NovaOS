@@ -10,11 +10,11 @@
  * A process has threads, a private page table (upper half shared with the
  * kernel), a handle table (files on C:, console, synchronization objects,
  * threads, sockets, windows) and a console that carries its standard
- * input/output to a Terminal window.
+ * input/output to the program that shows it (the Terminal).
  *
- * Lifetime: the spawner holds a reference until UmRelease(); the process
- * struct is freed once it has exited, its thread is off the CPU, and it is
- * released.  UmPoll() (desktop thread) does the reclaiming.
+ * Lifetime: the process struct is freed once it has exited, its threads are
+ * off the CPU, and whoever started it has let go of it (UmDetach).  UmPoll()
+ * (desktop thread) does the reclaiming.
  */
 
 #pragma once
@@ -40,29 +40,10 @@ void UmGuiDisplayChanged(int w, int h);
 void UmGuiDpiChanged(void);            /* a monitor's DPI changed: WM_NOVA_DPI to every window */
 void UmGuiDevicesChanged(UINT32 after);   /* devices came or went (events after seq @after): WM_DEVICECHANGE to every window */
 
-/* Find a program by name: a path, or a bare name searched in @cwd,
- * C:\Programs and C:\Windows\System32 (".com", then ".exe", added if
- * missing, as cmd's PATHEXT has them), then as C:\Programs\NAME\NAME.exe. */
-RamNode   *UmFindProgram(RamNode *cwd, const char *name);
-
 /* Start @exe with command line @cmdline (UTF-8/ASCII), current directory
- * @cwd, standard handles on @con (NULL: output is discarded and input is
- * at end of file), without waiting (from the desktop thread, under the
- * desktop lock): the program is mapped on a worker thread.  Poll with
- * UmSpawnPoll until it returns true (then *proc is the process, or NULL
- * with @err set; the job is gone); UmSpawnAbandon gives up on it (the
- * process is ended if it started).  NULL if out of memory. */
-typedef struct UmSpawnJob UmSpawnJob;
-UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
-/* ... run as administrator once UAC's prompt agrees (the Terminal's sudo,
- * as Windows 11's sudo runs a command in the same window) */
-UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
-/* ... with an administrator's own full token, unasked; a standard user's as it is */
-UmSpawnJob *UmSpawnStartFull(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
-bool        UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap);
-void        UmSpawnAbandon(UmSpawnJob *j);
-/* Start a program to run on its own (UmSpawnStart, then UmDetach) without waiting
- * for it to load; a failure is logged.  False if out of memory. */
+ * @cwd and no console, to run on its own, without waiting for it to load
+ * (from the desktop thread, under the desktop lock): a worker thread maps
+ * it; a failure is logged.  False if out of memory. */
 bool        UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as administrator once UAC's prompt agrees (an .msi opened from the desktop) */
 bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *cwd);
@@ -89,21 +70,9 @@ RamNode    *UmDosHost(RamNode *exe, const char *cmdline, char **host_cmd);
 bool        UmIsGuiProgram(RamNode *exe);
 /* Ask the process to end with @status (it stops at its next kernel exit). */
 void       UmKill(UmProcess *p, UINT32 status);
-/* True once the process has exited; *status gets its exit code and
- * @why (may be NULL) a description for abnormal ends (crash, killed). */
-bool       UmHasExited(UmProcess *p, UINT32 *status, char *why, int why_cap);
-/* The spawner is done with the process (kill it first if still running). */
-void       UmRelease(UmProcess *p);
 /* Let the process run on its own (started from the desktop, no console):
  * it is reclaimed when it exits. */
 void       UmDetach(UmProcess *p);
-/* Keep a process made by CreateProcess after its creator closes its
- * handles (the Terminal window of a CREATE_NEW_CONSOLE program) */
-void       UmHold(UmProcess *p);
-void       UmUnhold(UmProcess *p);
-
-UINT32      UmPid(const UmProcess *p);
-
 /* The image cache (um.c): the modules whose pages are kept for the next
  * process that loads them, their size, and the loads that took them */
 void        um_image_cache_stats(UINT32 *files, UINT64 *bytes, UINT64 *reused);
@@ -124,8 +93,6 @@ typedef struct {
     UINT32 tid; UINT64 cpu_time, start; UINT8 priority, base_priority, state;   /* state: ThreadState */
 } UmThreadInfo;
 int  UmThreadList(UINT32 pid, UmThreadInfo *out, int max);
-/* taskkill: false if no running process has @pid. */
-bool UmKillPid(UINT32 pid);
 /* Fast user switching: a process runs in the sign-in of the account it
  * started under (its creator's, or the screen's when the desktop starts
  * it; services in none).  The caller's (the screen's for a kernel thread),
@@ -176,12 +143,8 @@ void       UmVtermWrite(struct VTerm *vt, char *pend, UINT8 *pend_n, const char 
 void       UmConsoleRelease(UmConsole *c);
 /* Drain program output (Terminal side).  Returns bytes copied. */
 int        UmConsoleRead(UmConsole *c, char *buf, int cap);
-/* Queue keyboard input for the program (a line including "\r\n"). */
-void       UmConsoleWrite(UmConsole *c, const char *data, int len);
 /* End of input (Ctrl+Z): the program's next read returns 0 bytes. */
 void       UmConsoleEof(UmConsole *c);
-/* A program is waiting for keyboard input right now. */
-bool       UmConsoleWantsInput(UmConsole *c);
 /* Raw input: queue records / one key press (@ch: its character or 0) */
 int        UmConsolePushInput(UmConsole *c, const UmConInput *recs, int n);
 void       UmConsoleKey(UmConsole *c, UINT16 vk, UINT16 scan, UINT16 ch, UINT32 ctrl, bool down);
@@ -325,7 +288,6 @@ void UmFault(UINT32 status, UINT64 rip, UINT64 addr) __attribute__((noreturn));
 void UmFaultAt(UINT32 status, UINT64 rip, UINT64 addr, UINT64 sp) __attribute__((noreturn));
 /* Crash reports in C:\NovaOS\Crashes (um_crash.c) */
 #define UM_CRASH_PATH 80
-const char *UmCrashReport(const UmProcess *p);   /* the crashed program's report ("" if none) */
 void UmCrashPoll(void);                 /* write the reports waiting (desktop thread, from UmPoll) */
 void UmCrashKernel(void);               /* a kernel fault is halting this CPU: save its report on the disk */
 void UmCrashKernelFound(const char *text, UINT32 len);   /* at boot: the last start's kernel crash report */

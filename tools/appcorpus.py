@@ -1553,6 +1553,7 @@ def reopen_terminal(nova):
     time.sleep(1)
     nova.qmp.type('terminal\n')
     time.sleep(3)
+    nova.wait_open('novaterminal.exe', '[TERMINAL] Open', 20)
     out = nova.sr.read_new()
     nova.qmp.type('serial on\n')
     more, _ = nova.sr.wait('[TERM-DONE]', 30)

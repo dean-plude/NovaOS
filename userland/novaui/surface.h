@@ -8,7 +8,7 @@
 struct WND;
 
 typedef struct {
-    int scan, extended, shift, ctrl, alt, altgr;
+    int vk, scan, extended, shift, ctrl, alt, altgr;
     unsigned short wch;                  /* the character typed, or 0 */
 } NuiKey;
 
@@ -31,6 +31,8 @@ void  nui_open(struct WND *w, const char *what);
 void  nui_active(struct WND *w, int on);
 void  nui_scale(struct WND *w, int scale);
 int   nui_wants_moves(const struct WND *w);
+int   nui_wants_right(const struct WND *w);
+int   nui_wants_alt(const struct WND *w);
 void *nui_hwnd(const struct WND *w);
 
 /* window.c, called by surface.c */

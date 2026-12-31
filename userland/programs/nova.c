@@ -1,6 +1,7 @@
 /*
  * nova.exe: NovaOS's own commands, the ones Windows has no program for
  *
+ *   nova sysinfo | uptime        this PC in eight lines; how long it has been on
  *   nova mem                     memory, and what drive C: takes of it
  *   nova devices                 the PCI devices and the driver each one has
  *   nova dmesg                   the end of the kernel's log
@@ -25,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "nova/install.h"
+#include "novasettings/pc.h"
 
 #define NEEDS_ADMIN     "The requested operation requires elevation: run it with sudo."
 #define CTL_SHELL_OPEN  66                          /* kernel/um/um_gui.c: 1,024 bytes with what to open */
@@ -203,11 +205,59 @@ static int systemreset(int argc, char **argv)
     return 1;
 }
 
+static int uptime(void)
+{
+    char up[32];
+    SysUptime(up, sizeof(up));
+    printf("Up %s\n", up);
+    return 0;
+}
+
+/* A four-pane "window" beside the details, in the Terminal's accent */
+static int sysinfo(void)
+{
+    char user[64] = "user", pc[64] = "pc", cpu[64], up[32], b[8][96];
+    DWORD un = sizeof(user), pn = sizeof(pc), mode;
+    NovaSysInfo info;
+    SYSTEM_INFO si;
+    DEVMODEA dm;
+    unsigned long long total, used;
+    GetUserNameA(user, &un);
+    GetComputerNameA(pc, &pn);
+    memset(&info, 0, sizeof(info));
+    NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_INFO, &info);
+    GetSystemInfo(&si);
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm);
+    int w = GetSystemMetrics(SM_CXSCREEN);              /* (this program is not DPI aware: at 100%) */
+    SysCpuName(cpu, sizeof(cpu));
+    SysUptime(up, sizeof(up));
+    SysMemory(&total, &used);
+    int n = snprintf(b[0], 96, "%s@%s", _strlwr(user), _strlwr(pc));
+    memset(b[1], '-', 95);
+    b[1][n < 95 ? n : 95] = 0;
+    snprintf(b[2], 96, "OS:      NovaOS %s x86_64", info.version);
+    snprintf(b[3], 96, "Kernel:  Nova (NT-compatible), SMP %s, %lu CPU%s", si.dwNumberOfProcessors > 1 ? "on" : "off",
+             si.dwNumberOfProcessors, si.dwNumberOfProcessors == 1 ? "" : "s");
+    snprintf(b[4], 96, "Uptime:  %s", up);
+    snprintf(b[5], 96, "Display: %lux%lu @ %lu%%", dm.dmPelsWidth, dm.dmPelsHeight, w ? dm.dmPelsWidth * 100 / (DWORD)w : 100);
+    snprintf(b[6], 96, "CPU:     %s", cpu);
+    snprintf(b[7], 96, "Memory:  %llu MB / %llu MB", used >> 20, total >> 20);
+    BOOL colour = GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
+    for (int i = 0; i < 8; i++) {
+        BOOL pane = i == 1 || i == 2 || i == 4 || i == 5;
+        printf("%s%s%s%s\n", colour ? "\x1b[96m" : "", pane ? "  ######  ######    " : "                    ",
+               colour ? "\x1b[0m" : "", b[i]);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || is(argv[1], "/?") || is(argv[1], "help")) {
         puts("Usage: nova <command>\n"
-             "  mem  devices  dmesg  crashes [last]  vol  sync\n"
+             "  sysinfo  uptime  mem  devices  dmesg  crashes [last]  vol  sync\n"
              "  update [check | install | open | channel [<url> | default]]\n"
              "  install [disk [/beside | /shrink | /reinstall]]\n"
              "  systemreset /keep\n"
@@ -217,6 +267,8 @@ int main(int argc, char **argv)
     }
     argc--;
     argv++;
+    if (is(argv[0], "uptime")) return uptime();
+    if (is(argv[0], "sysinfo") || is(argv[0], "neofetch")) return sysinfo();
     if (is(argv[0], "crashes")) return crashes(argc > 1 && is(argv[1], "last"));
     if (is(argv[0], "update")) return update(argc, argv);
     if (is(argv[0], "install")) return NovaInstall(argc, argv);

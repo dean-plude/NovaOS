@@ -201,8 +201,8 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
     (`welcome.exe`), Settings (`novasettings.exe`), the App Store
-    (`novastore.exe`) and Install NovaOS (`novasetup.exe`) are programs of
-    their own on `novaui.dll`; the Terminal follows them out of the kernel
+    (`novastore.exe`), Install NovaOS (`novasetup.exe`) and the Terminal
+    (`novaterminal.exe`) are programs of their own on `novaui.dll`
     ([design/small-kernel.md](design/small-kernel.md)).
   - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
     table of pages (each with its name, icon, Windows' `ms-settings:`
@@ -383,8 +383,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     state as Windows lays them out, and Windows' fix-up of misaligned SSE
     moves.
   - Consoles: screen buffers on libvterm, and pseudo consoles (ConPTY) for
-    terminal hosts running `cmd.exe`. GUI programs start without a console
-    window.
+    terminal hosts running `cmd.exe`; the Terminal is one, and shows the
+    console a program asks for with `CREATE_NEW_CONSOLE`. GUI programs start
+    without a console window.
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs
     and calls between processes; drag and drop; a shared clipboard; `.lnk`
     shortcuts; Windows Installer packages.

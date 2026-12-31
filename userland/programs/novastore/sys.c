@@ -440,12 +440,14 @@ bool SysCommand(const char *what, SysAsker *who, char *cmd, int cap)
     SIZE_T got = 0;
     GetSystemDirectoryW(sys, MAX_PATH);
     wcscat(sys, L"\\store.exe");
-    bool ok = QueryFullProcessImageNameW(p, 0, exe, &n) && !_wcsicmp(exe, sys) && (!SysIsAdmin() || elevated(p)) &&
+    bool may = !SysIsAdmin() || elevated(p);         /* change programs, with this one's rights */
+    bool ok = QueryFullProcessImageNameW(p, 0, exe, &n) && !_wcsicmp(exe, sys) &&
               ReadProcessMemory(p, (LPCVOID)(ULONG_PTR)who->at, &ask, sizeof(ask), &got) && got == sizeof(ask) &&
               ask.magic == STORE_ASK_MAGIC;
     CloseHandle(p);
     if (!ok) return false;
     ask.cmd[sizeof(ask.cmd) - 1] = 0;
+    if (!may && strchr(ask.cmd, ' ')) return false;  /* "install NAME": the ones about a program */
     snprintf(cmd, (size_t)cap, "%s", ask.cmd);
     return true;
 }

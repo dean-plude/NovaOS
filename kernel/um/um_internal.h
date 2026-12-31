@@ -333,6 +333,7 @@ struct UmProcess {
     UINT32          kill_status;
     UINT32          exit_status;
     char            why[96];    /* crash/kill description */
+    char            start_error[96];               /* why the last program it tried to start did not (SYSTEM_CTL_EXIT) */
     char            crash_report[UM_CRASH_PATH];   /* where its crash report goes (um_crash.c), or "" */
     bool            released;   /* spawner is done with it */
     UmObject       *exit_ob;    /* UO_PROCESS object of a program-created process (not referenced) */
@@ -434,6 +435,9 @@ void       um_console_set_mode(UmConsole *c, bool input, UINT32 mode);
 UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *result);
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
+void       um_console_set_host(UmConsole *c, UINT32 pid);
+UINT32     um_console_host(const UmConsole *c);
+UmProcess *um_console_front(const UmProcess *host);     /* the program in @host's Terminal window, or NULL (desktop thread) */
 int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data, int len);
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);

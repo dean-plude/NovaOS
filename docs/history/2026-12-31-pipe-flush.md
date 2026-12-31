@@ -22,3 +22,6 @@
   already, so an interrupt at that moment changed it (as `wdmtest` saw).
 - The Terminal copies whole lines to the serial port (`serial on`), so the
   kernel's own lines no longer land in the middle of a program's line.
+- The Terminal opens with 25 rows, a console's usual number, instead of 23:
+  it grew to 25 when a program first drew on the whole screen, which could
+  come between the program's measuring the screen and drawing.

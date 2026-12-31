@@ -1112,7 +1112,9 @@ int main(void)
 {
     char title[256];
     Term *t = calloc(1, sizeof(*t));
-    WND *w = t ? WmOpen("Terminal", 760, 440, T_BG) : NULL;
+    /* (25 rows from the start: a program that measured the screen first and
+     * then drew on it saw it grow in between, screen_min_size) */
+    WND *w = t ? WmOpen("Terminal", 760, 25 * T_LINE_H + 2 * T_PAD, T_BG) : NULL;
     if (!w) return 1;
     t->w        = w;
     w->user     = t;

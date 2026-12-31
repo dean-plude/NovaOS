@@ -169,7 +169,7 @@ int main(int argc, char **argv)
         free(body); return 0;
     }
     StoreCatalog *c = store_catalog_parse(body, len);
-    if (argc == 3 && !strcmp(argv[2], "updates")) {       /* My apps: the record, Update and its line */
+    if (argc == 3 && !strcmp(argv[2], "updates")) {       /* My apps: the record, Update and its line; the Updates page */
         assert(c); g_store_catalog = c; downloads_present = true;
         Store s = {0}; s.dl = s.unpack_i = s.detail = s.remove_i = -1;
         char key[200], line[96];
@@ -188,6 +188,8 @@ int main(int argc, char **argv)
             status_line(&s, i, line, sizeof(line));
             printf(" old=%d button=%d line=%s", app_update(a, NULL, 0), row_button(&s, i), line);
             printf(" updates=%d", updates_count());
+            s.page = PG_UPDATES; printf(" listed=%d", on_page(&s, a));   /* the Updates page lists it */
+            s.page = PG_HOME;
             um_registry_delete_tree(key);
             printf(" removed=%d\n", installed_version(a, v, sizeof(v)));
         }

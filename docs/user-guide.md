@@ -175,7 +175,7 @@ Keyboard shortcuts:
 |---|---|
 | **File Explorer** | Shows This PC (every drive and its free space) and the folders Documents, Downloads, Pictures, Personal, Projects and Windows.  Double-click a program (`.exe`) to run it, a Windows Installer package (`.msi`) to install it, a picture (`.png`, `.ico`, `.cur`) to see it in Photos, a shortcut (`.lnk`) to open its target, and anything else to read it in Notepad.  Ctrl+C, Ctrl+X and Ctrl+V copy and move files, also to and from Windows programs; Delete deletes. |
 | **Terminal** | The command line (below). |
-| **Settings** | System, Bluetooth & devices (the radio, paired devices, and searching for, pairing and removing devices), Display (resolution, scale, several monitors), Sound (output and input devices and their volumes), Personalization (theme, wallpaper picture and icon set, and adding wallpapers and icon sets), Apps (the installed app packages, and uninstalling one), Storage, Network, Wi-Fi (the networks in range; joining one with its password), Firewall (the network's Public or Private type, each profile on or off, the rules), Accounts, Time & language, Printers, and About.  **Find a setting** at the top of the sidebar (or Ctrl+F) narrows the pages to those that match; Up and Down go through them, Enter opens one.  A page taller than the window scrolls (wheel, scroll bar, Page Up and Page Down), and in a narrow window the sidebar shows only the pages' icons.  `start ms-settings:display` (any of Windows' `ms-settings:` names NovaOS has a page for) or `settings wifi` in the Terminal opens a page directly. |
+| **Settings** | System, Bluetooth & devices (the radio, paired devices, and searching for, pairing and removing devices), Display (resolution, scale, several monitors), Sound (output and input devices and their volumes), Personalization (theme, wallpaper picture and icon set, and adding wallpapers and icon sets), Apps (the installed app packages, and uninstalling one), Storage, Network, Wi-Fi (the networks in range; joining one with its password), Firewall (the network's Public or Private type, each profile on or off, the rules), Accounts, Time & language, Printers, NovaOS Update (checking for, installing and restarting into a newer NovaOS), and About.  **Find a setting** at the top of the sidebar (or Ctrl+F) narrows the pages to those that match; Up and Down go through them, Enter opens one.  A page taller than the window scrolls (wheel, scroll bar, Page Up and Page Down), and in a narrow window the sidebar shows only the pages' icons.  `start ms-settings:display` (any of Windows' `ms-settings:` names NovaOS has a page for) or `settings wifi` in the Terminal opens a page directly. |
 | **Firefox** | Mozilla's Firefox 157 for Windows, unmodified and built into NovaOS as its web browser. |
 | **App Store** | Downloads and installs open-source Windows programs (see [Installing programs](#installing-programs)), and updates NovaOS. |
 | **Task Manager** | Ctrl+Shift+Esc, or right-click Start.  **Processes** lists the open apps and the background processes with their CPU, memory and status; select one (click it, or type its name) and press **End task** or Delete to end it.  **Performance** graphs the last minute of each logical processor, memory, disk and Ethernet.  **Details** shows every process with its PID, user, CPU time, threads, handles and priority, and **Services** the Windows services and their state.  Ctrl+Tab moves between the views; click a column heading to sort by it. |
@@ -232,7 +232,7 @@ NovaOS in last night's tests, then shelves of games and everyday apps
 that work.  The sidebar has a search box (just start typing; Esc clears
 it), the categories (Games, Photo and design, Music and video, Office,
 Internet, Developer tools, Utilities), **My apps** (what is installed, with its updates),
-**Updates** (NovaOS itself) and **Experimental**.  A click
+**Updates** (the installed apps with a newer version, each with **Update**) and **Experimental**.  A click
 on a program opens its page: its rating, when it was last tested, what
 it is and how it does on NovaOS; **Back**, Esc or Backspace returns.
 For each program, **Get** downloads it to `C:\Downloads`, **Install** installs it (by
@@ -620,11 +620,12 @@ printers.
 
 ## Updating NovaOS
 
-An installed NovaOS updates itself.  The App Store's **Updates** page (or
-`update` in the Terminal) checks for a newer version; **Update** downloads
-and checks it, and **Restart** starts it.  If the new version fails to
-start, the next start goes back to the old one and the Updates page says
-so.  NovaOS running live from the ISO or a USB stick does not update;
+An installed NovaOS updates itself.  **Settings > NovaOS Update** (or
+`update` in the Terminal) checks for a newer version; **Download and
+install** downloads and checks it, and **Restart now** starts it.  If the
+new version fails to start, the next start goes back to the old one and
+the NovaOS Update page says so.  (The App Store's **Updates** page is for
+apps from the App Store.)  NovaOS running live from the ISO or a USB stick does not update;
 download a newer ISO instead.  [updates.md](updates.md) has the details,
 including how to follow the `latest` builds instead of releases.
 

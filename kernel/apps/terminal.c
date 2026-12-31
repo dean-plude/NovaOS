@@ -247,7 +247,7 @@ static void cmd_help(Term *t)
         "  store open          open the App Store window\n"
         "  store refresh       update the JSON app catalog\n"
         "  store close         close the App Store window\n"
-        "  store updates       open the App Store's updates for NovaOS\n"
+        "  store updates       open the App Store's app updates\n"
         "  winget search|install|list|upgrade|uninstall  the Windows Package Manager\n"
         "  sudo <command>      run a program as administrator (UAC asks first)\n"
         "  mem  uptime  date  time  ver  whoami  sysinfo  dmesg\n"
@@ -258,6 +258,7 @@ static void cmd_help(Term *t)
         "  install [disk] [/fat]  install NovaOS on a disk (no disk: list them)\n"
         "  update [install]    check for a newer NovaOS (and install it)\n"
         "  update channel [url]  where updates come from\n"
+        "  update open         open Settings' NovaOS Update page\n"
         "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts)\n"
         "  watchdog [test]     the hardware watchdog NovaOS uses (test: let it reset the PC)\n"
         "  ipconfig [/all]     show the network configuration (sudo ipconfig /release6, /renew6: the DHCPv6 lease)\n"
@@ -886,8 +887,13 @@ static void cmd_update(Term *t, int argc, char **argv)
         tprintf(t, "Update channel: %s", ch);
         return;
     }
+    if (is(sub, "open")) {                        /* Settings' NovaOS Update page */
+        SettingsOpenPage(SETTINGS_UPDATE);
+        tprint(t, "Opened Settings' NovaOS Update page.");
+        return;
+    }
     if (!is(sub, "check") && !is(sub, "install")) {
-        terr(t, "Usage: update [check | install | channel [<url> | default]]");
+        terr(t, "Usage: update [check | install | open | channel [<url> | default]]");
         return;
     }
     if (UpdateBootNotice()[0]) tprint(t, UpdateBootNotice());
@@ -1699,7 +1705,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
         if (argc == 2 && is(argv[1], "close")) tprint(t, StoreClose());
         else if (argc == 2 && is(argv[1], "open")) { StoreOpen(); tprint(t, "Opened the App Store."); }
         else if (argc == 2 && is(argv[1], "refresh")) tprint(t, StoreRefresh());
-        else if (argc == 2 && is(argv[1], "updates")) { StoreShowUpdates(); tprint(t, "Opened the App Store's updates."); }
+        else if (argc == 2 && is(argv[1], "updates")) { StoreShowUpdates(); tprint(t, "Opened the App Store's app updates."); }
         else if (argc == 2 && is(argv[1], "update")) tprint(t, StoreUpdate(""));
         else if (argc < 3 || (!is(argv[1], "install") && !is(argv[1], "update") && !is(argv[1], "remove")))
             terr(t, "Usage: store install|update|remove <program name> | store update | store open | store refresh | store updates | store close");

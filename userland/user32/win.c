@@ -668,13 +668,21 @@ static void clamp_client(Wnd *w)
     if (w->client.bottom < w->client.top) w->client.bottom = w->client.top;
 }
 
+/* A class' name as other processes ask for it (CTL_WINDOWS): FNV-1a, in any case */
+static UINT32 class_hash(LPCWSTR s)
+{
+    UINT32 h = 2166136261u;
+    for (; *s; s++) h = (h ^ (UINT32)(*s >= 'A' && *s <= 'Z' ? *s + 32 : *s)) * 16777619u;
+    return h ? h : 1;
+}
+
 /* Tell the kernel a desktop window's client area, for other processes'
  * GetClientRect (CTL_FOREIGN) */
 static void publish_client(Wnd *w)
 {
     if (!w->kid || w->parent) return;
-    INT32 uc[4] = { w->client.left - w->rect.left, w->client.top - w->rect.top,
-                    w->client.right - w->client.left, w->client.bottom - w->client.top };
+    INT32 uc[5] = { w->client.left - w->rect.left, w->client.top - w->rect.top,
+                    w->client.right - w->client.left, w->client.bottom - w->client.top, w->cls ? (INT32)class_hash(w->cls->name) : 0 };
     NtNovaGuiCtl(w->kid, CTL_SET_HWND, (ULONG_PTR)w->h, uc);
     if (w->back != w->kback) {                              /* (another process's GetDC writes it with the bitmap) */
         UINT64 bk[2] = { (UINT64)(ULONG_PTR)w->back, (UINT64)w->stride };
@@ -1740,6 +1748,7 @@ void top_activated(Wnd *w, int active)
 
 USERAPI BOOL SetForegroundWindow(HWND h)
 {
+    if (!W_quiet(h) && hwnd_foreign(h)) return NtNovaGuiCtl(0, CTL_FOREGROUND, (ULONG_PTR)h, NULL) != 0;
     Wnd *w = W(h);
     if (!w) return FALSE;
     w = top_of(w);
@@ -1973,9 +1982,20 @@ USERAPI HWND FindWindowExW(HWND hp, HWND after, LPCWSTR cls, LPCWSTR title)
 {
     Wnd *p = hp && hp != HWND_MESSAGE ? W(hp) : desktop();
     if (!p) return 0;
+    BOOL theirs = after && hwnd_foreign(after);
     Wnd *c = after ? W_quiet(after) : NULL;
     c = c ? c->next : p->child;
-    for (; c; c = c->next) if (class_matches(c, cls) && text_matches(c, title)) return c->h;
+    for (; c && !theirs; c = c->next) if (class_matches(c, cls) && text_matches(c, title)) return c->h;
+    if (p != desktop() || hp == HWND_MESSAGE || (cls && (ULONG_PTR)cls < 0x10000)) return 0;
+    /* then the other processes' windows on the desktop */
+    UINT32 list[64];
+    int n = (int)NtNovaGuiCtl(0, CTL_WINDOWS, cls ? class_hash(cls) : 0, list);
+    for (int i = 0; i < n; i++) {
+        HWND h = (HWND)(ULONG_PTR)list[i];
+        WCHAR text[256];
+        if (theirs) { theirs = h != after; continue; }
+        if (!title || (x_get_text(h, text, 256) >= 0 && !wcsncmp(text, title, 255))) return h;
+    }
     return 0;
 }
 

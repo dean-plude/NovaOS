@@ -19,7 +19,6 @@
 #include "../ke/timezone.h"
 #include "../ke/scheduler.h"
 #include "../net/net.h"
-#include "../nt/wlan.h"
 #include "../drivers/usb.h"
 #include "../drivers/virtio_input.h"
 #include "../drivers/hda.h"
@@ -61,27 +60,12 @@ static void mirror(const char *s, int n)
     if (g_mirror && n > 0) kserial_write(s, (size_t)n);
 }
 
-/* A network command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_PING, JOB_LOOKUP, JOB_FETCH, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
-               JOB_SETTINGS_CHECK } JobKind;
-enum { PH_RESOLVE, PH_SEND, PH_WAIT, PH_SLEEP, PH_FETCH };
+/* A command in progress (advanced by term_tick) */
+typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_SETTINGS_CHECK } JobKind;
 
 typedef struct {
     JobKind kind;
-    int     phase;
-    NetOp  *op;
-    char    host[128], path[NET_URL_MAX];
-    UINT16  port;
-    NetIp   addr;
-    int     family;            /* -4 / -6: only that address family (0: either) */
-    int     count, sent, got, rtt_min, rtt_max, rtt_sum;
-    UINT16  seq;
-    UINT64  wake;              /* ticks */
-    bool    save;              /* wget: save the body; curl: print it */
-    bool    https;
-    int     redirects;
-    char    urls[8][256];      /* curl/wget: several URLs, fetched in turn */
-    int     nurls, cur;
+    char    path[256];         /* the step shown last */
     UmProcess *proc;           /* JOB_PROC: a Windows program in this console */
     UmSpawnJob *starting;      /* JOB_PROC: being loaded (proc is NULL until then) */
     UmConsole *con;
@@ -276,8 +260,8 @@ static void cmd_help(Term *t)
         "  update channel [url]  where updates come from\n"
         "  systemreset /keep   reset this PC: remove apps and settings, keep your files (restarts)\n"
         "  watchdog [test]     the hardware watchdog NovaOS uses (test: let it reset the PC)\n"
-        "  ipconfig [/all]     show the network configuration (/release6, /renew6: the DHCPv6 lease)\n"
-        "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand (or dhcp)\n"
+        "  ipconfig [/all]     show the network configuration (sudo ipconfig /release6, /renew6: the DHCPv6 lease)\n"
+        "  netsh interface ipv4 set address|dnsservers ...  set the address or DNS by hand or by dhcp (with sudo)\n"
         "  netsh wlan show interfaces | networks [mode=bssid]  the Wi-Fi adapters, the networks in range\n"
         "  netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] | disconnect  join a Wi-Fi network (user=: WPA2/WPA3-Enterprise,\n"
         "                      user= without key=: with that user's certificate, EAP-TLS), or leave it\n"
@@ -285,7 +269,7 @@ static void cmd_help(Term *t)
         "  ping [-4|-6] <host> [-n N]  test a connection (ICMP echo)\n"
         "  nslookup <host>     look up a host name (DNS)\n"
         "  wget <url> [url...] download web pages to C:\\Downloads\n"
-        "  curl <url> [url...] fetch web pages and print them (-4/-6: IPv4/IPv6 only)\n"
+        "  curl <url> [url...] fetch web pages and print them (curl --help)\n"
         "  certutil            list trusted root certificates\n"
         "  tasklist            list running programs\n"
         "  crashes [last]      list the crash reports; show the newest one\n"
@@ -661,7 +645,6 @@ static void cmd_start(Term *t, int argc, char **argv)
 /* -----------------------------------------------------------------------
  * Network commands
  * ----------------------------------------------------------------------- */
-static void ip_str(UINT32 ip, char *buf) { NetFormatIp(ip, buf, 16); }
 
 /* devices: every PCI function found at boot and the driver that took it,
  * so a new machine shows at once what NovaOS runs on it and what it lacks
@@ -754,443 +737,6 @@ static void cmd_hwcheck(Term *t, const char *a1, const char *a2)
     tprintf(t, "hwcheck: %s, %d failed", failed ? "done" : "all passed", failed < 0 ? 1 : failed);
 }
 
-static const char *life_str(UINT32 s, char *buf, int cap)
-{
-    if (s == 0xFFFFFFFFu) return "infinite";
-    ksnprintf(buf, cap, "%u s", (unsigned)s);
-    return buf;
-}
-
-/* ipconfig [/all | /release6 | /renew6]: the adapter as Windows' ipconfig
- * shows it; /all adds the DHCPv6 client's IAID, DUID, server and lease
- * and the DNS suffix search list; /release6 and /renew6 release or renew
- * the DHCPv6 lease first */
-static void cmd_ipconfig(Term *t, const char *a1)
-{
-    bool all = a1 && (is(a1, "/all") || is(a1, "-all"));
-    if (a1 && (is(a1, "/release6") || is(a1, "-release6"))) {
-        int r = NetDhcp6Release();
-        tprint(t, r > 0 ? "Released the DHCPv6 lease (the server confirmed)." :
-                  r == 0 ? "Released the DHCPv6 lease (no answer from the server)." :
-                           "The adapter Ethernet has no DHCPv6 lease to release.");
-    } else if (a1 && (is(a1, "/renew6") || is(a1, "-renew6"))) {
-        if (NetDhcp6Renew()) tprint(t, "Renewed the DHCPv6 lease.");
-        else terr(t, "An error occurred while renewing interface Ethernet : no DHCPv6 server answered.");
-    } else if (a1 && !all) {
-        terr(t, "Usage: ipconfig [/all | /release6 | /renew6]");
-        return;
-    }
-    NetStatus st;
-    NetGetStatus(&st);
-    tprint(t, WlanCarriesNet() ? "Wireless LAN adapter Wi-Fi:\n" : "Ethernet adapter Ethernet:\n");
-    if (st.dns_suffix[0]) {                                  /* (the first name of the search list) */
-        char first[128];
-        strncpy(first, st.dns_suffix, sizeof(first) - 1);
-        first[sizeof(first) - 1] = '\0';
-        char *c = strchr(first, ',');
-        if (c) *c = '\0';
-        tprintf(t, "   Connection-specific DNS Suffix  . : %s", first);
-    }
-    tprintf(t, "   Description . . . . : %s", st.adapter);
-    if (!st.present) return;
-    tprintf(t, "   Physical Address. . : %02x-%02x-%02x-%02x-%02x-%02x",
-            st.mac[0], st.mac[1], st.mac[2], st.mac[3], st.mac[4], st.mac[5]);
-    if (!st.link) { tprint(t, "   Media State . . . . : Media disconnected"); return; }
-    for (int i = 0; i < st.ip6_count; i++) {                 /* (as Windows: IPv6 first) */
-        NetIp x = { .v6 = true };
-        memcpy(x.a, st.ip6[i], 16);
-        char a6[48];
-        NetFormatAddr(&x, a6, sizeof(a6));
-        bool ll = st.ip6[i][0] == 0xFE && (st.ip6[i][1] & 0xC0) == 0x80;
-        if (ll) tprintf(t, "   Link-local IPv6 Address : %s%%%u%s", a6, (unsigned)st.if_index,
-                        st.ip6_preferred[i] ? "" : " (tentative)");
-        else    tprintf(t, "   IPv6 Address. . . . : %s%s%s", a6, st.ip6_preferred[i] ? "" : " (tentative)",
-                        all && st.ip6_dhcp[i] ? " (DHCPv6)" : "");
-    }
-    if (!st.configured) tprint(t, "   IPv4 Address. . . . : (waiting for DHCP)");
-    else {
-        char a[16], m[16], g[16];
-        ip_str(st.ip, a); ip_str(st.mask, m); ip_str(st.gw, g);
-        tprintf(t, "   IPv4 Address. . . . : %s", a);
-        tprintf(t, "   Subnet Mask . . . . : %s", m);
-        tprintf(t, "   Default Gateway . . : %s", g);
-    }
-    bool first = true;
-    for (int i = 0; i < 3; i++) {
-        NetIp *d = &st.dns_all[i];
-        static const UINT8 zero[16];
-        if (!memcmp(d->a, zero, 16)) continue;
-        char ds[48];
-        NetFormatAddr(d, ds, sizeof(ds));
-        tprintf(t, first ? "   DNS Servers . . . . : %s" : "                         %s", ds);
-        first = false;
-    }
-    if (!all) return;
-    if (st.dhcp6_duid_len) {
-        char duid[64];
-        int n = 0;
-        for (int i = 0; i < st.dhcp6_duid_len && n < (int)sizeof(duid) - 3; i++)
-            n += ksnprintf(duid + n, sizeof(duid) - n, i ? "-%02X" : "%02X", st.dhcp6_duid[i]);
-        tprintf(t, "   DHCPv6 IAID . . . . : %u", (unsigned)st.dhcp6_iaid);
-        tprintf(t, "   DHCPv6 Client DUID. : %s", duid);
-    }
-    if (st.dhcp6) {
-        NetIp x = { .v6 = true };
-        memcpy(x.a, st.dhcp6_server, 16);
-        char sv[48], v[16], t1[16], t2[16];
-        NetFormatAddr(&x, sv, sizeof(sv));
-        tprintf(t, "   DHCPv6 Server . . . : %s", sv);
-        UINT32 left = st.dhcp6_valid == 0xFFFFFFFFu ? 0xFFFFFFFFu : st.dhcp6_valid > st.dhcp6_age ? st.dhcp6_valid - st.dhcp6_age : 0;
-        tprintf(t, "   DHCPv6 Lease. . . . : %s left (renews at %s, rebinds at %s)",
-                life_str(left, v, sizeof(v)), life_str(st.dhcp6_t1, t1, sizeof(t1)), life_str(st.dhcp6_t2, t2, sizeof(t2)));
-    }
-    if (st.dns_suffix[0]) {
-        char list[128];
-        strncpy(list, st.dns_suffix, sizeof(list) - 1);
-        list[sizeof(list) - 1] = '\0';
-        bool head = true;
-        for (char *n = list; n && *n; ) {
-            char *c = strchr(n, ',');
-            if (c) *c++ = '\0';
-            tprintf(t, head ? "   DNS Suffix Search List. : %s" : "                             %s", n);
-            head = false;
-            n = c;
-        }
-    }
-}
-
-/* netsh interface ipv4 set address|dnsservers, add dnsservers, show config:
- * the manual settings Settings > Network edits (net.h NetSetConfig) */
-static const char *netsh_value(char *a, const char *key)
-{
-    char *eq = strchr(a, '=');
-    if (!eq) return NULL;
-    *eq = '\0';
-    if (!is(a, key)) { *eq = '='; return NULL; }
-    char *v = eq + 1;
-    size_t n = strlen(v);
-    if (n >= 2 && v[0] == '"' && v[n - 1] == '"') { v[n - 1] = '\0'; v++; }
-    return v;
-}
-
-static void netsh_show(Term *t)
-{
-    NetStatus st;
-    NetConfig c;
-    NetGetStatus(&st);
-    NetGetConfig(&c);
-    char a[16], m[16], g[16];
-    tprint(t, "\nConfiguration for interface \"Ethernet\"");
-    tprintf(t, "    DHCP enabled:                         %s", c.manual_ip ? "No" : "Yes");
-    if (st.configured) {
-        ip_str(st.ip, a); ip_str(st.mask, m); ip_str(st.gw, g);
-        tprintf(t, "    IP Address:                           %s", a);
-        tprintf(t, "    Subnet Mask:                          %s", m);
-        if (st.gw) tprintf(t, "    Default Gateway:                      %s", g);
-    }
-    bool first = true;
-    for (int i = 0; i < 2; i++) {
-        if (!st.dns[i]) continue;
-        ip_str(st.dns[i], a);
-        if (first) tprintf(t, "    %s%s", c.manual_dns ? "Statically Configured DNS Servers:    " :
-                                                       "DNS servers configured through DHCP:  ", a);
-        else tprintf(t, "                                          %s", a);
-        first = false;
-    }
-    if (first) tprintf(t, "    %sNone", c.manual_dns || c.manual_ip ? "Statically Configured DNS Servers:    " :
-                                                                      "DNS servers configured through DHCP:  ");
-}
-
-/* netsh wlan show interfaces | networks [mode=bssid]: the Wi-Fi adapters
- * NovaOS's WDI upper edge drives (nt/wlan.h, nt/wdi.c); networks scans
- * first (in the background: JOB_WLAN), where Windows lists its last
- * background scan */
-static void wlan_name(int i, char *out, size_t n)
-{
-    if (i) ksnprintf(out, n, "Wi-Fi %d", i + 1);
-    else ksnprintf(out, n, "Wi-Fi");
-}
-
-static void wlan_interfaces(Term *t)
-{
-    int n = WlanCount();
-    if (!n) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    tprintf(t, "\nThere %s %d interface%s on the system:", n == 1 ? "is" : "are", n, n == 1 ? "" : "s");
-    for (int i = 0; i < n; i++) {
-        WlanInfo w;
-        if (!WlanGetInfo(i, &w)) continue;
-        char name[16];
-        wlan_name(i, name, sizeof(name));
-        tprint(t, "");
-        tprintf(t, "    Name                   : %s", name);
-        tprintf(t, "    Description            : %s", w.description);
-        tprintf(t, "    Physical address       : %02x:%02x:%02x:%02x:%02x:%02x", w.mac[0], w.mac[1], w.mac[2],
-                w.mac[3], w.mac[4], w.mac[5]);
-        tprintf(t, "    Interface type         : Primary");
-        tprintf(t, "    State                  : %s", w.connected ? "connected" : w.port ? "disconnected" : "not ready");
-        if (w.connected) {
-            WlanBss *b = &w.bss;
-            tprintf(t, "    SSID                   : %s", b->ssid);
-            tprintf(t, "    AP BSSID               : %02x:%02x:%02x:%02x:%02x:%02x", b->bssid[0], b->bssid[1],
-                    b->bssid[2], b->bssid[3], b->bssid[4], b->bssid[5]);
-            tprintf(t, "    Band                   : %s", b->band == 2 ? "5 GHz" : b->band == 5 ? "6 GHz" : "2.4 GHz");
-            tprintf(t, "    Channel                : %u", b->channel);
-            tprintf(t, "    Network type           : Infrastructure");
-            tprintf(t, "    Radio type             : %s", b->radio);
-            tprintf(t, "    Authentication         : %s", b->auth);
-            tprintf(t, "    Cipher                 : %s", b->cipher);
-            tprintf(t, "    Signal                 : %u%% ", b->quality);
-            tprintf(t, "    Frames sent/received   : %llu/%llu", (unsigned long long)w.tx_frames,
-                    (unsigned long long)w.rx_frames);
-        }
-        tprintf(t, "    Radio status           : Hardware %s", w.hw_radio ? "On" : "Off");
-        tprintf(t, "                             Software %s", w.sw_radio ? "On" : "Off");
-        tprintf(t, "    Driver                 : %s (firmware %s)", w.service, w.firmware[0] ? w.firmware : "unknown");
-    }
-}
-
-static WlanBss g_wlan_bss[WLAN_MAX_BSS];
-
-/* The scan's networks (one per SSID, its access points under it), as netsh lists them */
-static void wlan_networks(Term *t, int adapter, bool bssid, int n, UINT32 status)
-{
-    char name[16];
-    wlan_name(adapter, name, sizeof(name));
-    tprint(t, "");
-    tprintf(t, "Interface name : %s", name);
-    if (n < 0) { tprintf(t, "The scan failed (0x%08x).", status); return; }
-    bool shown[WLAN_MAX_BSS] = { 0 };
-    int nets = 0;
-    for (int i = 0; i < n; i++) {
-        bool dup = false;
-        for (int k = 0; k < i && !dup; k++) dup = !strcmp(g_wlan_bss[k].ssid, g_wlan_bss[i].ssid);
-        nets += !dup;
-    }
-    tprintf(t, "There %s %d network%s currently visible.", nets == 1 ? "is" : "are", nets, nets == 1 ? "" : "s");
-    int net = 0;
-    for (int i = 0; i < n; i++) {
-        if (shown[i]) continue;
-        WlanBss *b = &g_wlan_bss[i];
-        tprint(t, "");
-        tprintf(t, "SSID %d : %s", ++net, b->ssid);
-        tprintf(t, "    Network type            : Infrastructure");
-        tprintf(t, "    Authentication          : %s", b->auth);
-        tprintf(t, "    Encryption              : %s", b->cipher);
-        int ap = 0;
-        for (int k = i; k < n; k++) {
-            WlanBss *c = &g_wlan_bss[k];
-            if (shown[k] || strcmp(c->ssid, b->ssid)) continue;
-            shown[k] = true;
-            if (!bssid) continue;
-            tprintf(t, "    BSSID %d                 : %02x:%02x:%02x:%02x:%02x:%02x", ++ap, c->bssid[0], c->bssid[1],
-                    c->bssid[2], c->bssid[3], c->bssid[4], c->bssid[5]);
-            tprintf(t, "         Signal             : %u%%  ", c->quality);
-            tprintf(t, "         Radio type         : %s", c->radio);
-            tprintf(t, "         Band               : %s", c->band == 2 ? "5 GHz" : c->band == 5 ? "6 GHz" : "2.4 GHz");
-            tprintf(t, "         Channel            : %u", c->channel);
-        }
-    }
-}
-
-/* The adapter an interface=NAME argument names (-1 if none has it) */
-static int wlan_adapter(const char *v)
-{
-    int n = WlanCount();
-    for (int a = 0; a < n; a++) {
-        char name[16];
-        wlan_name(a, name, sizeof(name));
-        if (is(v, name)) return a;
-    }
-    return -1;
-}
-
-/* netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi] |
- * disconnect [interface=Wi-Fi]: in the background (JOB_WLAN_CONNECT).
- * There are no profiles yet (Windows' netsh connects to a saved profile):
- * name is the network's SSID, and a WPA2-Personal network's passphrase
- * or a WPA3-Personal network's password comes with key=, NovaOS's own
- * addition, used for that connection only; a WPA2- or WPA3-Enterprise network's
- * user name comes with user= and its password with key= (PEAP,
- * MS-CHAPv2: the server's certificate must be from a trusted root), or
- * without key= it signs in with that user's certificate from the personal
- * store (EAP-TLS; certutil -importpfx), the newest one without user= */
-static void cmd_netsh_wlan_connect(Term *t, int argc, char **argv, bool connect)
-{
-    static const char usage[] = "Usage: netsh wlan connect [name=]SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi]\n"
-                                "       netsh wlan disconnect [interface=Wi-Fi]";
-    const char *ssid = NULL, *key = NULL, *user = NULL;
-    int adapter = 0;
-    for (int i = 3; i < argc; i++) {
-        const char *v;
-        if ((v = netsh_value(argv[i], "interface"))) {
-            if ((adapter = wlan_adapter(v)) < 0) { tprint(t, "There is no such wireless interface on the system."); return; }
-        } else if (connect && ((v = netsh_value(argv[i], "name")) || (v = netsh_value(argv[i], "ssid")))) ssid = v;
-        else if (connect && (v = netsh_value(argv[i], "key"))) key = v;
-        else if (connect && ((v = netsh_value(argv[i], "user")) || (v = netsh_value(argv[i], "username")))) user = v;
-        else if (connect && !strchr(argv[i], '=') && !ssid) ssid = argv[i];
-        else { terr(t, usage); return; }
-    }
-    if (connect && !ssid) { terr(t, usage); return; }
-    if (!WlanCount()) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    if (key && strlen(key) > (user ? 127u : 64u)) {
-        terr(t, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal digits; a WPA3 password 8 to 63 characters.");
-        return;
-    }
-    if (!WlanConnectStartAs(adapter, connect ? ssid : NULL, key, user)) { terr(t, "The wireless adapter is busy; try again."); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_WLAN_CONNECT;
-    j->count = connect;
-    j->cur = adapter;
-    strncpy(j->path, connect ? ssid : "", sizeof(j->path) - 1);
-}
-
-static void wlan_connect_done(Term *t, int adapter, bool connect, const char *ssid, int r, UINT32 st)
-{
-    char name[16];
-    wlan_name(adapter, name, sizeof(name));
-    switch (r) {
-    case WLAN_OK:
-        if (connect) tprint(t, "Connection request was completed successfully.");
-        else tprintf(t, "Disconnection request was completed successfully for interface \"%s\".", name);
-        break;
-    case WLAN_NO_NETWORK:   tprintf(t, "The network \"%s\" is not available to connect.", ssid); break;
-    case WLAN_NEEDS_KEY:    tprintf(t, "The network \"%s\" is secured: give its passphrase with key=PASSPHRASE.", ssid);
-                            break;
-    case WLAN_BAD_KEY:      tprintf(t, "The network security key isn't correct: \"%s\" did not accept it.", ssid); break;
-    case WLAN_NEEDS_USER:   tprintf(t, "The network \"%s\" is an Enterprise network: sign in with user=NAME key=PASSWORD, or "
-                                    "import a certificate with certutil -importpfx.", ssid); break;
-    case WLAN_NO_CERT:      tprintf(t, "There is no certificate for that user in the personal store: import one with "
-                                    "certutil -importpfx FILE, or sign in to \"%s\" with key=PASSWORD.", ssid); break;
-    case WLAN_CERT_REFUSED: tprintf(t, "The sign-in server of \"%s\" did not accept the certificate.", ssid); break;
-    case WLAN_UNTRUSTED:    tprintf(t, "The sign-in server of \"%s\" has a certificate from a root that is not trusted; "
-                                    "trust its CA with certutil -addstore root FILE.", ssid); break;
-    case WLAN_KEY_FORMAT:   tprint(t, "A WPA2 passphrase is 8 to 63 characters, or 64 hexadecimal digits; a WPA3 "
-                                   "password 8 to 63 characters."); break;
-    case WLAN_UNSUPPORTED:  tprintf(t, "The network \"%s\" uses security NovaOS does not support yet (WPA2- and "
-                                    "WPA3-Personal and WPA2- and WPA3-Enterprise with CCMP connect; WPA, WEP and "
-                                    "WPA3-Enterprise 192-bit do not).", ssid); break;
-    case WLAN_NOT_CONNECTED: tprintf(t, "The interface \"%s\" is not connected.", name); break;
-    case WLAN_NO_ADAPTER:   tprint(t, "The wireless interface is not ready."); break;
-    default:                tprintf(t, "The %s request failed (0x%08x).", connect ? "connection" : "disconnection", st);
-    }
-}
-
-static void cmd_netsh_wlan(Term *t, int argc, char **argv)
-{
-    static const char usage[] = "Usage: netsh wlan show interfaces\n"
-                                "       netsh wlan show networks [interface=]Wi-Fi [mode=bssid]\n"
-                                "       netsh wlan connect [name=]SSID [key=PASSPHRASE] [user=NAME] [interface=Wi-Fi]\n"
-                                "       netsh wlan disconnect [interface=Wi-Fi]";
-    if (argc >= 3 && (is(argv[2], "connect") || is(argv[2], "disconnect"))) {
-        cmd_netsh_wlan_connect(t, argc, argv, is(argv[2], "connect"));
-        return;
-    }
-    if (argc < 4 || !is(argv[2], "show")) { terr(t, usage); return; }
-    if (is(argv[3], "interfaces") || is(argv[3], "interface")) { wlan_interfaces(t); return; }
-    if (!is(argv[3], "networks") && !is(argv[3], "network")) { terr(t, usage); return; }
-    bool bssid = false;
-    int adapter = 0;
-    for (int i = 4; i < argc; i++) {
-        const char *v;
-        if ((v = netsh_value(argv[i], "mode"))) bssid = is(v, "bssid");
-        else if ((v = netsh_value(argv[i], "interface"))) {
-            if ((adapter = wlan_adapter(v)) < 0) { tprintf(t, "There is no such wireless interface on the system."); return; }
-        } else { terr(t, usage); return; }
-    }
-    if (!WlanCount()) { tprint(t, "\nThere is no wireless interface on the system."); return; }
-    if (!WlanScanStart(adapter)) { terr(t, "The wireless adapter is busy; try again."); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_WLAN;
-    j->count = bssid;
-    j->cur = adapter;
-}
-
-static void cmd_netsh(Term *t, int argc, char **argv)
-{
-    if (argc > 1 && is(argv[1], "wlan")) { cmd_netsh_wlan(t, argc, argv); return; }
-    static const char usage[] =
-        "Usage: netsh interface ipv4 set address [name=]Ethernet [source=]dhcp\n"
-        "       netsh interface ipv4 set address [name=]Ethernet [source=]static [address=]IP [mask=]MASK [[gateway=]IP]\n"
-        "       netsh interface ipv4 set dnsservers [name=]Ethernet [source=]dhcp | static [address=]IP\n"
-        "       netsh interface ipv4 add dnsservers [name=]Ethernet [address=]IP [index=2]\n"
-        "       netsh interface ipv4 show config\n"
-        "       netsh wlan show interfaces | networks [mode=bssid]\n"
-        "       netsh wlan connect name=SSID [key=PASSPHRASE] [user=NAME] | disconnect\n"
-        "       netsh advfirewall firewall add|delete|show|set rule ... | set|show ...profile ... | reset";
-    if (argc < 4 || !(is(argv[1], "interface") || is(argv[1], "int")) ||
-        !(is(argv[2], "ipv4") || is(argv[2], "ip"))) { terr(t, usage); return; }
-    if (is(argv[3], "show")) { netsh_show(t); return; }
-    if (argc < 5 || !(is(argv[3], "set") || is(argv[3], "add"))) { terr(t, usage); return; }
-    bool add = is(argv[3], "add"), dns = is(argv[4], "dnsservers") || is(argv[4], "dns");
-    if (!dns && (add || !is(argv[4], "address"))) { terr(t, usage); return; }
-
-    /* positional or name=value, in netsh's order */
-    static const char *const addr_keys[] = { "name", "source", "address", "mask", "gateway", "gwmetric" };
-    static const char *const dns_keys[]  = { "name", "source", "address", "register", "validate" };
-    static const char *const add_keys[]  = { "name", "address", "index", "validate" };
-    const char *const *keys = add ? add_keys : dns ? dns_keys : addr_keys;
-    int nkeys = add ? 4 : dns ? 5 : 6, next = 0;
-    const char *val[6] = { 0 };
-    for (int i = 5; i < argc; i++) {
-        const char *v = NULL;
-        int k;
-        for (k = 0; k < nkeys && !v; k++) v = netsh_value(argv[i], keys[k]);
-        if (v) { val[k - 1] = v; continue; }
-        if (strchr(argv[i], '=')) { tprintf(t, "The following command was not found: %s", argv[i]); return; }
-        if (next >= nkeys) { terr(t, usage); return; }
-        while (next < nkeys && val[next]) next++;
-        /* "static 10.0.0.2 ..." with the name left out */
-        if (next == 0 && (is(argv[i], "dhcp") || is(argv[i], "static")) && !add) next = 1;
-        if (next < nkeys) val[next++] = argv[i];
-    }
-    if (val[0] && !is(val[0], "Ethernet")) {
-        tprintf(t, "The interface \"%s\" was not found; this PC's adapter is \"Ethernet\".", val[0]);
-        return;
-    }
-    NetConfig c;
-    NetGetConfig(&c);
-    UINT32 ip = 0;
-    if (add) {
-        const char *a = val[1];
-        if (!a || !NetParseIp(a, &ip)) { terr(t, "The DNS server address is not valid."); return; }
-        if (!c.manual_dns) { c.manual_dns = true; c.dns[0] = c.dns[1] = 0; }
-        int index = val[2] && val[2][0] >= '0' && val[2][0] <= '9' && !val[2][1] ? val[2][0] - '0' : 0;
-        if (index == 1) { c.dns[1] = c.dns[0]; c.dns[0] = ip; }
-        else if (!c.dns[0]) c.dns[0] = ip;
-        else c.dns[1] = ip;
-    } else {
-        const char *src = val[1];
-        bool dhcp = src && is(src, "dhcp");
-        if (!src || (!dhcp && !is(src, "static"))) { terr(t, usage); return; }
-        if (dns) {
-            c.manual_dns = !dhcp;
-            c.dns[0] = c.dns[1] = 0;
-            if (!dhcp) {
-                if (!val[2] || (!is(val[2], "none") && !NetParseIp(val[2], &c.dns[0]))) {
-                    terr(t, "The DNS server address is not valid.");
-                    return;
-                }
-                if (is(val[2], "none")) c.manual_dns = c.manual_ip;   /* (manual address: no DNS) */
-            }
-        } else if (dhcp) {
-            c.manual_ip = false;
-        } else {
-            c.manual_ip = true;
-            if (!val[2] || !NetParseIp(val[2], &c.ip)) { terr(t, "The IP address is not valid."); return; }
-            if (!val[3] || !NetParseIp(val[3], &c.mask)) { terr(t, "The subnet mask is not valid."); return; }
-            c.gw = 0;
-            if (val[4] && !is(val[4], "none") && !NetParseIp(val[4], &c.gw)) {
-                terr(t, "The gateway address is not valid.");
-                return;
-            }
-        }
-    }
-    char err[96];
-    if (!NetSetConfig(&c, err, sizeof(err))) terr(t, err);
-}
-
 static bool g_marked;          /* this command's end was marked already */
 static void done_mark(void)
 {
@@ -1201,7 +747,6 @@ static void done_mark(void)
 static void job_end(Term *t)
 {
     if (!t->job.adopted) done_mark();             /* (a new console's window is not the command's) */
-    NetRelease(t->job.op);
     if (t->job.proc && t->job.adopted) {
         UmKillConsole(t->job.con, 1);                 /* closing the console ends its programs */
         UmUnhold(t->job.proc);
@@ -1210,14 +755,6 @@ static void job_end(Term *t)
     if (t->job.con) UmConsoleRelease(t->job.con);
     if (t->job.vt) vterm_free(t->job.vt);
     memset(&t->job, 0, sizeof(t->job));
-}
-
-static bool job_resolve(Term *t, const char *host)
-{
-    t->job.op = NetResolveEx(host, t->job.family);
-    t->job.phase = PH_RESOLVE;
-    if (!t->job.op) { terr(t, "The network is busy; try again."); job_end(t); return false; }
-    return true;
 }
 
 /* install [disk [/beside | /shrink | /reinstall] [/fat]]: what the Setup
@@ -1373,53 +910,6 @@ static void cmd_update(Term *t, int argc, char **argv)
     j->kind = JOB_UPDATE;
 }
 
-static void cmd_ping(Term *t, int argc, char **argv)
-{
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind  = JOB_PING;
-    j->count = 4;
-    const char *host = NULL;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-n") && i + 1 < argc) {
-            int n = 0;
-            for (const char *s = argv[++i]; *s >= '0' && *s <= '9'; s++) n = n * 10 + (*s - '0');
-            if (n > 0 && n <= 100) j->count = n;
-        } else if (!strcmp(argv[i], "-4")) j->family = 4;
-        else if (!strcmp(argv[i], "-6")) j->family = 6;
-        else if (!host) host = argv[i];
-    }
-    if (!host) { terr(t, "Usage: ping [-4 | -6] [-n count] <host>"); return; }
-    strncpy(j->host, host, sizeof(j->host) - 1);
-    j->rtt_min = 1 << 30;
-    job_resolve(t, j->host);
-}
-
-static void cmd_nslookup(Term *t, const char *host)
-{
-    if (!host) { terr(t, "Usage: nslookup <host>"); return; }
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_LOOKUP;
-    strncpy(j->host, host, sizeof(j->host) - 1);
-    NetStatus st;
-    NetGetStatus(&st);
-    char d[48];
-    NetFormatAddr(&st.dns_all[0], d, sizeof(d));
-    tprintf(t, "Server:  %s", d);
-    job_resolve(t, j->host);
-}
-
-static bool set_target(Term *t, const char *url)
-{
-    Job *j = &t->job;
-    if (!NetParseUrl(url, j->host, sizeof(j->host), &j->port, j->path, sizeof(j->path), &j->https)) {
-        terr(t, "That doesn't look like a web address (try https://example.com).");
-        return false;
-    }
-    return true;
-}
-
 /* certutil -store my: the personal certificates */
 static void certutil_my(Term *t)
 {
@@ -1534,126 +1024,6 @@ static void cmd_certutil(Term *t, int argc, char **argv)
             n, n - imported, imported);
 }
 
-/* This URL is finished (either way): go on to the next one, if any. */
-static void fetch_next(Term *t)
-{
-    Job *j = &t->job;
-    NetRelease(j->op);
-    j->op = NULL;
-    while (++j->cur < j->nurls) {
-        j->redirects = 0;
-        tprint(t, "");
-        if (set_target(t, j->urls[j->cur])) { job_resolve(t, j->host); return; }
-    }
-    job_end(t);
-}
-
-static void cmd_fetch(Term *t, int argc, char **argv, bool save)
-{
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_FETCH;
-    j->save = save;
-    for (int i = 1; i < argc && j->nurls < 8; i++) {
-        if (!strcmp(argv[i], "-4")) { j->family = 4; continue; }
-        if (!strcmp(argv[i], "-6")) { j->family = 6; continue; }
-        strncpy(j->urls[j->nurls], argv[i], sizeof(j->urls[0]) - 1);
-        j->nurls++;
-    }
-    if (!j->nurls) {
-        terr(t, save ? "Usage: wget [-4 | -6] <url> [url...]" : "Usage: curl [-4 | -6] <url> [url...]");
-        memset(j, 0, sizeof(*j));
-        return;
-    }
-    j->cur = -1;
-    fetch_next(t);
-}
-
-/* File name for a download: last path segment, else index.html */
-static void download_name(const char *path, char *out, int cap)
-{
-    const char *seg = path, *p;
-    for (p = path; *p && *p != '?'; p++) if (*p == '/') seg = p + 1;
-    int n = 0;
-    for (const char *s = seg; s < p && n < cap - 1; s++)
-        out[n++] = (*s == ':' || *s == '\\') ? '_' : *s;
-    out[n] = '\0';
-    if (!n) ksnprintf(out, (size_t)cap, "index.html");
-}
-
-static void print_body(Term *t, const char *body, UINT32 len)
-{
-    enum { MAX_OUT = 16 * 1024 };
-    UINT32 n = len < MAX_OUT ? len : MAX_OUT;
-    char *buf = kmalloc(n + 1);
-    if (!buf) return;
-    for (UINT32 i = 0; i < n; i++) {
-        char c = body[i];
-        buf[i] = (c == '\n' || c == '\t' || (c >= ' ' && c <= '~')) ? c
-               : (c == '\r') ? ' ' : '.';
-    }
-    buf[n] = '\0';
-    tprint(t, buf);
-    kfree(buf);
-    if (len > n) tprintf(t, "... (%u more bytes; use wget to save it all)", (unsigned)(len - n));
-}
-
-static void fetch_done(Term *t)
-{
-    Job *j = &t->job;
-    const char *body;
-    UINT32 blen;
-    static char loc[NET_URL_MAX];      /* (the window thread's) a signed download's redirect is long */
-    int status = NetHttpParse(j->op, &body, &blen, loc, sizeof(loc));
-    if (!status) { terr(t, "The server sent a response NovaOS could not read."); fetch_next(t); return; }
-
-    /* status line */
-    char line[96];
-    int n = 0;
-    while (n < (int)sizeof(line) - 1 && n < (int)j->op->len && j->op->data[n] != '\r') {
-        line[n] = j->op->data[n];
-        n++;
-    }
-    line[n] = '\0';
-    if (j->op->tls_info[0])
-        tprintf(t, "Secure connection: %s%s", j->op->tls_info,
-                j->op->reused ? "" : j->op->resumed ? " (session resumed)" : "");
-    tprintf(t, "HTTP request sent, awaiting response... %s", line + (n > 9 ? 9 : 0));
-
-    if (status >= 300 && status < 400 && loc[0] && j->redirects < 5) {
-        tprintf(t, "Location: %s", loc);
-        NetRelease(j->op);
-        j->op = NULL;
-        j->redirects++;
-        if (loc[0] == '/') {                       /* same host */
-            strncpy(j->path, loc, sizeof(j->path) - 1);
-        } else if (!set_target(t, loc)) {
-            fetch_next(t);
-            return;
-        }
-        job_resolve(t, j->host);
-        return;
-    }
-
-    if (j->save) {
-        RamNode *dir = RamfsResolve(NULL, "\\Downloads");
-        if (!dir) dir = t->cwd;
-        char name[RAMFS_NAME_MAX];
-        download_name(j->path, name, sizeof(name));
-        RamNode *f = RamfsCreate(dir, name, false);
-        if (f && RamfsWrite(f, body, blen)) {
-            char path[RAMFS_PATH_MAX];
-            RamfsPath(f, path, sizeof(path));
-            tprintf(t, "Saved %u bytes to %s", (unsigned)blen, path);
-        } else {
-            terr(t, "Could not save the file.");
-        }
-    } else {
-        print_body(t, body, blen);
-    }
-    fetch_next(t);
-}
-
 static void proc_output(Term *t, const char *s, int n);
 static void proc_finish(Term *t);
 static void screen_resize(Term *t);
@@ -1722,26 +1092,10 @@ static bool term_tick_files(WND *w)
         }
         return changed;
     }
-    if (j->kind == JOB_WLAN) {
-        int n;
-        UINT32 st;
-        if (!WlanScanDone(g_wlan_bss, WLAN_MAX_BSS, &n, &st)) return false;
-        wlan_networks(t, j->cur, j->count, n, st);
-        job_end(t);
-        return true;
-    }
     if (j->kind == JOB_SETTINGS_CHECK) {
         int pass, fail;
         if (!SettingsCheckDone(&pass, &fail)) return false;
         tprintf(t, "settings check: %d passed, %d failed", pass, fail);
-        job_end(t);
-        return true;
-    }
-    if (j->kind == JOB_WLAN_CONNECT) {
-        int r;
-        UINT32 st;
-        if (!WlanConnectDone(&r, &st)) return false;
-        wlan_connect_done(t, j->cur, j->count, j->path, r, st);
         job_end(t);
         return true;
     }
@@ -1788,98 +1142,6 @@ static bool term_tick_files(WND *w)
         else
             terr(t, st.error[0] ? st.error : "The installation failed.");
         job_end(t);
-        return true;
-    }
-    NetOp *op = j->op;
-    char a[48];
-
-    if (j->phase == PH_RESOLVE) {
-        if (op->state == NET_PENDING) return false;
-        if (op->state == NET_FAILED) {
-            if (j->kind == JOB_PING)
-                tprintf(t, "Ping request could not find host %s. Please check the name and try again.", j->host);
-            else
-                tprintf(t, "*** Can't find %s: %s", j->host, op->error);
-            if (j->kind == JOB_FETCH) fetch_next(t); else job_end(t);
-            return true;
-        }
-        j->addr = op->addr;
-        NetRelease(op);
-        j->op = NULL;
-        NetFormatAddr(&j->addr, a, sizeof(a));
-        if (j->kind == JOB_LOOKUP) {
-            tprintf(t, "Name:    %s\nAddress: %s", j->host, a);
-            job_end(t);
-        } else if (j->kind == JOB_PING) {
-            tprintf(t, "Pinging %s [%s] with 32 bytes of data:", j->host, a);
-            j->phase = PH_SEND;
-        } else {
-            j->op = NetHttpGetAddr(&j->addr, j->port, j->host, j->path, j->https);
-            j->phase = PH_FETCH;
-            if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
-            if (j->op->reused)
-                tprintf(t, "Reusing the open connection to %s:%u", j->host, j->port);
-            else
-                tprintf(t, "Connecting to %s (%s):%u...", j->host, a, j->port);
-        }
-        return true;
-    }
-
-    if (j->kind == JOB_PING) {
-        if (j->phase == PH_SEND) {
-            j->op = NetPingAddr(&j->addr, ++j->seq);
-            j->sent++;
-            j->phase = PH_WAIT;
-            if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
-            return false;
-        }
-        if (j->phase == PH_WAIT) {
-            if (op->state == NET_PENDING) return false;
-            NetFormatAddr(&j->addr, a, sizeof(a));
-            if (op->state == NET_DONE) {
-                j->got++;
-                j->rtt_sum += op->rtt_ms;
-                if (op->rtt_ms < j->rtt_min) j->rtt_min = op->rtt_ms;
-                if (op->rtt_ms > j->rtt_max) j->rtt_max = op->rtt_ms;
-                if (j->addr.v6)                      /* (Windows shows no hop limit for IPv6) */
-                    tprintf(t, "Reply from %s: time%s%dms", a,
-                            op->rtt_ms < 10 ? "<" : "=", op->rtt_ms < 10 ? 10 : op->rtt_ms);
-                else
-                    tprintf(t, "Reply from %s: bytes=32 time%s%dms TTL=%d", a,
-                            op->rtt_ms < 10 ? "<" : "=", op->rtt_ms < 10 ? 10 : op->rtt_ms, op->ttl);
-            } else {
-                tprint(t, op->error[0] ? op->error : "Request timed out.");
-            }
-            NetRelease(op);
-            j->op = NULL;
-            if (j->sent < j->count) {
-                j->wake = sched_ticks() + 100;
-                j->phase = PH_SLEEP;
-            } else {
-                int lost = j->sent - j->got;
-                tprintf(t, "\nPing statistics for %s:", a);
-                tprintf(t, "    Packets: Sent = %d, Received = %d, Lost = %d (%d%% loss)",
-                        j->sent, j->got, lost, lost * 100 / j->sent);
-                if (j->got)
-                    tprintf(t, "Approximate round trip times in milli-seconds:\n"
-                               "    Minimum = %dms, Maximum = %dms, Average = %dms",
-                            j->rtt_min, j->rtt_max, j->rtt_sum / j->got);
-                job_end(t);
-            }
-            return true;
-        }
-        if (j->phase == PH_SLEEP && sched_ticks() >= j->wake) j->phase = PH_SEND;
-        return false;
-    }
-
-    if (j->kind == JOB_FETCH && j->phase == PH_FETCH) {
-        if (op->state == NET_PENDING) return false;
-        if (op->state == NET_FAILED) {
-            tprintf(t, "Failed: %s", op->error);
-            fetch_next(t);
-        } else {
-            fetch_done(t);
-        }
         return true;
     }
     return false;
@@ -2450,13 +1712,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
             tprint(t, is(argv[1], "install") ? StoreInstall(name) : is(argv[1], "update") ? StoreUpdate(name) : StoreRemove(name));
         }
     }
-    else if (is(c, "ipconfig") || is(c, "ifconfig")) cmd_ipconfig(t, a1);
-    else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
-    else if (is(c, "ping"))                     cmd_ping(t, argc, argv);
-    else if (is(c, "nslookup"))                 cmd_nslookup(t, a1);
-    else if (is(c, "wget"))                     cmd_fetch(t, argc, argv, true);
     else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
-    else if (is(c, "curl"))                     cmd_fetch(t, argc, argv, false);
     else if (is(c, "cls") || is(c, "clear"))    t->count = 0;
     else if (is(c, "tasklist"))                 cmd_tasklist(t);
     else if (is(c, "crashes"))                  cmd_crashes(t, a1);

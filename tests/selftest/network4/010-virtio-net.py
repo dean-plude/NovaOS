@@ -7,7 +7,7 @@ def _dhcp(nova):
 
 
 TESTS = [
-    Test('virtio-net', 'ipconfig', [r'Virtio network adapter', r'IPv4 Address[ .]*: 10\.0\.2\.15'], builtin=True, before=_dhcp,
+    Test('virtio-net', 'ipconfig', [r'Virtio network adapter', r'IPv4 Address[ .]*: 10\.0\.2\.15'], before=_dhcp,
          boot_expect=[r'\[VIRTIO\] Network adapter at [0-9a-f:.]+, MAC [0-9a-f:]+, queues \d+/\d+, link up']),
-    Test('ping', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True),
+    Test('ping', 'ping 10.0.2.2', [r'Received = 4, Lost = 0']),
 ]

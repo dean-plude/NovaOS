@@ -30,7 +30,7 @@ def _first_lease(nova):
 
 TESTS = [
     Test('netkvm built-in first', 'ipconfig', [r'Virtio network adapter', r'IPv4 Address[ .]*: 10\.0\.2\.15'],
-         builtin=True, before=_first_lease),
+         before=_first_lease),
     Test('netkvm install', r'pnputil /add-driver C:\Tests\NetKVM\netkvm.inf /install',
          [r'Driver package installed on device: PCI\\VEN_1AF4&DEV_1000',
           r'\[PCI\] [0-9a-f:.]+: virtio-net steps aside for an installed Windows driver',
@@ -40,10 +40,10 @@ TESTS = [
           r'\[NET\] Adapter: Windows network adapter \(NDIS\)'], timeout=180),
     Test('netkvm devices', 'pnputil /enum-devices /deviceid ' + NET_ID, [r'Status: +Started', r'Driver Name: +netkvm']),
     Test('netkvm dhcp', 'ipconfig', [r'Windows network adapter \(NDIS\)', r'IPv4 Address[ .]*: 10\.0\.2\.15'],
-         builtin=True, before=_lease),
-    Test('netkvm ping', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True),
+         before=_lease),
+    Test('netkvm ping', 'ping 10.0.2.2', [r'Received = 4, Lost = 0']),
     Test('netkvm download', 'dltest -n 4 -t 10 10.0.2.2 18080 33554432', [r'dltest: PASS'], timeout=600),
     Test('netkvm start at boot', 'shutdown /r /t 0',
          [r'\[PNP\] PCI\\VEN_1AF4&DEV_1000\S*: started \(driver netkvm\)', r'\[NDIS\] netkvm: running'], reboot=True),
-    Test('netkvm after boot', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], builtin=True, before=_lease),
+    Test('netkvm after boot', 'ping 10.0.2.2', [r'Received = 4, Lost = 0'], before=_lease),
 ]

@@ -20889,6 +20889,57 @@ keyboard pages Settings opens from it. They look and work as before.
 - Which apps there are, and their icons, are one file,
   `kernel/apps/appinfo.c`, compiled for the kernel and for `novaui.dll`.
 
+## curl and wget leave the kernel
+
+`curl` (`C:\Windows\System32\curl.exe`, where Windows has it) and `wget`
+are programs now, on `winhttp.dll`, and no longer part of the kernel's
+Terminal and its own HTTP client. `cmd`, batch files and installers can run
+them.
+
+- `curl` prints the page alone, as curl does, so its output can be piped
+  or saved; `-i` shows the status and headers the Terminal's always
+  showed. It takes the options scripts use most (`-o`, `-O`, `-L`, `-s`,
+  `-S`, `-f`, `-i`, `-I`, `-H`, `-A`, `-X`, `-d`, `-m`, `-k`, `-4`, `-6`),
+  follows a redirect only with `-L`, and ends with curl's exit codes. An
+  option it does not know stops it. It is NovaOS's own small program, not
+  the curl project's.
+- `wget` still saves to `C:\Downloads`, and now takes `-O` for a file and
+  `-P` for a folder.
+- Both use HTTP/2 where the server has it.
+
+## All of netsh is a program
+
+`netsh interface ipv4` and `netsh wlan` moved from the kernel's Terminal
+into `netsh.exe`, beside `netsh advfirewall`, so scripts and `cmd` can set
+an address or join a Wi-Fi network too.
+
+- Setting the address or the DNS servers needs an administrator, as on
+  Windows: `sudo netsh interface ipv4 set address ...`. The Terminal used
+  to let anyone do it. Showing them, and joining a Wi-Fi network, needs
+  nothing.
+- It ends with exit code 1 when it could not do what it was asked.
+
+## ping, nslookup and ipconfig leave the kernel
+
+`ping`, `nslookup` and `ipconfig` are programs now, in
+`C:\Windows\System32`, and no longer part of the kernel's Terminal, so
+`cmd`, batch files and installers can run them, read what they print and
+test their exit codes.
+
+- `ping` prints Windows' lines and ends with 0 when anything answered, 1
+  when nothing did. It also takes `-l`, `-i`, `-w` and `-t`, and says who
+  answered that a host could not be reached.
+- `iphlpapi.dll` has the ICMP calls: `IcmpSendEcho`, `IcmpSendEcho2`,
+  `Icmp6SendEcho2` and `IcmpParseReplies`, waiting, with an event or with
+  an APC. .NET's `Ping` and network monitors are built on them; before,
+  they failed to find the function.
+- `ipconfig /release6` and `/renew6` change the network for everyone, so
+  they need an administrator, as on Windows (`sudo ipconfig /renew6`).
+- `nslookup` prints a name's every address, and says so when asked for
+  what it does not do (another server, other record types).
+- The adapter's description had three copies of one layout, in the kernel,
+  `iphlpapi.dll` and `netprofm.dll`; it is `novanet.h` now.
+
 ## Services that crash come back
 
 `services.exe` started the automatic services and ended. Now it stays, as

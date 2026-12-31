@@ -125,16 +125,16 @@ typedef struct NetOp {
 
     /* ping */
     UINT16          seq;
-    int             rtt_ms;
-    int             ttl;
+    int             status;         /* 0: answered by addr, with data/len; else iphlpapi's IP_* status */
+    UINT32          rtt_us;
+    int             ttl;            /* the answer's */
+    UINT64          sent_tsc;
 
     /* HTTP: the response (status line + headers + body; a chunked body
      * is delivered already decoded) */
     char           *data;
     UINT32          len;
-    char            tls_info[64];   /* https: "TLS 1.3, TLS_AES_128_GCM_SHA256" */
     bool            reused;         /* sent on a kept-alive connection */
-    bool            resumed;        /* TLS session resumed (abbreviated handshake) */
 
     /* private */
     bool            in_use, released, retried;
@@ -149,15 +149,13 @@ typedef struct NetOp {
  * for either (IPv6 first when the interface has a global IPv6 address) */
 NetOp *NetResolveEx(const char *host, int family);
 NetOp *NetResolve(const char *host);                 /* (family 0) */
-/* Send one ICMP (or ICMPv6) echo request; completes on the reply or after 2 s. */
-NetOp *NetPing(UINT32 ip_be, UINT16 seq);
-NetOp *NetPingAddr(const NetIp *ip, UINT16 seq);
+/* Send one ICMP (or ICMPv6) echo request with @len bytes of @data (ttl 0:
+ * the usual one); done on the answer, an error about it or @timeout_ms. */
+NetOp *NetPing(const NetIp *ip, const void *data, UINT32 len, int ttl, UINT32 timeout_ms);
 /* HTTP/1.1 GET http[s]://host:port/path.  Connections are kept alive and
  * reused for later requests to the same server; with @https the
  * connection uses TLS 1.2/1.3, the server's certificate must chain to a
  * trusted root and match @host, and sessions are resumed when possible. */
-NetOp *NetHttpGet(UINT32 ip_be, UINT16 port, const char *host, const char *path,
-                  bool https);
 NetOp *NetHttpGetAddr(const NetIp *ip, UINT16 port, const char *host, const char *path,
                       bool https);
 /* Done with an operation (safe while it is still pending). */

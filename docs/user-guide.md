@@ -198,7 +198,7 @@ The Terminal has its own commands; `help` lists them.  The most useful:
 | `start <app> [file]` | Open a built-in app (`notepad`, `explorer`, `settings`, `calendar`, `browser`, `store`, `welcome`); `start ms-settings:<page>` or `settings <page>` opens a Settings page |
 | `store install <name>` | Install a program from the App Store |
 | `winget search`, `install`, `list`, `upgrade`, `uninstall` | The Windows Package Manager ([below](#winget)) |
-| `ipconfig`, `ping`, `nslookup`, `curl`, `wget` | Network |
+| `ipconfig`, `ping`, `nslookup`, `curl`, `wget` | Network; programs, so scripts run them too (`curl --help` lists its options, `wget` saves to `C:\Downloads`) |
 | `tasklist`, `taskkill /PID n` or `/IM name.exe` | List and stop programs |
 | `devices` | PCI devices and the driver each one has |
 | `sysinfo`, `ver`, `dmesg`, `crashes` | About the system, its log and crash reports |
@@ -209,7 +209,7 @@ Any other name runs that program, so Windows command-line programs work
 as they do on Windows.  NovaOS also includes its own versions of some
 Windows tools, such as `cmd` (runs NovaOS's `cmd.exe`, for batch files),
 `find`, `findstr`, `reg`, `sort`, `more`, `less`, `sc`, `pnputil`,
-`tzutil`, `msiexec` and `shutdown`.  Up and Down recall earlier commands.
+`tzutil`, `msiexec`, `ping`, `nslookup`, `ipconfig`, `curl` and `shutdown`.  Up and Down recall earlier commands.
 
 ### DOS programs
 
@@ -496,13 +496,13 @@ Ethernet card in Settings > Network, pick **Manual** and enter the IP
 address, subnet mask, gateway and DNS servers, then **Save**.  With
 **Automatic (DHCP)** you can still enter DNS servers to use instead of
 DHCP's (leave them blank to use DHCP's).  The Terminal does the same the
-Windows way:
+Windows way, with `sudo` for what changes the settings:
 
 ```text
-netsh interface ipv4 set address name=Ethernet static 192.168.1.50 255.255.255.0 192.168.1.1
-netsh interface ipv4 set dnsservers name=Ethernet static 1.1.1.1
-netsh interface ipv4 add dnsservers name=Ethernet 8.8.8.8 index=2
-netsh interface ipv4 set address name=Ethernet source=dhcp
+sudo netsh interface ipv4 set address name=Ethernet static 192.168.1.50 255.255.255.0 192.168.1.1
+sudo netsh interface ipv4 set dnsservers name=Ethernet static 1.1.1.1
+sudo netsh interface ipv4 add dnsservers name=Ethernet 8.8.8.8 index=2
+sudo netsh interface ipv4 set address name=Ethernet source=dhcp
 netsh interface ipv4 show config
 ```
 

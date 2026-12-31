@@ -5,8 +5,8 @@
  *
  * On Windows wlanapi.dll talks to the WLAN AutoConfig service (wlansvc)
  * by RPC, and the service to the driver.  NovaOS's Wi-Fi lives in the
- * kernel (netsh wlan and Settings' Wi-Fi page use it there), so
- * wlanapi.dll asks it through NtNovaSockCtl, with no handle:
+ * kernel (Settings' Wi-Fi page uses it there), so wlanapi.dll and
+ * netsh.exe ask it through NtNovaSockCtl, with no handle:
  *
  *   op 18  adapter arg's details (NovaWlanIf into out); returns the
  *          structure's size, or -1 if there is no such adapter.  With out
@@ -67,6 +67,8 @@ typedef struct {               /* an access point a scan heard */
     unsigned int   channel;
     unsigned int   freq_khz;   /* the channel's centre frequency */
     unsigned int   band;       /* 1 2.4 GHz, 2 5 GHz, 3 6 GHz */
+    char           auth[32];   /* in words: "Open", "WPA2-Personal", ... */
+    char           cipher[16]; /* "None", "CCMP", "GCMP", "TKIP", "WEP" */
 } NovaWlanBss;
 
 typedef struct {               /* a Wi-Fi adapter */
@@ -76,6 +78,8 @@ typedef struct {               /* a Wi-Fi adapter */
     unsigned char  radio;      /* bit 0 hardware on, bit 1 software on */
     NovaWlanBss    bss;        /* (connected) its access point */
     unsigned long long rx_frames, tx_frames;
+    unsigned char  ready;      /* its station port exists */
+    char           service[64], firmware[64];   /* its driver's */
 } NovaWlanIf;
 
 /* NovaWlanConnect.eap */

@@ -47,7 +47,6 @@
 
 #define NET_OPS         128
 #define PING_ID         0x4E4F                 /* "NO" */
-#define PING_TIMEOUT    200                    /* ticks (2 s) */
 #define NET_STACK       (64 * 1024)            /* net thread: room for TLS crypto */
 
 static struct netif     g_netif;
@@ -372,113 +371,92 @@ NetOp *NetResolveEx(const char *host, int family)
 NetOp *NetResolve(const char *host) { return NetResolveEx(host, 0); }
 
 /* -----------------------------------------------------------------------
- * Ping (ICMP echo over a raw PCB)
+ * Ping (ICMP and ICMPv6 echo over raw PCBs)
  * ----------------------------------------------------------------------- */
-static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
+/* The waiting request that went out as @seq is over: @from answered, or
+ * (status not 0) sent back an error about it */
+static void ping_over(u16_t seq, const ip_addr_t *from, int status, int ttl, struct pbuf *p, u16_t data_off)
 {
-    (void)arg; (void)pcb; (void)addr;
-    if (p->tot_len < IP_HLEN + sizeof(struct icmp_echo_hdr)) return 0;
-    struct ip_hdr *iph = (struct ip_hdr *)p->payload;
-    u16_t hlen = IPH_HL_BYTES(iph);
-    struct icmp_echo_hdr echo;
-    if (pbuf_copy_partial(p, &echo, sizeof(echo), hlen) != sizeof(echo)) return 0;
-    if (echo.type != ICMP_ER || echo.id != lwip_htons(PING_ID)) return 0;
-
-    u16_t seq = lwip_ntohs(echo.seqno);
     for (int i = 0; i < NET_OPS; i++) {
         NetOp *op = &g_ops[i];
-        if (op->in_use && !op->released && op->kind == NETOP_PING &&
-            op->state == NET_PENDING && op->seq == seq) {
-            op->rtt_ms = (int)((sched_ticks() - op->started) * 10);
-            op->ttl    = IPH_TTL(iph);
-            net_op_done(op);
-            break;
+        if (!op->in_use || op->kind != NETOP_PING || op->state != NET_PENDING || op->seq != seq) continue;
+        op->rtt_us = (UINT32)(sched_tsc_100ns(rdtsc() - op->sent_tsc) / 10);
+        op->ttl    = ttl;
+        op->status = status;
+        net_addr_from_lwip(from, &op->addr);
+        if (!status && p->tot_len > data_off) {
+            UINT32 n = p->tot_len - data_off;
+            op->data = kmalloc(n);
+            if (op->data) op->len = pbuf_copy_partial(p, op->data, (u16_t)n, data_off);
         }
+        net_op_done(op);
+        return;
     }
-    pbuf_free(p);
-    return 1;                                    /* consumed */
 }
 
-NetOp *NetPing(UINT32 ip_be, UINT16 seq)
+static u8_t ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
-    net_lock();
-    NetOp *op = net_op_alloc(NETOP_PING);
-    if (!op) { net_unlock(); return NULL; }
-    op->ip = ip_be;
-    memcpy(op->addr.a, &ip_be, 4);
-    op->seq = seq;
-    if (!g_up || !g_ping_pcb) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
-
-    const u16_t data_len = 32;
-    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp_echo_hdr) + data_len), PBUF_RAM);
-    if (!p) { net_op_fail(op, "Out of memory"); net_unlock(); return op; }
-    struct icmp_echo_hdr *e = p->payload;
-    ICMPH_TYPE_SET(e, ICMP_ECHO);
-    ICMPH_CODE_SET(e, 0);
-    e->id = lwip_htons(PING_ID);
-    e->seqno = lwip_htons(seq);
-    e->chksum = 0;
-    UINT8 *d = (UINT8 *)(e + 1);
-    for (u16_t i = 0; i < data_len; i++) d[i] = (UINT8)('a' + i % 23);
-    e->chksum = inet_chksum(e, p->len);
-
-    ip_addr_t dst;
-    ip_addr_set_ip4_u32(&dst, ip_be);
-    op->started = sched_ticks();
-    if (raw_sendto(g_ping_pcb, p, &dst) != ERR_OK) net_op_fail(op, "Send failed");
-    pbuf_free(p);
-    net_unlock();
-    return op;
+    (void)arg; (void)pcb;
+    struct ip_hdr *iph = (struct ip_hdr *)p->payload, sent;
+    struct icmp_echo_hdr echo;
+    u16_t off = IPH_HL_BYTES(iph);
+    if (pbuf_copy_partial(p, &echo, sizeof(echo), off) != sizeof(echo)) return 0;
+    if (echo.type == ICMP_ER && echo.id == lwip_htons(PING_ID)) {
+        ping_over(lwip_ntohs(echo.seqno), addr, 0, IPH_TTL(iph), p, (u16_t)(off + sizeof(echo)));
+        pbuf_free(p);
+        return 1;                                /* consumed */
+    }
+    if (echo.type != ICMP_DUR && echo.type != ICMP_TE) return 0;
+    /* an error, with the start of the packet it is about */
+    int status = echo.type == ICMP_TE ? 11013 : echo.code == 0 ? 11002 : echo.code == 2 ? 11004 : echo.code == 3 ? 11005 : 11003;
+    off = (u16_t)(off + sizeof(echo));
+    if (pbuf_copy_partial(p, &sent, IP_HLEN, off) != IP_HLEN || IPH_PROTO(&sent) != IP_PROTO_ICMP) return 0;
+    if (pbuf_copy_partial(p, &echo, sizeof(echo), (u16_t)(off + IPH_HL_BYTES(&sent))) != sizeof(echo)) return 0;
+    if (echo.type == ICMP_ECHO && echo.id == lwip_htons(PING_ID))
+        ping_over(lwip_ntohs(echo.seqno), addr, status, IPH_TTL(iph), p, 0);
+    return 0;                                    /* (lwIP looks at errors too) */
 }
 
 /* ICMPv6 echo replies (other ICMPv6 messages, such as neighbor discovery,
  * are left for lwIP) */
 static u8_t ping6_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
-    (void)arg; (void)pcb; (void)addr;
-    u16_t hlen = (u16_t)ip_current_header_tot_len();
+    (void)arg; (void)pcb;
+    u16_t off = (u16_t)ip_current_header_tot_len();
     struct icmp6_echo_hdr echo;
-    if (pbuf_copy_partial(p, &echo, sizeof(echo), hlen) != sizeof(echo)) return 0;
+    if (pbuf_copy_partial(p, &echo, sizeof(echo), off) != sizeof(echo)) return 0;
     if (echo.type != ICMP6_TYPE_EREP || echo.id != lwip_htons(PING_ID)) return 0;
-    u16_t seq = lwip_ntohs(echo.seqno);
-    for (int i = 0; i < NET_OPS; i++) {
-        NetOp *op = &g_ops[i];
-        if (op->in_use && !op->released && op->kind == NETOP_PING &&
-            op->state == NET_PENDING && op->seq == seq) {
-            op->rtt_ms = (int)((sched_ticks() - op->started) * 10);
-            op->ttl    = IP6H_HOPLIM((struct ip6_hdr *)p->payload);
-            net_op_done(op);
-            break;
-        }
-    }
+    ping_over(lwip_ntohs(echo.seqno), addr, 0, IP6H_HOPLIM((struct ip6_hdr *)p->payload), p, (u16_t)(off + sizeof(echo)));
     pbuf_free(p);
     return 1;
 }
 
-NetOp *NetPingAddr(const NetIp *ip, UINT16 seq)
+NetOp *NetPing(const NetIp *ip, const void *data, UINT32 len, int ttl, UINT32 timeout_ms)
 {
-    if (!ip->v6) { UINT32 v; memcpy(&v, ip->a, 4); return NetPing(v, seq); }
+    static u16_t seq;
     net_lock();
     NetOp *op = net_op_alloc(NETOP_PING);
     if (!op) { net_unlock(); return NULL; }
     op->addr = *ip;
-    op->seq = seq;
-    if (!g_up || !g_ping6_pcb) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
-    const u16_t data_len = 32;
-    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp6_echo_hdr) + data_len), PBUF_RAM);
-    if (!p) { net_op_fail(op, "Out of memory"); net_unlock(); return op; }
-    struct icmp6_echo_hdr *e = p->payload;
-    e->type = ICMP6_TYPE_EREQ;
-    e->code = 0;
-    e->chksum = 0;                               /* (lwIP fills it in: chksum_reqd) */
-    e->id = lwip_htons(PING_ID);
-    e->seqno = lwip_htons(seq);
-    UINT8 *d = (UINT8 *)(e + 1);
-    for (u16_t i = 0; i < data_len; i++) d[i] = (UINT8)('a' + i % 23);
+    op->seq = ++seq;                             /* (tells everyone's requests apart) */
+    op->deadline = sched_ticks() + timeout_ms / 10 + 1;
+    struct raw_pcb *pcb = ip->v6 ? g_ping6_pcb : g_ping_pcb;
+    /* (the ICMP and ICMPv6 echo headers have one layout) */
+    struct pbuf *p = g_up && pcb ? pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp_echo_hdr) + len), PBUF_RAM) : NULL;
+    if (!p) { net_op_fail(op, "Network is not available"); net_unlock(); return op; }
+    struct icmp_echo_hdr *e = p->payload;
+    e->type   = ip->v6 ? ICMP6_TYPE_EREQ : ICMP_ECHO;
+    e->code   = 0;
+    e->id     = lwip_htons(PING_ID);
+    e->seqno  = lwip_htons(op->seq);
+    e->chksum = 0;
+    memcpy(e + 1, data, len);
+    if (!ip->v6) e->chksum = inet_chksum(e, p->len);   /* (ICMPv6's: chksum_reqd) */
     ip_addr_t dst;
     net_addr_to_lwip(ip, &dst);
-    op->started = sched_ticks();
-    if (raw_sendto(g_ping6_pcb, p, &dst) != ERR_OK) net_op_fail(op, "Send failed");
+    op->sent_tsc = rdtsc();
+    pcb->ttl = ttl ? (u8_t)ttl : RAW_TTL;
+    if (raw_sendto(pcb, p, &dst) != ERR_OK) net_op_fail(op, "Send failed");
     pbuf_free(p);
     net_unlock();
     return op;
@@ -963,8 +941,10 @@ static void check_timeouts(void)
     for (int i = 0; i < NET_OPS; i++) {
         NetOp *op = &g_ops[i];
         if (!op->in_use || op->state != NET_PENDING) continue;
-        if (op->kind == NETOP_PING && now - op->started > PING_TIMEOUT)
-            net_op_fail(op, "Request timed out");
+        if (op->kind == NETOP_PING && now > op->deadline) {
+            op->status = 11010;                         /* IP_REQ_TIMED_OUT */
+            net_op_done(op);
+        }
     }
 }
 

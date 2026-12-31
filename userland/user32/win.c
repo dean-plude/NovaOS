@@ -1107,7 +1107,7 @@ int ensure_back(Wnd *t)
     if (t->back) return 1;
     ULONG sw = 0, sh = 0;
     NtNovaGuiScreenSize(&sw, &sh);
-    if (!t->stride) { t->stride = t->maxw = sw > 2560 ? 2560 : (int)sw; t->maxh = (int)sh; }
+    if (!t->stride) { t->stride = t->maxw = sw > 3840 ? 3840 : (int)sw; t->maxh = (int)sh; }
     t->back = VirtualAlloc(NULL, (SIZE_T)t->stride * t->maxh * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!t->bw) {
         RECT b;

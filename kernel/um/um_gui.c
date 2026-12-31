@@ -76,10 +76,10 @@
 #define GUI_MAX_WINDOWS   64
 #define GUI_QUEUE         256
 #define GUI_TIMERS        16
-#define GUI_MAX_W         2560
-#define GUI_MAX_H         1600
+#define GUI_MAX_W         3840                         /* (bitmap pixels: 1920x1200 at scale 2) */
+#define GUI_MAX_H         2400
 #define GUI_BITMAP_VA     UINT64_C(0x00007FF900000000)
-#define GUI_BITMAP_STRIDE UINT64_C(0x01000000)          /* 16 MiB apart */
+#define GUI_BITMAP_STRIDE UINT64_C(0x04000000)          /* 64 MiB apart */
 
 /* GuiCreate.flags */
 #define GUI_POPUP       0x01    /* menus, drop-downs: no frame, above everything, no focus */

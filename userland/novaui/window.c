@@ -20,7 +20,9 @@ typedef struct WND WND;
 #define OPEN_TEXT_MAX   1024
 #define WM_WAKE     (WM_USER + 1)
 enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_RUP = 6, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+/* user32's, for this DLL (paint.c, dpi.c) */
 __declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
+__declspec(dllimport) void WINAPI NovaNativeScale(void);
 
 static int g_open;                                         /* windows not yet destroyed */
 
@@ -238,6 +240,7 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
         wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
         wc.lpszClassName = CLASS_NAME;
         if (!RegisterClassW(&wc)) return NULL;
+        NovaNativeScale();
     }
     UINT dpi = GetDpiForSystem();
     int s = scale_of(dpi);

@@ -276,7 +276,6 @@ set(KERNEL_C_SOURCES
     gdi/gdi.c
     gdi/raster.c
     gdi/syscursor.c
-    gdi/font_inter.c
     wm/wm.c
     wm/desktop.c
     wm/logon.c

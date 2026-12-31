@@ -51,6 +51,10 @@ static UINT32  g_checking;                 /* the screen it was typed on (g_seri
 static UINT32  g_status, g_tries;
 static UINT64  g_retry_at;
 
+/* The screen while the machine goes (LOGON_RESTARTING ...), and whether it is up */
+static UINT32 g_leave;
+static volatile bool g_leave_shown;
+
 /* What logonui.exe is to show, and what it answered */
 static UINT32    g_serial, g_screen;       /* the screen that is up, and its number */
 static UINT32    g_prompts;                /* programs that asked so far */
@@ -99,7 +103,7 @@ static void publish(void)
 {
     static NovaLogon v;
     static UINT32 prompt;
-    UINT32 screen = g_mode ? g_mode : !g_on ? LOGON_NONE : g_cred ? LOGON_CREDENTIALS : LOGON_CONSENT;
+    UINT32 screen = g_leave ? g_leave : g_mode ? g_mode : !g_on ? LOGON_NONE : g_cred ? LOGON_CREDENTIALS : LOGON_CONSENT;
     if (!g_changed) return;
     g_changed = false;
     if (screen != g_screen || (g_on && prompt != g_prompts)) {
@@ -116,14 +120,14 @@ static void publish(void)
     v.tries = g_tries;
     v.me = um_session_rid();
     v.rid = g_pick ? g_pick : v.me;
-    if (g_mode) v.accounts = list_accounts(v.account);
+    if (g_mode && !g_leave) v.accounts = list_accounts(v.account);
     if (g_on) ksnprintf(v.path, sizeof(v.path), "%s", g_path);
     IrqState s = spin_lock_irqsave(&g_view_lock);
     v.seq = g_view.seq + 1;
     g_view = v;
     spin_unlock_irqrestore(&g_view_lock, s);
     waitq_wake(&g_view_waitq);
-    WmSetSecure(g_mode ? WM_SECURE_HIDE : g_on ? WM_SECURE_DIM : WM_SECURE_OFF, g_serial);
+    WmSetSecure(g_mode || g_leave ? WM_SECURE_HIDE : g_on ? WM_SECURE_DIM : WM_SECURE_OFF, g_serial);
 }
 
 bool   LogonActive(void) { return g_mode != LOGON_NONE; }
@@ -250,9 +254,22 @@ static void answer(UINT32 rid)
 /* -----------------------------------------------------------------------
  * Answers
  * ----------------------------------------------------------------------- */
+void LogonLeave(UINT32 screen)
+{
+    g_leave = screen;
+    g_leave_shown = false;
+    g_changed = true;
+}
+
+bool LogonLeaveShown(void) { return g_leave_shown; }
+
 /* What logonui.exe says the user did */
 static void tried(const NovaLogon *q)
 {
+    if (g_leave) {
+        if (q->op == LOGON_SHOWN && q->serial == g_serial && g_screen == g_leave) g_leave_shown = true;
+        return;
+    }
     if (q->serial != g_serial || g_checking || sched_ticks() < g_retry_at) return;
     bool start = false;
     if (q->op == LOGON_SIGN_IN && g_mode) {

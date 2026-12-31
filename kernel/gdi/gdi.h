@@ -3,12 +3,13 @@
  *
  * Coordinates are LOGICAL pixels.  On high-resolution displays the GDI
  * picks an integer scale factor (GdiScale()) and rasterizes every shape
- * and glyph at full DEVICE resolution, so a 2x display shows the same
- * layout with twice the detail rather than bigger pixels.
+ * at full DEVICE resolution, so a 2x display shows the same layout with
+ * twice the detail rather than bigger pixels.
  *
  * Shapes are anti-aliased (coverage from a signed distance to the edge),
- * text uses the pre-rasterized Inter font (see font.h), and drawing goes
- * to an off-screen back buffer that GdiPresent() copies to the screen.
+ * and drawing goes to an off-screen back buffer that GdiPresent() copies
+ * to the screen.  There is no text here: programs draw it (novaui.dll's
+ * paint.h), a window's title too (novashell.h).
  */
 
 #pragma once
@@ -50,7 +51,8 @@ bool GdiDisplayChanged(void);
 
 int  GdiScreenW(void);     /* logical size */
 int  GdiScreenH(void);
-int  GdiScale(void);       /* device pixels per logical pixel (1 or 2) */
+int  GdiScale(void);       /* device pixels per logical pixel (1..GDI_MAX_SCALE) */
+#define GDI_MAX_SCALE 2
 
 /* -----------------------------------------------------------------------
  * Monitors: one per display head (hal/display.h).  They share one logical
@@ -115,8 +117,6 @@ GdiColor GdiLerp(GdiColor a, GdiColor b, int t);   /* t = 0..255 */
  * Filled shapes (all anti-aliased where edges are not pixel-aligned)
  * ----------------------------------------------------------------------- */
 void GdiFillRect  (GdiRect r, GdiColor c);
-void GdiGradientV (GdiRect r, GdiColor top,  GdiColor bottom);
-void GdiGradientH (GdiRect r, GdiColor left, GdiColor right);
 void GdiAlphaFill (GdiRect r, GdiColor c, int alpha);
 
 /* Rounded rectangle: fill and/or a 1-logical-pixel border.
@@ -139,9 +139,6 @@ void GdiDropShadow(GdiRect r, int rad, int blur, int alpha);
  * @cover_rad) drawn next: skips what that shape will hide. */
 void GdiDropShadowAround(GdiRect r, int rad, int blur, int alpha, GdiRect cover, int cover_rad);
 
-void GdiHLine(int y, int x0, int x1, GdiColor c);
-void GdiVLine(int x, int y0, int y1, GdiColor c);
-
 void GdiFillCircle(int cx, int cy, int rad, GdiColor c);
 
 /* Filled polygon, vertices in 1/16 logical pixels (see GDI_PT). */
@@ -152,18 +149,11 @@ void GdiFillPolygon(const GdiPoint *pts, int n, GdiColor c);
  * kernel): e.g. (GdiPoint){ x * 16 + 8, y * 16 + 8 } for a pixel centre. */
 void GdiLine(GdiPoint a, GdiPoint b, int width16, GdiColor c);
 
-/* Fill everything inside `r` below the curve y = fn(x): x and the result
- * are in 1/256 logical pixels.  Used for smooth wallpaper shapes. */
-typedef int (*GdiCurveFn)(int x_256, void *ctx);
-void GdiFillUnderCurve(GdiRect r, GdiCurveFn fn, void *ctx, GdiColor c);
-
-void GdiPutPixel(int x, int y, GdiColor c);
 void GdiReadScreen(int x, int y, int w, int h, UINT32 *out);   /* logical px as 0x00RRGGBB */
 
-/* Blit a user window bitmap (GdiColor/COLORREF pixels) into a logical rect. */
-void GdiBlitBGRA(GdiRect dst, const UINT32 *src, int src_stride);
-/* The same for a bitmap of @k pixels per logical pixel (a DPI-aware
- * program's, k = 2 at 192 DPI): (dst.w * k) x (dst.h * k) source pixels */
+/* Blit a user window bitmap (GdiColor/COLORREF pixels) into a logical rect:
+ * @k pixels per logical pixel (1, or a DPI-aware program's 2 at 192 DPI),
+ * (dst.w * k) x (dst.h * k) source pixels */
 void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k);
 /* The same over what is drawn there already: each source pixel's high
  * byte is its opacity, and its colour is multiplied by that already (a
@@ -174,37 +164,9 @@ void GdiBlendBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k);
  * logical rect @dst at device resolution (area-averaged when shrinking,
  * bilinear when enlarging), blending by alpha. */
 void GdiDrawImage(GdiRect dst, const UINT32 *px, int w, int h);
-/* The same, unscaled: one image pixel per device pixel, at logical (x, y). */
-void GdiDrawImageDevice(int x, int y, const UINT32 *px, int w, int h);
-/* Enlarged k times, each image pixel a sharp k x k block of device pixels. */
-void GdiDrawImageZoom(int x, int y, const UINT32 *px, int w, int h, int k);
-
-/* -----------------------------------------------------------------------
- * Text — Inter, 13px on a 16px line; (x, y) is the top of the line box
- * ----------------------------------------------------------------------- */
-#define GDI_FONT_H  16
-
-void GdiText      (int x, int y, const char *s, GdiColor fg, GdiColor bg);
-void GdiTextT     (int x, int y, const char *s, GdiColor fg);
-void GdiTextBold  (int x, int y, const char *s, GdiColor fg);
-void GdiTextCenter(int x, int y, int w, const char *s, GdiColor fg);
-/* Text over pictures: a soft, blurred black drop shadow (opacity @shadow,
- * 0..255) one pixel below, then the text. */
-void GdiTextShadow      (int x, int y, const char *s, GdiColor fg, int shadow);
-void GdiTextShadowCenter(int x, int y, int w, const char *s, GdiColor fg, int shadow);
-int  GdiTextW     (const char *s);      /* logical width, regular */
-int  GdiTextBoldW (const char *s);      /* logical width, bold */
-
-/* Heading text (Inter SemiBold 24px) on a 30px line box at (x, y). */
-#define GDI_LARGE_H 30
-void GdiTextLarge (int x, int y, const char *s, GdiColor fg);
-int  GdiTextLargeW(const char *s);
-
-/* Monospace text (Cascadia Mono).  Character cells are GdiMonoCellW256()
- * 1/256-logical-pixels wide, so column c starts at x + c * cell / 256. */
-void GdiTextMono  (int x, int y, const char *s, GdiColor fg);
-void GdiTextMonoN (int x, int y, const char *s, int n, GdiColor fg);
-int  GdiMonoCellW256(void);
+/* A picture of coverage only (8 bits a pixel, w x h, @k pixels per logical
+ * one) in one colour: text that a program drew */
+void GdiDrawMask(int x, int y, const UINT8 *cov, int w, int h, int k, GdiColor c);
 
 /* -----------------------------------------------------------------------
  * Screen overlay (drawn straight to the screen, not the back buffer)
@@ -214,7 +176,6 @@ int  GdiMonoCellW256(void);
  * draw again without erasing.  Positions are DEVICE pixels (the arrow's
  * tip), so the pointer is rendered at native resolution.
  * ----------------------------------------------------------------------- */
-void GdiCursorDraw (int dev_x, int dev_y);
 void GdiCursorErase(int dev_x, int dev_y);
 /* The screen the pointer was drawn on went away (a monitor unplugged):
  * forget what was under it instead of putting it back */

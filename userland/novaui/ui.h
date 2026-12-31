@@ -8,6 +8,7 @@
 
 #include "../../kernel/include/types.h"
 #include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 #include "../../kernel/wm/input.h"
 
 #define UI_BG        GDI_C(0x27, 0x27, 0x27)   /* window client */

@@ -61,6 +61,9 @@ typedef struct WND {
     GdiRect    shrunk;       /* the frame that change left it with: moved or
                               * resized since, it keeps the new one instead */
     char       title[WM_TITLE_MAX];
+    UINT32     title_seq;    /* counts the titles it had */
+    struct { UINT8 *px; int w, h, scale; UINT32 seq; } drawn;   /* the title @seq as novashell.exe drew it, @w x @h
+                              * at @scale (kmalloc'd); it shows until the next one is there */
     UINT32     style;
     GdiColor   client_bg;
     bool       acrylic;      /* native app opts into Aurora backdrop rendering */
@@ -285,6 +288,7 @@ void WmComposite(void);
  * ----------------------------------------------------------------------- */
 void WmCursorShow(int x, int y);
 void WmCursorHide(void);
+void WmCursorOff(void);                  /* for good: the machine goes */
 void WmCursorMove(int x, int y);
 /* Move by a relative mouse delta (one count = one logical pixel). */
 void WmCursorMoveBy(int dx, int dy);

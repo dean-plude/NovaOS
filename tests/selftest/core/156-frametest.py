@@ -35,7 +35,7 @@ def _click(nova):
 
 
 DOC = ('`frametest` (windows that draw their own title bar: WM_NCCALCSIZE taking its place, the desktop drawing '
-       'none; moved and resized from the program\'s own title bar and border, winit\'s drag_window, a double click '
+       'none, and keeping it, with the window\'s title in it; moved and resized from the program\'s own title bar and border, winit\'s drag_window, a double click '
        'maximizing, its own close button)')
 TESTS = [
     Test('frametest', 'frametest', [r'frametest: \d+ passed, 0 failed'],

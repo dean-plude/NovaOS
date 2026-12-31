@@ -1,6 +1,7 @@
 /*
  * logonui.exe — the sign-in and lock screen, and User Account Control's
- * prompt (Windows' LogonUI.exe and consent.exe)
+ * prompt (Windows' LogonUI.exe and consent.exe), and what is on the screen
+ * while the machine restarts or shuts down
  *
  * The desktop starts it as the system, and again if it ends
  * (kernel/wm/desktop.c).  The kernel says what is wanted and does what the
@@ -45,6 +46,7 @@ static unsigned  g_tries;                   /* the last try that g_msg is about 
 static UINT64    g_retry_at;                /* a wrong password: the next try not before (UiTicks) */
 
 static bool sign_in_screen(void) { return g_now.screen == LOGON_BOOT || g_now.screen == LOGON_LOCK; }
+static bool leaving(void)        { return g_now.screen >= LOGON_RESTARTING; }
 static bool credentials(void)    { return g_now.screen == LOGON_CREDENTIALS; }
 
 static void forget(void) { Wipe(g_pw, sizeof(g_pw)); g_pwlen = 0; }
@@ -318,13 +320,36 @@ static void press_prompt(int x, int y)
 /* -----------------------------------------------------------------------
  * The window
  * ----------------------------------------------------------------------- */
-static void on_paint(WND *w) { (void)w; if (sign_in_screen()) paint_sign_in(); else paint_prompt(); }
-static void on_key(WND *w, const KeyEvent *k) { (void)w; if (sign_in_screen()) key_sign_in(k); else key_prompt(k); }
+/* The machine goes */
+static bool g_painted, g_told;                             /* what says so was drawn; the kernel knows */
+static void paint_leaving(void)
+{
+    const char *says = g_now.screen == LOGON_RESTARTING ? "Restarting" : g_now.screen == LOGON_SHUTTING_DOWN ? "Shutting down" :
+                       "It's now safe to turn off your computer";
+    GdiTextCenter(0, g_h / 2 - GDI_FONT_H / 2, g_w, says, C_TEXT);
+    g_painted = true;
+}
+
+static void on_paint(WND *w)
+{
+    (void)w;
+    if (leaving()) paint_leaving();
+    else if (sign_in_screen()) paint_sign_in();
+    else paint_prompt();
+}
+
+static void on_key(WND *w, const KeyEvent *k)
+{
+    (void)w;
+    if (leaving()) return;
+    if (sign_in_screen()) key_sign_in(k);
+    else key_prompt(k);
+}
 
 static void on_mouse(WND *w, WmMouseMsg msg, int x, int y)
 {
     (void)w;
-    if (msg != WM_MOUSE_DOWN && msg != WM_MOUSE_DBLCLK) return;
+    if (leaving() || (msg != WM_MOUSE_DOWN && msg != WM_MOUSE_DBLCLK)) return;
     if (sign_in_screen()) press_sign_in(x, y);
     else press_prompt(x, y);
 }
@@ -342,6 +367,10 @@ static bool on_tick(WND *w)
     UiLocalTime(&t);
     UiScreen(0, &sw, &sh);
     if (sw != g_w || sh != g_h) { show(); return false; }
+    if (leaving()) {
+        if (g_painted && !g_told) { g_told = true; tell(LOGON_SHOWN, 0, false); }   /* (what was drawn is in its window by now) */
+        return false;
+    }
     bool changed = t.minute != minute || fresh;
     minute = t.minute;
     fresh = false;
@@ -353,10 +382,13 @@ static void on_close(WND *w) { if (g_win == w) g_win = NULL; }
 /* The window for what is wanted now, in place of the last one */
 static void show(void)
 {
-    static const NovaLayer frosted = { LAYER_SECURE, 0, 28, (int)C_NIGHT, 150 }, dimmed = { LAYER_SECURE, 0, 0, (int)GDI_BLACK, 150 };
+    static const NovaLayer frosted = { LAYER_SECURE, 0, 28, (int)C_NIGHT, 150 }, dimmed = { LAYER_SECURE, 0, 0, (int)GDI_BLACK, 150 },
+                           plain = { LAYER_SECURE, 0, 0, (int)C_NIGHT, 255 };
     if (g_win) WmDestroyWindow(g_win);
     UiScreen(0, &g_w, &g_h);
-    g_win = WmOpenLayer(sign_in_screen() ? "Sign in" : "User Account Control", 0, 0, 0, g_w, g_h, sign_in_screen() ? &frosted : &dimmed);
+    g_painted = g_told = false;
+    g_win = WmOpenLayer(leaving() ? "Goodbye" : sign_in_screen() ? "Sign in" : "User Account Control", 0, 0, 0, g_w, g_h,
+                        leaving() ? &plain : sign_in_screen() ? &frosted : &dimmed);
     if (!g_win) return;
     g_win->on_paint = on_paint;
     g_win->on_key = on_key;
@@ -397,6 +429,7 @@ static void on_news(void)
     }
     if (!fresh) { redraw(); return; }
     show();
+    if (leaving()) return;
     /* (the tests type once these lines are there: the window has the keyboard) */
     if (sign_in_screen()) UiLog("[LOGON] %s screen (%s)\n", g_now.screen == LOGON_LOCK ? "Lock" : "Sign-in", g_now.account[g_sel].name);
     else UiLog("[UAC] %s prompt for %s\n", credentials() ? "Credential" : "Consent", g_now.path);

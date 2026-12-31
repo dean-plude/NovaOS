@@ -1,6 +1,6 @@
 /*
- * raster.c — the GDI's drawing: clipping, fills, images, anti-aliased
- * shapes, blurs and text, onto the surface in raster.h
+ * raster.c — the GDI's drawing: clipping, fills, images, rounded
+ * rectangles, shadows and blurs, onto the surface in raster.h
  *
  * Public coordinates are logical pixels; everything is rasterized at
  * device resolution (logical × g.s).  Anti-aliasing is computed from a
@@ -11,19 +11,17 @@
  * keep one channel per byte, and a per-channel blend doesn't care which
  * byte holds which channel.
  *
- * Two places compile this file until the desktop has left the kernel
- * (docs/design/small-kernel.md): the kernel, for the desktop, and
- * novaui.dll, for the apps that have.  It needs nothing but a surface,
+ * Two places compile this file until the compositor has left the kernel
+ * (docs/design/small-kernel.md): the kernel, for window frames, and
+ * novaui.dll, for the programs, which draws text and more shapes besides
+ * (userland/novaui/text.c, paint.c).  It needs nothing but a surface,
  * memory (mm/vmm.h) and memcpy.
  */
 
 #include "raster.h"
-#include "font.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 
-#define LINE_BASELINE  12     /* baseline within the 16px logical line box */
-#define LARGE_BASELINE 23     /* baseline within the 30px heading line box */
 
 GdiSurface g_gdi;
 
@@ -36,18 +34,6 @@ static void span(int y, int x0, int x1, UINT32 n, int a)
     UINT32 *p = &g.buf[(INT64)y * g.bstride];
     if (a >= 255) for (int x = x0; x < x1; x++) p[x] = n;
     else          for (int x = x0; x < x1; x++) p[x] = blend(p[x], n, (UINT32)a);
-}
-
-static UINT32 isqrt64(UINT64 v)
-{
-    UINT64 r = 0, bit = (UINT64)1 << 62;
-    while (bit > v) bit >>= 2;
-    while (bit) {
-        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
-        else              { r >>= 1; }
-        bit >>= 2;
-    }
-    return (UINT32)r;
 }
 
 /* -----------------------------------------------------------------------
@@ -150,42 +136,6 @@ void GdiAlphaFill(GdiRect r, GdiColor c, int alpha)
              imin(alpha, 255));
 }
 
-void GdiGradientV(GdiRect r, GdiColor top, GdiColor bottom)
-{
-    if (!g.ready || r.h <= 0) return;
-    int s = g.s, y0 = r.y * s, h = r.h * s;
-    int ya = imax(y0, g.by0), yb = imin(y0 + h, g.by1);
-    for (int y = ya; y < yb; y++) {
-        int t = ((y - y0) * 255) / (h > 1 ? h - 1 : 1);
-        span(y, r.x * s, (r.x + r.w) * s, pixof(GdiLerp(top, bottom, t)), 255);
-    }
-}
-
-void GdiGradientH(GdiRect r, GdiColor left, GdiColor right)
-{
-    if (!g.ready || r.w <= 0) return;
-    int s = g.s, x0 = r.x * s, w = r.w * s;
-    int xa = imax(x0, g.cx0), xb = imin(x0 + w, g.cx1);
-    int ya = imax(r.y * s, g.cy0), yb = imin((r.y + r.h) * s, g.cy1);
-    for (int x = xa; x < xb; x++) {
-        int t = ((x - x0) * 255) / (w > 1 ? w - 1 : 1);
-        UINT32 n = pixof(GdiLerp(left, right, t));
-        for (int y = ya; y < yb; y++) g.buf[(INT64)y * g.bstride + x] = n;
-    }
-}
-
-void GdiHLine(int y, int x0, int x1, GdiColor c)
-{
-    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
-    GdiFillRect(RECT(x0, y, x1 - x0 + 1, 1), c);
-}
-
-void GdiVLine(int x, int y0, int y1, GdiColor c)
-{
-    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-    GdiFillRect(RECT(x, y0, 1, y1 - y0 + 1), c);
-}
-
 /* What the screen shows (the back buffer: every window composed, the
  * pointer not) in logical pixels from (@x, @y) on the primary monitor,
  * @w * @h of them as 0x00RRGGBB into @out (@w per row); pixels off the
@@ -202,20 +152,6 @@ void GdiReadScreen(int x, int y, int w, int h, UINT32 *out)
             o[i] = g.bgr ? v : ((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16);
         }
     }
-}
-
-void GdiPutPixel(int x, int y, GdiColor c)
-{
-    GdiFillRect(RECT(x, y, 1, 1), c);
-}
-
-/* Blit a source image of logical pixels (GdiColor / COLORREF format, one
- * UINT32 per logical pixel, @src_stride pixels per row) into the logical
- * rect @dst, scaling each logical pixel to the display scale and clipping.
- * Used to composite a user program's window bitmap. */
-void GdiBlitBGRA(GdiRect dst, const UINT32 *src, int src_stride)
-{
-    GdiBlitBGRAScaled(dst, src, src_stride, 1);
 }
 
 void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
@@ -268,15 +204,6 @@ void GdiBlendBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)
             out[x] = n;
         }
     }
-}
-
-/* Blend one straight-alpha 0xAARRGGBB value at device (x, y) (in the clip) */
-static inline void put_argb(int x, int y, UINT32 a, UINT32 r, UINT32 gg, UINT32 b)
-{
-    if (!a) return;
-    UINT32 *p = &g.buf[(INT64)y * g.bstride + x];
-    UINT32 n = pixof(r | gg << 8 | b << 16);
-    *p = a >= 255 ? n : blend(*p, n, a);
 }
 
 void GdiDrawImage(GdiRect dst, const UINT32 *px, int sw, int sh)
@@ -332,32 +259,22 @@ void GdiDrawImage(GdiRect dst, const UINT32 *px, int sw, int sh)
     }
 }
 
-void GdiDrawImageDevice(int lx, int ly, const UINT32 *px, int w, int h)
+/* A picture of coverage only (8 bits a pixel, @w x @h, @k pixels per logical
+ * one) at logical (@lx, @ly), in one colour: text that a program drew */
+void GdiDrawMask(int lx, int ly, const UINT8 *cov, int w, int h, int k, GdiColor c)
 {
-    if (!g.ready || !px) return;
-    int ox = lx * g.s, oy = ly * g.s;
-    int x0 = imax(ox, g.cx0), x1 = imin(ox + w, g.cx1);
-    int y0 = imax(oy, g.cy0), y1 = imin(oy + h, g.cy1);
+    if (!g.ready || !cov || k < 1) return;
+    int s = g.s, ox = lx * s, oy = ly * s, n = imax(1, k / s);     /* (@n x @n of them to a device pixel) */
+    int x0 = imax(ox, g.cx0), x1 = imin(ox + w * s / k, g.cx1);
+    int y0 = imax(oy, g.cy0), y1 = imin(oy + h * s / k, g.cy1);
+    UINT32 col = pixof(c);
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) {
-            UINT32 v = px[(size_t)(y - oy) * w + (x - ox)];
-            put_argb(x, y, v >> 24, v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF);
+            int sx = (x - ox) * k / s, sy = (y - oy) * k / s, a = 0;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++) a += sx + i < w && sy + j < h ? cov[(size_t)(sy + j) * w + sx + i] : 0;
+            plot(x, y, col, a / (n * n));
         }
-}
-
-void GdiDrawImageZoom(int lx, int ly, const UINT32 *px, int w, int h, int k)
-{
-    if (!g.ready || !px || k < 1) return;
-    int ox = lx * g.s, oy = ly * g.s;
-    int x0 = imax(ox, g.cx0), x1 = imin(ox + w * k, g.cx1);
-    int y0 = imax(oy, g.cy0), y1 = imin(oy + h * k, g.cy1);
-    for (int y = y0; y < y1; y++) {
-        const UINT32 *row = px + (size_t)((y - oy) / k) * w;
-        for (int x = x0; x < x1; x++) {
-            UINT32 v = row[(x - ox) / k];
-            put_argb(x, y, v >> 24, v >> 16 & 0xFF, v >> 8 & 0xFF, v & 0xFF);
-        }
-    }
 }
 
 /* -----------------------------------------------------------------------
@@ -546,6 +463,8 @@ void GdiFillCircle(int cx, int cy, int rad, GdiColor c)
     }
 }
 
+#define POLY_MAX 16
+
 /* Signed distance (1/256 px, negative inside) from point (px,py), given
  * in 1/256 device px, to a polygon given in the same units. */
 static int poly_sd(const GdiPoint *p, int n, int px, int py)
@@ -575,8 +494,6 @@ static int poly_sd(const GdiPoint *p, int n, int px, int py)
     int d = (int)isqrt64((UINT64)(best < 0 ? 0 : best));
     return in ? -d : d;
 }
-
-#define POLY_MAX 16
 
 /* Convert 1/16 logical vertices to 1/256 device units, offset by (ox, oy)
  * device px; returns the device bounding box. */
@@ -627,26 +544,6 @@ void GdiLine(GdiPoint a, GdiPoint b, int width16, GdiColor c)
     GdiFillPolygon(q, 4, c);
 }
 
-void GdiFillUnderCurve(GdiRect r, GdiCurveFn fn, void *ctx, GdiColor c)
-{
-    if (!g.ready || !fn || r.w <= 0 || r.h <= 0) return;
-    int s = g.s;
-    UINT32 n = pixof(c);
-    /* clamp to the clip rect too: the column fill below writes directly */
-    int top = imax(r.y * s, g.cy0) * FX, bot = imin((r.y + r.h) * s, g.cy1);
-    for (int x = imax(r.x * s, g.cx0); x < imin((r.x + r.w) * s, g.cx1); x++) {
-        int xl = (x * FX + FX / 2) / s;             /* 1/256 logical */
-        int yd = fn(xl, ctx) * s;                   /* 1/256 device  */
-        if (yd < top) yd = top;
-        int yi = yd / FX;
-        if (yi >= bot) continue;
-        /* partial pixel where the curve crosses, then solid below */
-        plot(x, yi, n, ((FX - (yd % FX)) * 255) / FX);
-        UINT32 *p = &g.buf[(INT64)(yi + 1) * g.bstride + x];
-        for (int y = yi + 1; y < bot; y++, p += g.bstride) *p = n;
-    }
-}
-
 /* -----------------------------------------------------------------------
  * Blur ("acrylic" backdrops, text shadows)
  * ----------------------------------------------------------------------- */
@@ -671,33 +568,12 @@ static void box_pass32(UINT32 *p, int n, int step, int r, UINT32 *tmp)
     }
 }
 
-static void box_pass8(UINT8 *p, int n, int step, int r, UINT8 *tmp)
-{
-    if (n <= 1 || r <= 0) return;
-    UINT32 sum = 0, d = (UINT32)(2 * r + 1);
-    for (int i = 0; i < n; i++) tmp[i] = p[(size_t)i * step];
-    for (int k = -r; k <= r; k++) sum += tmp[imin(imax(k, 0), n - 1)];
-    for (int i = 0; i < n; i++) {
-        p[(size_t)i * step] = (UINT8)(sum / d);
-        sum += tmp[imin(i + r + 1, n - 1)];
-        sum -= tmp[imax(i - r, 0)];
-    }
-}
-
 /* Three box passes each way approximate a Gaussian of about 2r */
 static void blur32(UINT32 *p, int w, int h, int r, UINT32 *tmp)
 {
     for (int it = 0; it < 3; it++) {
         for (int y = 0; y < h; y++) box_pass32(p + (size_t)y * w, w, 1, r, tmp);
         for (int x = 0; x < w; x++) box_pass32(p + x, h, w, r, tmp);
-    }
-}
-
-static void blur8(UINT8 *p, int w, int h, int r, UINT8 *tmp)
-{
-    for (int it = 0; it < 3; it++) {
-        for (int y = 0; y < h; y++) box_pass8(p + (size_t)y * w, w, 1, r, tmp);
-        for (int x = 0; x < w; x++) box_pass8(p + x, h, w, r, tmp);
     }
 }
 
@@ -814,176 +690,4 @@ void GdiBackdrop(GdiRect r, int rad, int blur, GdiColor tint, int tint_alpha)
             row[x] = c >= 255 ? v : blend(row[x], v, (UINT32)c);
         }
     }
-}
-
-/* -----------------------------------------------------------------------
- * Text
- * ----------------------------------------------------------------------- */
-static const GdiFace *face(int style) { return &g_gdi_faces[style][g.s - 1]; }
-
-static const GdiGlyph *glyph(const GdiFace *f, unsigned char c)
-{
-    if (c < f->first || c >= f->first + f->count) c = '?';
-    return &f->glyphs[c - f->first];
-}
-
-/* Advance width of a string in 26.6 device pixels */
-static int text_adv(const char *s, int style)
-{
-    if (!s) return 0;
-    const GdiFace *f = face(style);
-    int w = 0;
-    for (; *s; s++) w += glyph(f, (unsigned char)*s)->adv;
-    return w;
-}
-
-static int adv_to_logical(int adv) { return (adv + 64 * g.s - 1) / (64 * g.s); }
-
-int GdiTextW(const char *s)     { return g.ready ? adv_to_logical(text_adv(s, GDI_FONT_REGULAR)) : 0; }
-int GdiTextBoldW(const char *s) { return g.ready ? adv_to_logical(text_adv(s, GDI_FONT_BOLD)) : 0; }
-
-/* Draw starting at pen position `pen` (26.6 device px) on logical line y */
-static void text_draw_at(int pen, int y, const char *s, GdiColor fg, int style)
-{
-    if (!g.ready || !s) return;
-    const GdiFace *f = face(style);
-    UINT32 n    = pixof(fg);
-    int    base = (y + (style == GDI_FONT_DISPLAY ? LARGE_BASELINE : LINE_BASELINE)) * g.s;
-    for (; *s; s++) {
-        const GdiGlyph *gl = glyph(f, (unsigned char)*s);
-        int gx = ((pen + 32) >> 6) + gl->bx;
-        int gy = base - gl->by;
-        const UINT8 *bm = f->bits + gl->off;
-        for (int r = 0; r < gl->h; r++)
-            for (int col = 0; col < gl->w; col++)
-                plot(gx + col, gy + r, n, bm[r * gl->w + col]);
-        pen += gl->adv;
-    }
-}
-
-static void text_draw(int x, int y, const char *s, GdiColor fg, int style)
-{
-    text_draw_at(x * g.s * 64, y, s, fg, style);
-}
-
-void GdiTextT(int x, int y, const char *s, GdiColor fg)
-{
-    text_draw(x, y, s, fg, GDI_FONT_REGULAR);
-}
-
-void GdiTextBold(int x, int y, const char *s, GdiColor fg)
-{
-    text_draw(x, y, s, fg, GDI_FONT_BOLD);
-}
-
-void GdiText(int x, int y, const char *s, GdiColor fg, GdiColor bg)
-{
-    GdiFillRect(RECT(x, y, GdiTextW(s), GDI_FONT_H), bg);
-    text_draw(x, y, s, fg, GDI_FONT_REGULAR);
-}
-
-void GdiTextLarge(int x, int y, const char *s, GdiColor fg)
-{
-    text_draw(x, y, s, fg, GDI_FONT_DISPLAY);
-}
-
-int GdiTextLargeW(const char *s)
-{
-    return g.ready ? adv_to_logical(text_adv(s, GDI_FONT_DISPLAY)) : 0;
-}
-
-void GdiTextMono(int x, int y, const char *s, GdiColor fg)
-{
-    text_draw(x, y, s, fg, GDI_FONT_MONO);
-}
-
-void GdiTextMonoN(int x, int y, const char *s, int n, GdiColor fg)
-{
-    if (!g.ready || !s || n <= 0) return;
-    char buf[256];
-    while (n > 0) {                       /* draw in chunks, keeping the grid */
-        int k = imin(n, (int)sizeof(buf) - 1);
-        memcpy(buf, s, (size_t)k);
-        buf[k] = '\0';
-        text_draw(x, y, buf, fg, GDI_FONT_MONO);
-        x += (k * GdiMonoCellW256()) / 256;
-        s += k; n -= k;
-    }
-}
-
-int GdiMonoCellW256(void)
-{
-    if (!g.ready) return 8 * 256;
-    /* 26.6 device → 1/256 logical: × 4 / scale */
-    return glyph(face(GDI_FONT_MONO), 'M')->adv * 4 / g.s;
-}
-
-void GdiTextCenter(int x, int y, int w, const char *s, GdiColor fg)
-{
-    if (!g.ready || !s) return;
-    /* Centre with sub-pixel precision rather than rounding the width */
-    int adv = text_adv(s, GDI_FONT_REGULAR);
-    int off = (w * g.s * 64 - adv) / 2;
-    if (off < 0) off = 0;
-    text_draw_at(x * g.s * 64 + off, y, s, fg, GDI_FONT_REGULAR);
-}
-
-/* A soft drop shadow under text drawn at pen position @pen (26.6 device
- * px) on line y: the glyph coverage, blurred, in black at @alpha, one
- * logical pixel lower. */
-static void text_shadow_at(int pen, int y, const char *s, int alpha)
-{
-    if (!g.ready || !s || !*s) return;
-    const GdiFace *f = face(GDI_FONT_REGULAR);
-    int br = g.s;                                 /* blur radius per pass */
-    int pad = 3 * br + 2;
-    int ox = (pen >> 6) - pad, oy = y * g.s - pad + g.s;   /* shadow offset: 1 logical px down */
-    int w = (text_adv(s, GDI_FONT_REGULAR) >> 6) + 2 * pad + 4, h = GDI_FONT_H * g.s + 2 * pad;
-    UINT8 *m = kzalloc((size_t)w * h), *tmp = kmalloc((size_t)imax(w, h));
-    if (!m || !tmp) { kfree(m); kfree(tmp); return; }
-    int base = LINE_BASELINE * g.s + pad, pen0 = pen;
-    for (const char *c = s; *c; c++) {
-        const GdiGlyph *gl = glyph(f, (unsigned char)*c);
-        int gx = ((pen + 32) >> 6) + gl->bx - (pen0 >> 6) + pad, gy = base - gl->by;
-        const UINT8 *bm = f->bits + gl->off;
-        for (int r = 0; r < gl->h; r++)
-            for (int col = 0; col < gl->w; col++) {
-                int px = gx + col, py = gy + r;
-                if (px >= 0 && px < w && py >= 0 && py < h) {
-                    UINT8 v = bm[r * gl->w + col];
-                    if (v > m[(size_t)py * w + px]) m[(size_t)py * w + px] = v;
-                }
-            }
-        pen += gl->adv;
-    }
-    blur8(m, w, h, br, tmp);
-    UINT32 black = pixof(GDI_BLACK);
-    for (int yy = 0; yy < h; yy++)
-        for (int xx = 0; xx < w; xx++) {
-            int a = m[(size_t)yy * w + xx] * alpha / 255;
-            if (a) {
-                /* the blur spreads coverage thin: strengthen it a little */
-                a = imin(255, a * 2);
-                plot(ox + xx, oy + yy, black, a);
-            }
-        }
-    kfree(m);
-    kfree(tmp);
-}
-
-void GdiTextShadowCenter(int x, int y, int w, const char *s, GdiColor fg, int shadow)
-{
-    if (!g.ready || !s) return;
-    int adv = text_adv(s, GDI_FONT_REGULAR);
-    int off = (w * g.s * 64 - adv) / 2;
-    if (off < 0) off = 0;
-    text_shadow_at(x * g.s * 64 + off, y, s, shadow);
-    text_draw_at(x * g.s * 64 + off, y, s, fg, GDI_FONT_REGULAR);
-}
-
-void GdiTextShadow(int x, int y, const char *s, GdiColor fg, int shadow)
-{
-    if (!g.ready || !s) return;
-    text_shadow_at(x * g.s * 64, y, s, shadow);
-    text_draw_at(x * g.s * 64, y, s, fg, GDI_FONT_REGULAR);
 }

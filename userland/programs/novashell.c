@@ -169,7 +169,7 @@ const NovaShellWindow *WindowOfApp(AppId id)
 }
 
 int  AppOfWindow(const NovaShellWindow *w) { return g_app[w - g_windows]; }
-void WindowHasIcon(int id) { for (int i = 0; i < g_nwindows; i++) if (g_windows[i].id == id) g_windows[i].flags &= ~SHELL_W_NO_ICON; }
+void WindowHas(int id, unsigned waited)    { for (int i = 0; i < g_nwindows; i++) if (g_windows[i].id == id) g_windows[i].flags &= ~waited; }
 void WindowDo(int id, int what)            { SysShell((unsigned)id, SHELL_DO, (void *)(uintptr_t)what); }
 
 void WindowToggle(const NovaShellWindow *w)
@@ -292,7 +292,7 @@ static void on_news(void)
             DeskPlace();
             DockPlace();
         }
-        if (g_state.windows != was.windows) windows_look();
+        if (g_state.windows != was.windows || g_state.scale != was.scale) windows_look();   /* (titles are drawn for a scale) */
         if (g_state.windows != was.windows || g_state.tray != was.tray || g_state.balloon != was.balloon ||
             ((g_state.flags ^ was.flags) & SHELL_COVERED)) DockUpdate();
         SwitcherUpdate();

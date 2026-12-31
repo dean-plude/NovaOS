@@ -12,7 +12,7 @@
 #pragma once
 
 #include "../../kernel/include/types.h"
-#include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 
 #define ICON_MAX_IMAGES 24
 

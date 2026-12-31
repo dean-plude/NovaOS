@@ -1,6 +1,6 @@
 # Inter
 
-The desktop UI font. `kernel/gdi/font_inter.c` contains glyph bitmaps
+The desktop UI font. `userland/novaui/font_inter.c` contains glyph bitmaps
 rasterized from **Inter 4.1** (Regular and SemiBold) by Rasmus Andersson,
 licensed under the SIL Open Font License 1.1 (see `LICENSE.txt`).
 

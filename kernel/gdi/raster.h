@@ -1,6 +1,6 @@
 /*
  * raster.h — inside the GDI: the surface being drawn on, and the pixel
- * helpers raster.c and gdi.c share.  Apps include gdi.h.
+ * helpers raster.c, gdi.c and novaui.dll's share.  Apps include gdi.h.
  */
 
 #pragma once
@@ -79,4 +79,25 @@ static inline int cov_of(int sd)
     if (c <= 0) return 0;
     if (c >= FX) return 255;
     return (c * 255) / FX;
+}
+
+static inline UINT32 isqrt64(UINT64 v)
+{
+    UINT64 r = 0, bit = (UINT64)1 << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else              { r >>= 1; }
+        bit >>= 2;
+    }
+    return (UINT32)r;
+}
+
+/* Blend one straight-alpha 0xAARRGGBB value at device (x, y) (in the clip) */
+static inline void put_argb(int x, int y, UINT32 a, UINT32 r, UINT32 gg, UINT32 b)
+{
+    if (!a) return;
+    UINT32 *p = &g.buf[(INT64)y * g.bstride + x];
+    UINT32 n = pixof(r | gg << 8 | b << 16);
+    *p = a >= 255 ? n : blend(*p, n, a);
 }

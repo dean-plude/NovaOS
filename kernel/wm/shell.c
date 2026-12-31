@@ -112,13 +112,19 @@ static UINT32 mix(UINT32 h, const void *p, size_t n)
     return h;
 }
 
+static bool title_waits(const WND *w)
+{
+    return (w->style & WS_TITLEBAR) && w->title[0] && (!w->drawn.px || w->drawn.seq != w->title_seq || w->drawn.scale != GdiScale());
+}
+
 static UINT32 window_flags(const WND *w)
 {
     bool can_min = (w->style & WS_MINMAXBTN) != 0;
     return (w->active ? SHELL_W_ACTIVE : 0) | (w->minimized ? SHELL_W_MINIMIZED : 0) | (w->maximized ? SHELL_W_MAXIMIZED : 0) |
            (w->snapped ? SHELL_W_SNAPPED : 0) | (can_min ? SHELL_W_CAN_MIN : 0) |
            (can_min && !w->fixed_size ? SHELL_W_CAN_TILE : 0) | (w->attention ? SHELL_W_ATTENTION : 0) |
-           (w->badge ? SHELL_W_BADGE : 0) | (w->owner ? SHELL_W_OWNED : 0) | (!w->icon && (w->style & WS_TITLEBAR) ? SHELL_W_NO_ICON : 0);
+           (w->badge ? SHELL_W_BADGE : 0) | (w->owner ? SHELL_W_OWNED : 0) | (!w->icon && (w->style & WS_TITLEBAR) ? SHELL_W_NO_ICON : 0) |
+           (title_waits(w) ? SHELL_W_NO_TITLE : 0);
 }
 
 static void describe(const WND *w, NovaShellWindow *o)
@@ -128,17 +134,20 @@ static void describe(const WND *w, NovaShellWindow *o)
     o->flags = window_flags(w);
     o->progress_state = w->progress_state;
     o->progress = w->progress;
+    o->title_seq = w->title_seq;
     ksnprintf(o->title, sizeof(o->title), "%s", w->title);
     ksnprintf(o->program, sizeof(o->program), "%s", w->program);
 }
 
+/* (what a title bar waits for is no news by itself: it comes with a new
+ * window or title, and what the shell cannot draw yet it remembers) */
 static UINT32 windows_now(void)
 {
     WND *w[WM_MAX_WINDOWS];
     int n = WmListTitled(w, WM_MAX_WINDOWS);
     UINT32 h = 2166136261u;
     for (int i = 0; i < n; i++) {
-        UINT32 f[4] = { (UINT32)w[i]->id, window_flags(w[i]), w[i]->progress_state, w[i]->progress };
+        UINT32 f[4] = { (UINT32)w[i]->id, window_flags(w[i]) & ~(UINT32)(SHELL_W_NO_ICON | SHELL_W_NO_TITLE), w[i]->progress_state, w[i]->progress };
         h = mix(h, f, sizeof(f));
         h = mix(h, w[i]->title, strlen(w[i]->title) + 1);
         if (w[i]->badge) h = mix(h, w[i]->badge_px, sizeof(w[i]->badge_px));
@@ -186,6 +195,7 @@ static void look(NovaShellState *s)
     UmBalloonView b;
     s->balloon = UmTrayBalloon(&b) ? b.seq : 0;
     s->opens = g_opens;
+    s->scale = (unsigned)GdiScale();
     s->monitors = (unsigned)GdiMonitorCount();
     if (s->monitors > SHELL_MONITORS) s->monitors = SHELL_MONITORS;
     for (unsigned i = 0; i < s->monitors; i++) {
@@ -298,6 +308,33 @@ static UINT64 take_icon(int id, UINT64 ptr)
     DesktopLock();
     WND *w = ok ? WmWindowById(id) : NULL;
     if (w) { old = w->icon; w->icon = px; px = NULL; WmInvalidate(); }
+    DesktopUnlock();
+    kfree(px);
+    kfree(old);
+    return w != NULL;
+}
+
+/* A window's title, drawn.  It may have another one by now: then this one
+ * shows until that one is drawn too */
+static UINT64 take_title(int id, UINT64 ptr)
+{
+    NovaShellTitle t;
+    if (!get(&t, ptr, sizeof(t)) || t.scale < 1 || t.scale > GDI_MAX_SCALE || t.w < 1 || t.w > SHELL_TITLE_W * t.scale) return 0;
+    size_t bytes = (size_t)t.w * t.scale * SHELL_TITLE_H;
+    UINT8 *px = kmalloc(bytes), *old = NULL;
+    bool ok = px && get(px, t.pixels, bytes);
+    DesktopLock();
+    WND *w = ok ? WmWindowById(id) : NULL;
+    if (w) {
+        old = w->drawn.px;
+        w->drawn.px = px;
+        w->drawn.w = (int)t.w;
+        w->drawn.h = (int)(t.scale * SHELL_TITLE_H);
+        w->drawn.scale = (int)t.scale;
+        w->drawn.seq = t.seq;
+        px = NULL;
+        WmInvalidateRect(RECT(w->frame.x, w->frame.y, w->frame.w, WM_TITLEBAR_H));
+    }
     DesktopUnlock();
     kfree(px);
     kfree(old);
@@ -452,6 +489,7 @@ UINT64 ShellCtl(UINT64 arg, UINT64 op, UINT64 ptr)
     case SHELL_WINDOWS:     return give_windows(ptr);
     case SHELL_BADGE:       return give_badge((int)arg, ptr);
     case SHELL_ICON:        return take_icon((int)arg, ptr);
+    case SHELL_TITLE:       return take_title((int)arg, ptr);
     case SHELL_DO:          return window_do((int)arg, ptr);
     case SHELL_TRAY:        return give_tray(ptr);
     case SHELL_TRAY_PIXELS: return give_tray_pixels((int)arg, ptr);

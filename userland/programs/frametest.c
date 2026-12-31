@@ -13,7 +13,8 @@
  *  - giving the title bar back (DefWindowProc's WM_NCCALCSIZE again,
  *    SWP_FRAMECHANGED) brings the desktop's back, and taking it again
  *    takes it away; a window that never touches WM_NCCALCSIZE keeps the
- *    desktop's title bar.
+ *    desktop's title bar, with its title in it, the next one after
+ *    SetWindowText and none for an empty one.
  * With the PS/2 mouse, driven by the self-test after the program puts the
  * pointer in place (SetCursorPos):
  *  - dragging its own title bar (HTCAPTION) moves the window: the program
@@ -199,6 +200,23 @@ static int corner_drawn(HWND h)
     return got == want;
 }
 
+/* How many points of the desktop's title bar over @h, where the title is,
+ * are light on the screen: the letters are, the bar is not */
+static int title_ink(HWND h)
+{
+    RECT r;
+    int n = 0;
+    GetWindowRect(h, &r);
+    HDC dc = GetDC(NULL);
+    for (int y = r.top + 8; y < r.top + 24; y++)
+        for (int x = r.left + 34; x < r.left + 124; x += 2) {
+            COLORREF c = GetPixel(dc, x, y);
+            n += c != 0xFFFFFFFFu && GetRValue(c) > 120 && GetGValue(c) > 120;
+        }
+    ReleaseDC(NULL, dc);
+    return n;
+}
+
 static void front(HWND h)
 {
     SetForegroundWindow(h);
@@ -230,6 +248,19 @@ int main(void)
     insets(plain, &in);
     check(in.top >= 32 && in.left <= 1, "a window that leaves WM_NCCALCSIZE alone keeps the desktop's title bar (client %ld, %ld in)",
           (long)in.left, (long)in.top);
+    ShowWindow(plain, SW_SHOW);
+    front(plain);
+    PUMP_UNTIL(title_ink(plain) >= 40, 5000);
+    int ink = title_ink(plain);
+    check(ink >= 40, "... with its title in it (%d light points)", ink);
+    SetWindowTextW(plain, L"");
+    PUMP_UNTIL(title_ink(plain) == 0, 5000);
+    ink = title_ink(plain);
+    check(ink == 0, "... none once it is empty (%d)", ink);
+    SetWindowTextW(plain, L"Another title");
+    PUMP_UNTIL(title_ink(plain) >= 40, 5000);
+    ink = title_ink(plain);
+    check(ink >= 40, "... and the next one (%d)", ink);
     DestroyWindow(plain);
 
     HWND top = make(L"frametest top", top_proc, L"SumatraPDF-like", 80, 80, 400, 300);

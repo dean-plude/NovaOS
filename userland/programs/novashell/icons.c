@@ -224,11 +224,19 @@ static void draw_title(void *arg)
 void IconsForWindows(void)
 {
     static UINT32 px[SHELL_ICON_PX * SHELL_ICON_PX];
-    int n;
+    static UINT8 text[SHELL_TITLE_W * GDI_MAX_SCALE * SHELL_TITLE_H * GDI_MAX_SCALE];
+    int n, scale = (int)g_state.scale;
     const NovaShellWindow *w = Windows(&n);
     for (int i = 0; i < n; i++) {
+        if (w[i].flags & SHELL_W_NO_TITLE) {
+            NovaShellTitle t = { w[i].title_seq, (unsigned)scale, (unsigned)(SHELL_TITLE_W * scale), (uintptr_t)text };
+            int used = UiTextMask(w[i].title, scale, SHELL_TITLE_LEFT, text, (int)t.w);
+            for (int y = 1; y < SHELL_TITLE_H * scale; y++) memmove(text + y * used, text + y * (int)t.w, (size_t)used);
+            t.w = (unsigned)used;
+            if (used && SysShell((unsigned)w[i].id, SHELL_TITLE, &t)) WindowHas(w[i].id, SHELL_W_NO_TITLE);
+        }
         if (!(w[i].flags & SHELL_W_NO_ICON)) continue;
         Title t = { &w[i], false };
-        if (UiRender(px, SHELL_ICON_PX, draw_title, &t) && t.there && SysShell((unsigned)w[i].id, SHELL_ICON, px)) WindowHasIcon(w[i].id);
+        if (UiRender(px, SHELL_ICON_PX, draw_title, &t) && t.there && SysShell((unsigned)w[i].id, SHELL_ICON, px)) WindowHas(w[i].id, SHELL_W_NO_ICON);
     }
 }

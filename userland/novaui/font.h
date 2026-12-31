@@ -1,8 +1,7 @@
 /*
- * font.h — pre-rasterized anti-aliased font faces for the GDI
+ * font.h — the desktop's own font faces, drawn ahead of time
  *
- * The kernel is built without SSE, so it cannot run a TrueType rasterizer.
- * Instead tools/mkfont.c rasterizes the font on the build host (FreeType,
+ * tools/mkfont.c rasterizes them on the build host (FreeType,
  * light hinting, 8-bit coverage) into font_inter.c, one face per style
  * and per integer display scale.  At run time glyphs are only blended.
  * Styles: Inter Regular, Inter SemiBold ("bold"), Cascadia Mono, and a
@@ -11,7 +10,7 @@
 
 #pragma once
 
-#include "../include/types.h"
+#include "../../kernel/gdi/gdi.h"
 
 typedef struct {
     UINT32 off;      /* offset of the glyph's coverage bitmap in bits[] */
@@ -37,5 +36,4 @@ enum {
 };
 
 /* Faces for display scales 1..GDI_MAX_SCALE, indexed [style][scale - 1] */
-#define GDI_MAX_SCALE  2
 extern const GdiFace g_gdi_faces[GDI_FONT_STYLES][GDI_MAX_SCALE];

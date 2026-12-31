@@ -10,7 +10,6 @@
  */
 
 #include "raster.h"
-#include "font.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
@@ -456,7 +455,6 @@ void GdiCursorDrawSys(int dx, int dy, int id, int phase)
 }
 
 /* The arrow */
-void GdiCursorDraw(int dx, int dy) { GdiCursorDrawSys(dx, dy, OCR_NORMAL, 0); }
 
 void GdiCursorDrawShape(int dx, int dy, const GdiCursorShape *c, int frame)
 {

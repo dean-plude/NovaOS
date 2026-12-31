@@ -1,5 +1,5 @@
 /*
- * mkfont.c — rasterize the GDI font faces into kernel/gdi/font_inter.c
+ * mkfont.c — rasterize the desktop's font faces into userland/novaui/font_inter.c
  *
  * Host-side tool; the kernel itself never needs FreeType.  Re-run it only
  * when changing the font, sizes or character range:
@@ -7,7 +7,7 @@
  *   cc -O2 $(pkg-config --cflags freetype2) tools/mkfont.c \
  *      $(pkg-config --libs freetype2) -o mkfont
  *   ./mkfont Inter-Regular.ttf Inter-SemiBold.ttf CascadiaMono-Regular.ttf \
- *       > kernel/gdi/font_inter.c
+ *       > userland/novaui/font_inter.c
  *
  * Faces: Inter Regular 13px, Inter SemiBold 13px, Cascadia Mono 13px and
  * Inter SemiBold 24px (headings), each at every display scale.

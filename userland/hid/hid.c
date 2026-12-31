@@ -125,7 +125,7 @@ HIDAPI_ BOOLEAN WINAPI HidD_GetAttributes(HANDLE dev, PHIDD_ATTRIBUTES a)
     a->Size = sizeof(*a);
     a->VendorID = i.vid;
     a->ProductID = i.pid;
-    a->VersionNumber = i.kind == NOVA_PAD_HID ? 0x0100 : 0x0114;
+    a->VersionNumber = 0x0114;
     return TRUE;
 }
 

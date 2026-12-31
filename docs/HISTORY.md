@@ -20982,6 +20982,17 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   data: nothing old is read, nothing outside it changes, and
   `scripts/ntfs-check.py` finds nothing wrong.
 
+## Games read HID controllers themselves
+
+- DirectInput (`dinput8.dll`, `dinput.dll`) and winmm's joystick functions
+  read a HID game pad or joystick through `hid.dll`, in the program that
+  plays, as on Windows. The kernel had a driver that decoded every
+  controller's reports for them, `gamehid`; it is gone, and the controller's
+  collection has no driver, as Windows leaves it.
+- A controller that is unplugged and plugged in again is the same
+  DirectInput device, so a game that still has it open gets it back.
+- Xbox controllers are not HID devices and work as before.
+
 ## The installer writes disks from a program of its own
 
 - Installing NovaOS (partitions, formatting, shrinking Windows, copying

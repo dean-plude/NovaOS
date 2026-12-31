@@ -1,35 +1,26 @@
 /*
- * update.c — updating an installed NovaOS (see update.h)
+ * update.c — an update of NovaOS on the EFI System Partition (see update.h)
  *
- * Checking and installing run on a thread of their own ("update"), one
- * request at a time; the App Store and the Terminal's `update` start them
- * and show UpdateGetStatus.  An update the boot loader started is watched
- * by another ("update watch", UpdateBootWatch) until the desktop is up,
- * which then finishes it; one that failed is thrown away by a third
- * (UpdateBootDone).
+ * The update service brings the files (UpdateStage).  An update the boot
+ * loader started is watched by a thread ("update watch", UpdateBootWatch)
+ * until the desktop is up, which then finishes it; one that failed is
+ * thrown away by another (UpdateBootDone).
  */
 
 #include "update.h"
-#include "update_key.h"
 #include "fat.h"
 #include "persist.h"
 #include "setup.h"
 #include "recovery.h"
-#include "../net/net.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../um/um.h"
-#include "../hal/fwcfg.h"
 #include "../hal/acpi.h"
 #include "../hal/watchdog.h"
 #include "../arch/x86_64/apic.h"
 #include "mbedtls/sha256.h"
-#include "monocypher-ed25519.h"
-
-_Static_assert(sizeof(UPDATE_SIGNING_KEY) == 1 || sizeof(UPDATE_SIGNING_KEY) == 65,
-               "UPDATE_SIGNING_KEY (update_key.h) is 64 hex digits or empty");
 
 #define NOVA_DIR     "\\EFI\\NOVA"
 #define BOOT_DIR     "\\EFI\\BOOT"
@@ -51,311 +42,10 @@ static volatile bool g_start_good;       /* ... reached the desktop */
 static volatile UINT32 g_steps;          /* steps forward the start made (UpdateBootProgress) */
 static const char *volatile g_step = "starting the kernel";
 static char   g_notice[160];
+static char   g_ready[NOVA_STAMP_VER_MAX];   /* the version staged since this start, or "" */
 
-static volatile UpdateStatus g_st;
-static volatile bool g_busy;
-static bool   g_want_install;            /* the request: check, then install if newer */
-
-/* What the last check found */
-typedef struct {
-    char   url[512];
-    UINT64 size;
-    UINT8  sha[32];
-    bool   present;
-} UpdFile;
-static UpdFile g_kernel, g_loader;
-static char    g_channel_used[512];      /* the channel the last check read */
-
-/* ---------------------------------------------------------------------------
- * Status
- * ------------------------------------------------------------------------- */
-void UpdateGetStatus(UpdateStatus *out)
-{
-    /* busy first: once the updater is done its state is final, so a reader
-     * that sees it idle must not hold a state copied while it still ran */
-    bool busy = __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE);
-    memcpy(out, (const void *)&g_st, sizeof(*out));
-    out->busy = busy;
-}
-
-static void set_state(UpdateState s) { g_st.state = s; }
-
-static void step(const char *text)
-{
-    strncpy((char *)g_st.step, text, sizeof(g_st.step) - 1);
-    g_st.step[sizeof(g_st.step) - 1] = '\0';
-    kprintf("[UPDATE] %s\n", text);
-}
-
-static void fail(const char *fmt, ...)
-{
-    char buf[sizeof(g_st.error)];
-    __builtin_va_list ap;
-    __builtin_va_start(ap, fmt);
-    kvsnprintf(buf, sizeof(buf), fmt, ap);
-    __builtin_va_end(ap);
-    memcpy((char *)g_st.error, buf, sizeof(buf));
-    kprintf("[UPDATE] Failed: %s\n", buf);
-    set_state(UPDATE_FAILED);
-}
-
-const char *UpdateBootNotice(void) { return g_notice; }
-
-/* ---------------------------------------------------------------------------
- * The channel
- * ------------------------------------------------------------------------- */
-void UpdateGetChannel(char *out, int cap)
-{
-    if (!um_registry_get_sz(UPDATE_KEY, "Channel", out, cap) || !out[0]) {
-        strncpy(out, UPDATE_DEFAULT_CHANNEL, (size_t)cap - 1);
-        out[cap - 1] = '\0';
-    }
-}
-
-/* ---------------------------------------------------------------------------
- * Downloading (on the update thread: it waits for the network)
- * ------------------------------------------------------------------------- */
-/* GET @url, following redirects; the finished operation (status 200, the
- * body in *body) or NULL with the error set.  The caller releases it. */
-static NetOp *fetch(const char *url, const char **body, UINT32 *blen, bool progress)
-{
-    static char path[NET_URL_MAX], loc[NET_URL_MAX];     /* (the one update thread; signed redirects are long) */
-    char host[128];
-    UINT16 port;
-    bool https;
-    if (!NetParseUrl(url, host, sizeof(host), &port, path, sizeof(path), &https)) { fail("Bad address: %s", url); return NULL; }
-    /* Just after a start the network may not have an address yet (DHCP):
-     * give it up to 30 seconds.  A channel at an IPv4 address needs an IPv4
-     * one: a global IPv6 address can arrive before the DHCP lease, and a check
-     * made in between failed with "Could not connect". */
-    UINT32 literal;
-    bool v4_only = NetParseIp(host, &literal);
-    for (UINT64 until = sched_ticks() + 3000; sched_ticks() < until; sched_sleep_tick()) {
-        NetStatus ns;
-        NetGetStatus(&ns);
-        if (ns.configured || ns.ip || (!v4_only && NetHasIp6())) break;
-    }
-    for (int redirects = 0; redirects < 8; redirects++) {
-        NetOp *op = NetResolve(host);
-        if (!op) { fail("The network is busy."); return NULL; }
-        while (op->state == NET_PENDING) sched_sleep_tick();
-        if (op->state == NET_FAILED) { fail("Could not find %s (%s).", host, op->error[0] ? op->error : "no answer"); NetRelease(op); return NULL; }
-        NetIp ip = op->addr;
-        NetRelease(op);
-        op = NetHttpGetAddr(&ip, port, host, path, https);
-        if (!op) { fail("The network is busy."); return NULL; }
-        while (op->state == NET_PENDING) {
-            if (progress) g_st.got = op->len;
-            sched_sleep_tick();
-        }
-        if (op->state == NET_FAILED) { fail("Downloading from %s failed: %s.", host, op->error[0] ? op->error : "connection lost"); NetRelease(op); return NULL; }
-        int status = NetHttpParse(op, body, blen, loc, sizeof(loc));
-        if (status >= 300 && status < 400 && loc[0]) {
-            NetRelease(op);
-            if (loc[0] == '/') { strncpy(path, loc, sizeof(path) - 1); path[sizeof(path) - 1] = '\0'; }
-            else if (!NetParseUrl(loc, host, sizeof(host), &port, path, sizeof(path), &https)) { fail("Bad redirect from %s.", host); return NULL; }
-            continue;
-        }
-        if (status != 200) { fail("%s replied %d to %s.", host, status, path); NetRelease(op); return NULL; }
-        return op;
-    }
-    fail("Too many redirects for %s.", url);
-    return NULL;
-}
-
-static int hexval(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static void sha256(const void *data, UINT64 len, UINT8 out[32])
-{
-    mbedtls_sha256((const unsigned char *)data, (size_t)len, out, 0);
-}
-
-/* @name relative to the channel's URL (or a full URL) into @out */
-static void resolve(const char *channel, const char *name, char *out, int cap)
-{
-    if (strstr(name, "://")) { strncpy(out, name, (size_t)cap - 1); out[cap - 1] = '\0'; return; }
-    const char *q = strchr(channel, '?');
-    int end = q ? (int)(q - channel) : (int)strlen(channel);
-    while (end > 0 && channel[end - 1] != '/') end--;
-    if (end > cap - 1) end = cap - 1;
-    memcpy(out, channel, (size_t)end);
-    out[end] = '\0';
-    strncpy(out + end, name, (size_t)(cap - 1 - end));
-    out[cap - 1] = '\0';
-}
-
-/* @n bytes from 2*@n hex digits: false if they are not */
-static bool unhex(const char *hex, UINT8 *out, int n)
-{
-    for (int i = 0; i < n; i++) {
-        int hi = hexval(hex[2 * i]), lo = hi < 0 ? -1 : hexval(hex[2 * i + 1]);
-        if (lo < 0) return false;
-        out[i] = (UINT8)(hi << 4 | lo);
-    }
-    return true;
-}
-
-/* ---------------------------------------------------------------------------
- * The channel's signature
- * ------------------------------------------------------------------------- */
-/* A key's first 16 hex digits, to name it in the log */
-static const char *key_name(const char *hex, char out[17])
-{
-    memcpy(out, hex, 16);
-    out[16] = '\0';
-    return out;
-}
-
-/* The keys a channel may be signed with: the one built in (update_key.h)
- * and, in QEMU, the one its host gives as opt/novaos/update-key (the
- * self-tests' key).  The count. */
-static int trusted_keys(UINT8 keys[2][32])
-{
-    int n = 0;
-    if (unhex(UPDATE_SIGNING_KEY, keys[n], 32)) n++;
-    char hex[64], name[17];
-    if (FwCfgFile("opt/novaos/update-key", hex, sizeof(hex)) == 64 && unhex(hex, keys[n], 32)) {
-        kprintf("[UPDATE] Also trusting the update signing key QEMU's host gave (%s...)\n", key_name(hex, name));
-        n++;
-    }
-    return n;
-}
-
-/* The channel file's last line, "signature ed25519 PUBLIC-KEY SIGNATURE",
- * signs every byte before it.  With a key to check it against, the
- * channel is used only when it is signed with that key: false (with the
- * error set) otherwise.  *signed_len is how much of @body to read (what
- * comes after the signature is not). */
-static bool check_signature(const char *body, UINT32 len, UINT32 *signed_len)
-{
-    UINT32 at = len;
-    for (UINT32 i = 0; i < len; ) {
-        if (len - i >= 10 && !memcmp(body + i, "signature ", 10)) { at = i; break; }
-        while (i < len && body[i] != '\n') i++;
-        i++;
-    }
-    *signed_len = at;
-    UINT8 keys[2][32];
-    int nkeys = trusted_keys(keys);
-    if (!nkeys) {
-        kprintf("[UPDATE] No update signing key is built in: the channel's signature is not checked\n");
-        return true;
-    }
-    if (at == len) {
-        fail("The update channel is not signed, and this NovaOS installs only signed updates.");
-        return false;
-    }
-    const char *line = body + at;
-    UINT8 key[32], sig[64];
-    char name[17];
-    if (len - at < 18 + 64 + 1 + 128 || memcmp(line, "signature ed25519 ", 18) ||
-        !unhex(line + 18, key, 32) || line[18 + 64] != ' ' || !unhex(line + 18 + 65, sig, 64)) {
-        fail("The update channel's signature line is malformed.");
-        return false;
-    }
-    int k = 0;
-    while (k < nkeys && memcmp(keys[k], key, 32)) k++;
-    if (k == nkeys) {
-        fail("The update channel is signed with a key this NovaOS does not trust (%s...).", key_name(line + 18, name));
-        return false;
-    }
-    if (crypto_ed25519_check(sig, key, (const UINT8 *)body, at)) {
-        fail("The update channel's signature is not valid: the file was changed after it was signed.");
-        return false;
-    }
-    kprintf("[UPDATE] The channel's signature is good (key %s...)\n", key_name(line + 18, name));
-    return true;
-}
-
-/* "kernel NAME SIZE SHA256": false if malformed */
-static bool parse_file(const char *channel, char *rest, UpdFile *f)
-{
-    char *name = rest, *p = rest;
-    while (*p && *p != ' ') p++;
-    if (!*p) return false;
-    *p++ = '\0';
-    UINT64 size = 0;
-    if (*p < '0' || *p > '9') return false;
-    while (*p >= '0' && *p <= '9') size = size * 10 + (UINT64)(*p++ - '0');
-    while (*p == ' ') p++;
-    if (!unhex(p, f->sha, 32)) return false;
-    resolve(channel, name, f->url, sizeof(f->url));
-    f->size = size;
-    f->present = true;
-    return size > 0;
-}
-
-/* The channel's file: the version, the files and notes into the status;
- * false (with the error set) if it is not one */
-static bool parse_channel(const char *channel, const char *body, UINT32 len)
-{
-    memset(&g_kernel, 0, sizeof(g_kernel));
-    memset(&g_loader, 0, sizeof(g_loader));
-    g_st.version[0] = g_st.notes[0] = '\0';
-    char line[700];
-    bool header = false;
-    for (UINT32 i = 0; i < len;) {
-        int n = 0;
-        while (i < len && body[i] != '\n') {
-            if (n < (int)sizeof(line) - 1 && body[i] != '\r') line[n++] = body[i];
-            i++;
-        }
-        i++;
-        line[n] = '\0';
-        char *rest = strchr(line, ' ');
-        if (rest) *rest++ = '\0'; else rest = line + n;
-        while (*rest == ' ') rest++;
-        if (!header) {
-            if (strcmp(line, "NovaOS") || strncmp(rest, "update 1", 8)) break;
-            header = true;
-        } else if (!strcmp(line, "version")) {
-            strncpy((char *)g_st.version, rest, sizeof(g_st.version) - 1);
-        } else if (!strcmp(line, "kernel")) {
-            if (!parse_file(channel, rest, &g_kernel)) { fail("The update channel's kernel line is malformed."); return false; }
-        } else if (!strcmp(line, "loader")) {
-            if (!parse_file(channel, rest, &g_loader)) { fail("The update channel's loader line is malformed."); return false; }
-        } else if (!strcmp(line, "notes")) {
-            strncpy((char *)g_st.notes, rest, sizeof(g_st.notes) - 1);
-        }
-        /* (other lines: for later versions of the format) */
-    }
-    if (!header) { fail("%s is not a NovaOS update channel.", channel); return false; }
-    if (!g_st.version[0] || !g_kernel.present) { fail("The update channel names no version or kernel."); return false; }
-    if (g_kernel.size > NET_HTTP_MAX || g_loader.size > NET_HTTP_MAX) { fail("The update is too large to download."); return false; }
-    g_st.size = g_kernel.size + g_loader.size;
-    return true;
-}
-
-static bool check(void)
-{
-    char channel[512];
-    UpdateGetChannel(channel, sizeof(channel));
-    strcpy(g_channel_used, channel);
-    set_state(UPDATE_CHECKING);
-    kprintf("[UPDATE] Checking %s (this is NovaOS %s)\n", channel, NovaVersion());
-    const char *body;
-    UINT32 blen;
-    NetOp *op = fetch(channel, &body, &blen, false);
-    if (!op) return false;
-    bool ok = check_signature(body, blen, &blen) && parse_channel(channel, body, blen);
-    NetRelease(op);
-    if (!ok) return false;
-    if (NovaVersionCompare((const char *)g_st.version, NovaVersion()) <= 0) {
-        kprintf("[UPDATE] NovaOS %s is up to date (the channel has %s)\n", NovaVersion(), (const char *)g_st.version);
-        set_state(UPDATE_CURRENT);
-        return true;
-    }
-    kprintf("[UPDATE] NovaOS %s is available (%u KB): %s\n", (const char *)g_st.version,
-            (unsigned)(g_st.size >> 10), (const char *)g_st.notes);
-    set_state(UPDATE_AVAILABLE);
-    return true;
-}
+const char *UpdateBootNotice(void)  { return g_notice; }
+const char *UpdateReadyVersion(void) { return g_ready; }
 
 /* ---------------------------------------------------------------------------
  * The EFI System Partition NovaOS started from
@@ -457,7 +147,7 @@ static void info_field(const char *info, const char *key, char *out, int cap)
 }
 
 /* ---------------------------------------------------------------------------
- * Installing: download, check, stage
+ * Staging
  * ------------------------------------------------------------------------- */
 /* The version stamped in a kernel image (version.c), or false */
 static bool stamped_version(const UINT8 *img, UINT64 len, char *out)
@@ -470,30 +160,6 @@ static bool stamped_version(const UINT8 *img, UINT64 len, char *out)
             return true;
         }
     return false;
-}
-
-/* Download @f and check its size and SHA-256 (and @what's format): the
- * operation holding it, or NULL with the error set */
-static NetOp *download(const UpdFile *f, const char *what, UINT64 before, const UINT8 **data)
-{
-    char m[96];
-    ksnprintf(m, sizeof(m), "Downloading the %s (%u KB)", what, (unsigned)(f->size >> 10));
-    step(m);
-    const char *body;
-    UINT32 blen;
-    NetOp *op = fetch(f->url, &body, &blen, true);
-    g_st.got = before + (op ? blen : 0);
-    if (!op) return NULL;
-    UINT8 sum[32];
-    sha256(body, blen, sum);
-    if (blen != f->size || memcmp(sum, f->sha, 32)) {
-        fail("The downloaded %s is not the one the channel names (%u bytes, expected %u; or its SHA-256 differs).",
-             what, (unsigned)blen, (unsigned)f->size);
-        NetRelease(op);
-        return NULL;
-    }
-    *data = (const UINT8 *)body;
-    return op;
 }
 
 /* Write @len bytes as \EFI\NOVA\@name and read them back */
@@ -520,112 +186,85 @@ static void clear_staging(FatVol *esp, UINT32 dir, bool old_too)
     if (old_too) FatDelete(esp, dir, F_OLD);
 }
 
-static void install(void)
+/* @f read in and pinned (*node, for RamfsUnpin), and checked to be what the
+ * channel names: hashing it takes a while, so without the lock */
+static bool load(const UpdateFile *f, const char *what, RamNode **node, char *err, int cap)
 {
-    set_state(UPDATE_DOWNLOADING);
-    g_st.got = 0;
-    const UINT8 *kdata = NULL, *ldata = NULL;
-    NetOp *kop = download(&g_kernel, "new kernel", 0, &kdata), *lop = NULL;
-    if (!kop) return;
-    char ver[NOVA_STAMP_VER_MAX];
-    if (kdata[0] != 0x7F || kdata[1] != 'E' || kdata[2] != 'L' || kdata[3] != 'F' ||
-        !stamped_version(kdata, g_kernel.size, ver)) {
-        fail("The downloaded kernel is not a NovaOS kernel.");
-        goto out;
+    UINT8 sum[32];
+    FsLock();
+    RamNode *n = RamfsResolve(NULL, f->path);
+    bool there = n && !n->dir, read = false;
+    if (there) {
+        RamfsPin(n);                                       /* (reads it in) */
+        *node = n;
+        read = n->data != NULL;
     }
-    if (strcmp(ver, (const char *)g_st.version)) {
-        fail("The downloaded kernel is NovaOS %s, not %s as the channel says.", ver, (const char *)g_st.version);
-        goto out;
-    }
-    if (g_loader.present) {
-        lop = download(&g_loader, "new boot loader", g_kernel.size, &ldata);
-        if (!lop) goto out;
-        if (ldata[0] != 'M' || ldata[1] != 'Z') { fail("The downloaded boot loader is not an EFI program."); goto out; }
-    }
+    FsUnlock();
+    if (!read) { ksnprintf(err, cap, there ? "The downloaded %s could not be read." : "The downloaded %s is gone.", what); return false; }
+    mbedtls_sha256((const unsigned char *)n->data, n->size, sum, 0);
+    if (!memcmp(sum, f->sha256, sizeof(sum))) return true;
+    ksnprintf(err, cap, "The downloaded %s is not the one the channel names (its SHA-256 differs).", what);
+    return false;
+}
 
-    step("Writing the update to the EFI System Partition");
+static bool write_update(const RamNode *k, const RamNode *l, const char *version, char *err, int cap)
+{
     UINT32 dir;
     FatVol *esp = esp_open(&dir);
-    if (!esp) { fail("The EFI System Partition NovaOS started from was not found."); goto out; }
+    if (!esp) { ksnprintf(err, cap, "The EFI System Partition NovaOS started from was not found."); return false; }
     clear_staging(esp, dir, true);
     sync(esp);
-    UINT64 need = g_kernel.size + g_loader.size + (1u << 20), room = FatFreeBytes(esp);
+    UINT64 need = (UINT64)k->size + (l ? l->size : 0) + (1u << 20), room = FatFreeBytes(esp);
     if (room < need) {
-        fail("The EFI System Partition has %u MB free; the update needs %u MB.", (unsigned)(room >> 20), (unsigned)((need + (1u << 20) - 1) >> 20));
+        ksnprintf(err, cap, "The EFI System Partition has %u MB free; the update needs %u MB.", (unsigned)(room >> 20),
+                  (unsigned)((need + (1u << 20) - 1) >> 20));
         esp_close(esp);
-        goto out;
-    }
-    if (!write_checked(esp, dir, F_NEW, kdata, (UINT32)g_kernel.size) ||
-        (ldata && !write_checked(esp, dir, F_LOADER_NEW, ldata, (UINT32)g_loader.size))) {
-        clear_staging(esp, dir, false);
-        sync(esp);
-        esp_close(esp);
-        fail("Writing the update to the EFI System Partition failed (it was removed again).");
-        goto out;
+        return false;
     }
     char info[128];
-    ksnprintf(info, sizeof(info), "version %s\nfrom %s\n", (const char *)g_st.version, NovaVersion());
+    ksnprintf(info, sizeof(info), "version %s\nfrom %s\n", version, NovaVersion());
     /* the mark last: until it is on the disk, the boot loader ignores the files */
-    if (!FatWriteFile(esp, dir, F_INFO, info, (UINT32)strlen(info)) || !sync(esp) ||
-        !FatWriteFile(esp, dir, F_PENDING, "pending\n", 8) || !sync(esp)) {
+    bool ok = write_checked(esp, dir, F_NEW, (const UINT8 *)k->data, (UINT32)k->size) &&
+              (!l || write_checked(esp, dir, F_LOADER_NEW, (const UINT8 *)l->data, (UINT32)l->size)) &&
+              FatWriteFile(esp, dir, F_INFO, info, (UINT32)strlen(info)) && sync(esp) &&
+              FatWriteFile(esp, dir, F_PENDING, "pending\n", 8) && sync(esp);
+    if (!ok) {
         clear_staging(esp, dir, false);
         sync(esp);
-        esp_close(esp);
-        fail("Writing the update to the EFI System Partition failed (it was removed again).");
-        goto out;
+        ksnprintf(err, cap, "Writing the update to the EFI System Partition failed (it was removed again).");
     }
     esp_close(esp);
-    step("The update is ready: restart NovaOS to finish it");
-    kprintf("[UPDATE] NovaOS %s is staged; it starts at the next restart\n", (const char *)g_st.version);
-    set_state(UPDATE_READY);
-out:
-    if (kop) NetRelease(kop);
-    if (lop) NetRelease(lop);
+    return ok;
 }
 
-static void update_thread(void *arg)
+bool UpdateStage(const UpdateFile *kernel, const UpdateFile *loader, const char *version, char *err, int cap)
 {
-    (void)arg;
-    if (g_want_install) {
-        /* the check first unless it just found this (and from this channel) */
-        char channel[512];
-        UpdateGetChannel(channel, sizeof(channel));
-        if ((g_st.state != UPDATE_AVAILABLE || strcmp(channel, g_channel_used)) && !check()) goto done;
-        if (g_st.state == UPDATE_CURRENT) {
-            fail("There is no newer NovaOS than %s.", NovaVersion());
-            goto done;
-        }
-        install();
-    } else {
-        check();
+    static volatile int busy;
+    RamNode *k = NULL, *l = NULL;
+    char ver[NOVA_STAMP_VER_MAX];
+    bool ok = false;
+    if (SetupIsLive()) { ksnprintf(err, cap, "NovaOS is not installed on this PC."); return false; }
+    if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) { ksnprintf(err, cap, "Another update is being written."); return false; }
+    if (g_ready[0]) ksnprintf(err, cap, "NovaOS %s is ready already: restart to finish it.", g_ready);
+    else if (!load(kernel, "kernel", &k, err, cap) || (loader && !load(loader, "boot loader", &l, err, cap))) {}
+    else if (k->size < 4 || memcmp(k->data, "\x7F" "ELF", 4) || !stamped_version((const UINT8 *)k->data, k->size, ver))
+        ksnprintf(err, cap, "The downloaded kernel is not a NovaOS kernel.");
+    else if (strcmp(ver, version))
+        ksnprintf(err, cap, "The downloaded kernel is NovaOS %s, not %s as the channel says.", ver, version);
+    else if (l && (l->size < 2 || l->data[0] != 'M' || l->data[1] != 'Z'))
+        ksnprintf(err, cap, "The downloaded boot loader is not an EFI program.");
+    else ok = write_update(k, l, version, err, cap);
+    FsLock();
+    if (k) RamfsUnpin(k);
+    if (l) RamfsUnpin(l);
+    FsUnlock();
+    if (ok) {
+        ksnprintf(g_ready, sizeof(g_ready), "%s", version);
+        kprintf("[UPDATE] NovaOS %s is staged; it starts at the next restart\n", version);
     }
-done:
-    __atomic_store_n(&g_busy, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+    return ok;
 }
-
-static bool start(bool install_too)
-{
-    if (SetupIsLive()) {
-        fail("NovaOS is running from its installation %s: install it first (a newer build is a new %s).",
-             SetupMediaName(), SetupMediaName());
-        return false;
-    }
-    if (g_st.state == UPDATE_READY) return false;          /* (it waits for the restart) */
-    if (__atomic_exchange_n(&g_busy, true, __ATOMIC_ACQ_REL)) return false;
-    if (!NetAvailable()) { g_busy = false; fail("There is no network connection."); return false; }
-    g_want_install = install_too;
-    g_st.error[0] = '\0';
-    g_st.step[0] = '\0';
-    if (!sched_create_thread("update", update_thread, NULL, PRIO_SERVICE)) {
-        g_busy = false;
-        fail("Could not start the updater.");
-        return false;
-    }
-    return true;
-}
-
-bool UpdateCheck(void)   { return start(false); }
-bool UpdateInstall(void) { return start(true); }
 
 /* ---------------------------------------------------------------------------
  * At boot

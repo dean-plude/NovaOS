@@ -60,13 +60,19 @@ while NovaOS runs, so the update is a pending rename carried out at the
 next start by the boot loader and the new kernel, the same idea as
 `MoveFileEx` with `MOVEFILE_DELAY_UNTIL_REBOOT`, one level down.
 
-1. **Download and check** (`kernel/fs/update.c`). The channel file's
+1. **Download and check.** The update service does this
+   (`userland/programs/novaupdate.c`, a service named `NovaUpdate`);
+   Settings and `update` ask it over a named pipe. The channel file's
    signature must be good, when this NovaOS has a key to check it with
-   ([Signatures](#signatures)). The files are downloaded over HTTPS. Each
-   one's size and SHA-256 must match the channel, the kernel must be an ELF
-   file whose stamped version ([below](#the-version-stamp)) is the
-   channel's version, and the boot loader must be an EFI program.
-2. **Stage.** Leftovers of an earlier update (and the previous update's
+   ([Signatures](#signatures)). The files are downloaded over HTTPS to
+   `C:\Windows\SoftwareDistribution\Download`, and deleted once they are
+   staged. Each one's size must match the channel.
+2. **Stage.** The service hands the files to the kernel
+   (`kernel/fs/update.c`), which takes them from an administrator or the
+   system only and checks them itself: each one's SHA-256 must match the
+   channel, the kernel must be an ELF file whose stamped version
+   ([below](#the-version-stamp)) is the channel's version, and the boot
+   loader must be an EFI program. Leftovers of an earlier update (and the previous update's
    `kernel.old`) are deleted to make room. The ESP must then have room for
    the new kernel and boot loader plus 1 MB, or the update stops with a
    message saying how much is free and how much is needed. The files are
@@ -126,8 +132,8 @@ field of the kernel image (`kernel/ke/version.c`). The boot banner,
 Settings > About, `ver` and the updater all read it from that field.
 `tools/mkupdate.py --version` writes another version into a copy of a built
 kernel, so a test update to a newer version needs no second build. The
-updater reads a downloaded kernel's field to check that it is the version
-the channel names.
+kernel reads that field of a downloaded kernel before it stages it, to
+check that it is the version the channel names.
 
 Versions compare number by number (`0.1.10` is newer than `0.1.9`). A
 version with a suffix (`0.1.1-test`, `0.1.1-rc1`) is older than the same
@@ -222,7 +228,7 @@ The channel file can be signed with an Ed25519 key, so that a changed
 release page or a server that is not GitHub's cannot offer an update: the
 SHA-256 of each file is in the signed text. The public half of the release
 key is built into NovaOS as `UPDATE_SIGNING_KEY` in
-`kernel/fs/update_key.h`. Before reading anything else in the channel
+`userland/programs/novaupdate/key.h`. Before reading anything else in the channel
 file, the updater checks its last line, `signature ed25519 KEY SIGNATURE`,
 with Monocypher's `crypto_ed25519_check` (`third_party/monocypher`). The
 file is refused, with the reason in the log (`[UPDATE] Failed: ...`) and on
@@ -285,7 +291,8 @@ public, so no real NovaOS trusts it), whose public half QEMU passes as
    is offered.
 3. `update` finds v1, `update install` stages it, and a restart starts it
    and finishes the update (`ver` shows the new version).
-4. A second restart starts it again, and the channel says it is up to date.
+4. A second restart starts it again. The update service is killed and
+   started again by `services.exe`, and the channel says it is up to date.
    `dev/` is now older and not offered.
 5. v2 is staged, and the machine is reset as soon as its kernel says it is
    starting: the next start is v1 again, which removes the update and offers
@@ -309,7 +316,7 @@ public, so no real NovaOS trusts it), whose public half QEMU passes as
 To run just this boot after a build:
 
 ```bash
-python3 tools/selftest.py --suite devices --only 'unsigned channel,unsigned refused,other key channel,other key refused,changed channel,changed refused,same channel,same version up to date,dev channel,dev build newer,update channel,update check,update install,restart into it,updated,restart again,up to date,dev channel again,dev build older,next update,stage it,reset while trying,offered again,broken channel,stage broken update,broken update rolls back,rolled back,hung channel,stage hung update,hung update rolls back,back from the hang,stalled channel,stage stalled update,stalled update rolls back,update page,store updates'
+python3 tools/selftest.py --suite devices --only 'unsigned channel,unsigned refused,other key channel,other key refused,changed channel,changed refused,same channel,same version up to date,dev channel,dev build newer,update channel,update check,update install,restart into it,updated,restart again,kill the updater,up to date,dev channel again,dev build older,next update,stage it,reset while trying,offered again,broken channel,stage broken update,broken update rolls back,rolled back,hung channel,stage hung update,hung update rolls back,back from the hang,stalled channel,stage stalled update,stalled update rolls back,update page,store updates'
 ```
 
 ## Not done yet

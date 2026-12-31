@@ -1,12 +1,10 @@
 /*
  * tls.h — NovaOS TLS: Mbed TLS glue, root certificate store, entropy
  *
- * Mbed TLS (third_party/mbedtls) provides TLS 1.2 and 1.3 with full X.509
- * chain validation against the trusted roots below.  A TlsConn wraps one
- * client session over an lwIP TCP connection: received ciphertext is
- * queued with TlsInput(); TlsHandshake/TlsRead/TlsWrite then run the
- * protocol, writing records straight to the TCP connection.  Sessions are
- * cached per host so reconnects resume without a full handshake.
+ * Mbed TLS (third_party/mbedtls) provides TLS 1.2 with full X.509 chain
+ * validation against the trusted roots below, for signing in to Wi-Fi
+ * (the TlsEap functions).  Programs bring their own TLS: schannel's, or
+ * the one they were built with.
  *
  * All functions must be called with the network lock held (net.c).
  */
@@ -40,31 +38,7 @@ int  TlsImportRoots(const void *data, UINT32 len, char *err, int err_cap);
 /* Stop trusting imported root i (not a built-in one): 1, or 0 */
 int  TlsRemoveRoot(int i);
 
-typedef struct TlsConn TlsConn;
-
-#define TLS_AGAIN   0          /* would block: wait for more TCP data/space */
-#define TLS_EOF    (-0x10000)  /* TlsRead: the peer closed (outside Mbed TLS error range) */
-
-/* New client session for @host:@port over lwIP TCP pcb @pcb (SNI and
- * certificate name check use @host).  NULL on OOM. */
-TlsConn *TlsClientNew(const char *host, UINT16 port, void *pcb);
-/* Queue a received pbuf (takes ownership). */
-void     TlsInput(TlsConn *c, void *pbuf);
-/* Advance the handshake: 1 = complete, TLS_AGAIN, or a negative error. */
-int      TlsHandshake(TlsConn *c);
-/* Bytes written (>0), TLS_AGAIN, or a negative error. */
-int      TlsWrite(TlsConn *c, const void *data, size_t len);
-/* Bytes read (>0), TLS_AGAIN, TLS_EOF, or a negative error. */
-int      TlsRead(TlsConn *c, void *buf, size_t cap);
-/* Remember the session so the next connection to this host resumes it. */
-void     TlsSaveSession(TlsConn *c);
-/* Send close_notify (best effort) and free. */
-void     TlsClose(TlsConn *c);
-/* Free without sending anything (connection already gone). */
-void     TlsFree(TlsConn *c);
-
-/* Human-readable text for an error from TlsHandshake/TlsRead/TlsWrite. */
-const char *TlsErrorText(TlsConn *c, int err, char *buf, int cap);
+#define TLS_AGAIN   0          /* would block: wait for more from the server */
 
 /* The personal store ("My"): certificates with private keys from PKCS #12
  * files (certutil -importpfx; net/pfx.h), for client authentication.
@@ -93,7 +67,7 @@ bool        TlsPersonalName(int i, char *name, int name_cap, char *issuer, int i
  * "DOMAIN\" or "@realm"), the newest one for NULL; -1 if none */
 int         TlsPersonalFind(const char *user);
 
-/* EAP sessions: a TLS 1.2 client over memory rather than TCP, for PEAP's
+/* EAP sessions: a TLS 1.2 client over memory, for PEAP's
  * tunnel (nt/eap.c).  The server's certificate must chain to a trusted
  * root; its name is not checked (it is no web address).  Ciphertext from
  * the server goes in with TlsEapInput, TlsEapHandshake/Read/Write run the

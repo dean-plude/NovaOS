@@ -25,11 +25,6 @@ bool SysReset(void);                           /* the next start resets this PC;
 void SysRestart(void);
 bool SysRestartMenu(void);                     /* ... into Advanced startup; false: no boot loader of NovaOS's */
 
-/* NovaOS's updater */
-void SysUpdate(NovaSysUpdate *out);
-bool SysUpdateCheck(void);
-bool SysUpdateInstall(void);
-
 /* Programs.  @args may be ""; one with a console shows none */
 bool  SysRun(const char *exe, const char *args);
 /* The same as administrator (UAC asks when this program is not one), to

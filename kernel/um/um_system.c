@@ -13,15 +13,15 @@
 #include "../ke/printf.h"
 #include "../fs/persist.h"
 #include "../fs/reset.h"
+#include "../fs/setup.h"
 #include "../fs/update.h"
 #include "../hal/display.h"
+#include "../hal/fwcfg.h"
 #include "../hal/serial.h"
 #include "../net/net.h"
 #include "../wm/desktop.h"
 #include "../apps/iconset.h"
 #include "../../userland/include/novasys.h"
-
-_Static_assert(NOVASYS_UPDATE_IDLE == (int)UPDATE_IDLE && NOVASYS_UPDATE_FAILED == (int)UPDATE_FAILED, "UpdateState");
 
 static UINT64 give(UINT64 ptr, const void *data, size_t n) { return NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, data, n)); }
 
@@ -71,23 +71,33 @@ static UINT64 disk(UINT64 ptr)
 
 static UINT64 update(UINT64 ptr)
 {
-    UpdateStatus s;
-    NovaSysUpdate *u = kzalloc(sizeof(*u));
-    if (!u) return 0;
-    UpdateGetStatus(&s);
-    u->state = (unsigned)s.state;
-    u->busy = s.busy;
-    u->size = s.size;
-    u->got = s.got;
-    ksnprintf(u->version, sizeof(u->version), "%s", s.version);
-    ksnprintf(u->notes, sizeof(u->notes), "%s", s.notes);
-    ksnprintf(u->step, sizeof(u->step), "%s", s.step);
-    ksnprintf(u->error, sizeof(u->error), "%s", s.error);
-    ksnprintf(u->notice, sizeof(u->notice), "%s", UpdateBootNotice());
-    UpdateGetChannel(u->channel, sizeof(u->channel));
-    UINT64 ok = give(ptr, u, sizeof(*u));
-    kfree(u);
-    return ok;
+    NovaSysUpdate u;
+    memset(&u, 0, sizeof(u));
+    ksnprintf(u.notice, sizeof(u.notice), "%s", UpdateBootNotice());
+    ksnprintf(u.ready, sizeof(u.ready), "%s", UpdateReadyVersion());
+    if (SetupIsLive()) ksnprintf(u.live, sizeof(u.live), "%s", SetupMediaName());
+    if (FwCfgFile("opt/novaos/update-key", u.test_key, 64) != 64) u.test_key[0] = '\0';
+    return give(ptr, &u, sizeof(u));
+}
+
+static UINT64 stage(UINT64 ptr)
+{
+    NovaSysStage *q = kmalloc(sizeof(*q));
+    UINT64 done = 0;
+    if (!q) return 0;
+    if (NT_SUCCESS(CopyFromUser(q, (const void *)(uintptr_t)ptr, sizeof(*q)))) {
+        q->kernel[sizeof(q->kernel) - 1] = q->loader[sizeof(q->loader) - 1] = q->version[sizeof(q->version) - 1] = '\0';
+        q->error[0] = '\0';
+        UpdateFile k = { .path = q->kernel + 2 }, l = { .path = q->loader + 2 };      /* ("C:\\...") */
+        memcpy(k.sha256, q->kernel_sha256, 32);
+        memcpy(l.sha256, q->loader_sha256, 32);
+        if (!um_caller_is_admin()) ksnprintf(q->error, sizeof(q->error), "Only an administrator can install an update.");
+        else if (q->kernel[1] != ':' || (q->loader[0] && q->loader[1] != ':')) ksnprintf(q->error, sizeof(q->error), "Bad path.");
+        else done = UpdateStage(&k, q->loader[0] ? &l : NULL, q->version, q->error, sizeof(q->error));
+        if (!give(ptr, q, sizeof(*q))) done = 0;
+    }
+    kfree(q);
+    return done;
 }
 
 /* The desktop's choices, which the user makes: the theme, the picture or
@@ -206,8 +216,7 @@ UINT64 UmSystemCtl(UINT64 op, UINT64 ptr)
     case SYSTEM_CTL_INFO:           return info(ptr);
     case SYSTEM_CTL_DISK:           return disk(ptr);
     case SYSTEM_CTL_UPDATE:         return update(ptr);
-    case SYSTEM_CTL_UPDATE_CHECK:   return UpdateCheck() ? 1 : 0;
-    case SYSTEM_CTL_UPDATE_INSTALL: return UpdateInstall() ? 1 : 0;
+    case SYSTEM_CTL_UPDATE_STAGE:   return stage(ptr);
     case SYSTEM_CTL_REPORT:         return UmSystemReport(ptr);
     case SYSTEM_CTL_CERT:           return cert(ptr);
     case SYSTEM_CTL_EXIT:           return process_exit(ptr);

@@ -1,4 +1,4 @@
-# The update channel's signature (kernel/fs/update.c): the test channels
+# The update channel's signature (userland/programs/novaupdate.c): the test channels
 # tools/selftest.py serves (update_boot) are signed with the self-tests'
 # key, TEST-ONLY-signing-key.txt here, whose public half QEMU hands to
 # NovaOS (fw_cfg opt/novaos/update-key).  Before any update is installed,

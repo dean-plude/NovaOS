@@ -4,11 +4,11 @@
  *
  *   NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_*, ptr)
  *
- * This PC's facts, drive C:'s use, NovaOS's updater, Reset this PC, and
+ * This PC's facts, drive C:'s use, staging an update, Reset this PC, and
  * the desktop's theme, wallpaper picture and icon set.  Everything else on
  * its pages goes through the calls other programs use.  A program of low
- * integrity (a browser's sandbox) gets 0 from all of it, and RESET and
- * changing the certificates are an administrator's.
+ * integrity (a browser's sandbox) gets 0 from all of it, and RESET, staging an
+ * update and changing the certificates are an administrator's.
  *
  * Everything here is plain C (no windows.h): the kernel includes it too.
  */
@@ -19,8 +19,7 @@ enum {
     SYSTEM_CTL_INFO,           /* ptr -> NovaSysInfo; 1 */
     SYSTEM_CTL_DISK,           /* ptr -> NovaSysDisk; 1 */
     SYSTEM_CTL_UPDATE,         /* ptr -> NovaSysUpdate; 1 */
-    SYSTEM_CTL_UPDATE_CHECK,   /* 1: asking the channel (UPDATE says what came of it) */
-    SYSTEM_CTL_UPDATE_INSTALL, /* 1: downloading and staging the newer version */
+    SYSTEM_CTL_UPDATE_STAGE,   /* ptr = NovaSysStage: writes an update for the next start; 1 done, or 0 with its error */
     SYSTEM_CTL_RESET,          /* 1: the next start resets this PC, keeping the files (the caller restarts) */
     SYSTEM_CTL_THEME,          /* ptr = unsigned int: the desktop shows and keeps this theme (kernel/wm/themes.h) */
     SYSTEM_CTL_PICTURE,        /* ptr = NOVASYS_PATH bytes, a PNG's path on drive C: the wallpaper, in the Aurora theme */
@@ -52,19 +51,21 @@ typedef struct {
     char where[48];                          /* the disk, in words */
 } NovaSysDisk;
 
-/* NovaSysUpdate.state (kernel/fs/update.h's UpdateState) */
-enum {
-    NOVASYS_UPDATE_IDLE, NOVASYS_UPDATE_CHECKING, NOVASYS_UPDATE_CURRENT, NOVASYS_UPDATE_AVAILABLE,
-    NOVASYS_UPDATE_DOWNLOADING, NOVASYS_UPDATE_READY, NOVASYS_UPDATE_FAILED,
-};
+/* What the kernel knows of NovaOS's updates.  The rest is the update
+ * service's (novaupdate.h), which has the kernel stage the files it
+ * downloaded: they start at the next restart (kernel/fs/update.h) */
 typedef struct {
-    unsigned int       state, busy;
-    unsigned long long size, got;            /* bytes to download, and downloaded so far */
-    char version[32];                        /* the channel's */
-    char notes[160], step[96], error[192];
     char notice[192];                        /* what became of the last update at this start, or "" */
-    char channel[512];                       /* where updates come from */
+    char ready[32];                          /* the version that waits for the restart, or "" */
+    char live[32];                           /* NovaOS runs from its installation "disc" or "stick"; "" installed */
+    char test_key[65];                       /* a second key to trust, which QEMU's host gives for the self-tests, or "" */
 } NovaSysUpdate;
+typedef struct {
+    char          kernel[NOVASYS_PATH], loader[NOVASYS_PATH];   /* on drive C:; loader "": none */
+    unsigned char kernel_sha256[32], loader_sha256[32];
+    char          version[32];               /* the kernel's, as the channel names it */
+    char          error[192];                /* why not */
+} NovaSysStage;
 
 /* A report by the kernel on itself or the hardware, as text (nova.exe):
  *   mem, devices, dmesg, vol, sync, watchdog, hwcheck, "hwcheck mic",

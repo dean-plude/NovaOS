@@ -2,7 +2,7 @@
  * net.h — NovaOS networking: interface setup and asynchronous operations
  *
  * lwIP (third_party/lwip) runs on the "net" kernel thread.  Apps start
- * operations (DNS lookup, ping, HTTP GET), then poll op->state from their
+ * operations (DNS lookup, ping), then poll op->state from their
  * UI tick.  Operations come from a fixed pool owned by this module: an
  * app calls NetRelease() when done (even if the operation is still
  * running); the slot is recycled only once lwIP can no longer touch it.
@@ -108,19 +108,14 @@ void NetRestoreConfig(void);
  * Asynchronous operations
  * ----------------------------------------------------------------------- */
 typedef enum { NET_PENDING = 0, NET_DONE = 1, NET_FAILED = -1 } NetState;
-typedef enum { NETOP_DNS, NETOP_PING, NETOP_HTTP } NetOpKind;
-
-#define NET_HTTP_MAX  (1024u * 1024 * 1024) /* largest response kept (App Store installers: LibreOffice 350 MB) */
-/* The longest URL path (and Location header) followed: download sites
- * redirect to signed URLs (GitHub's release assets: ~900 characters) */
-#define NET_URL_MAX   2048
+typedef enum { NETOP_DNS, NETOP_PING } NetOpKind;
 
 typedef struct NetOp {
     NetOpKind       kind;
     volatile int    state;          /* NetState */
     char            error[64];      /* set when NET_FAILED */
 
-    UINT32          ip;             /* DNS result / ping or HTTP target (IPv4) */
+    UINT32          ip;             /* DNS result / ping target (IPv4) */
     NetIp           addr;           /* the same, IPv4 or IPv6 */
 
     /* ping */
@@ -129,19 +124,12 @@ typedef struct NetOp {
     UINT32          rtt_us;
     int             ttl;            /* the answer's */
     UINT64          sent_tsc;
-
-    /* HTTP: the response (status line + headers + body; a chunked body
-     * is delivered already decoded) */
     char           *data;
     UINT32          len;
-    bool            reused;         /* sent on a kept-alive connection */
 
     /* private */
-    bool            in_use, released, retried;
+    bool            in_use, released;
     UINT64          started, deadline;   /* ticks */
-    void           *conn;           /* http.c connection while in flight */
-    UINT32          cap;
-    char            request[NET_URL_MAX + 512];
 } NetOp;
 
 /* Resolve a host name (or address literal) to an address in op->addr
@@ -152,28 +140,11 @@ NetOp *NetResolve(const char *host);                 /* (family 0) */
 /* Send one ICMP (or ICMPv6) echo request with @len bytes of @data (ttl 0:
  * the usual one); done on the answer, an error about it or @timeout_ms. */
 NetOp *NetPing(const NetIp *ip, const void *data, UINT32 len, int ttl, UINT32 timeout_ms);
-/* HTTP/1.1 GET http[s]://host:port/path.  Connections are kept alive and
- * reused for later requests to the same server; with @https the
- * connection uses TLS 1.2/1.3, the server's certificate must chain to a
- * trusted root and match @host, and sessions are resumed when possible. */
-NetOp *NetHttpGetAddr(const NetIp *ip, UINT16 port, const char *host, const char *path,
-                      bool https);
 /* Done with an operation (safe while it is still pending). */
 void   NetRelease(NetOp *op);
 
-/* Split "http://host[:port]/path" (scheme optional).  *https is set for
- * https:// URLs (default port 443).  Returns false if malformed. */
-bool   NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port,
-                   char *path, int path_cap, bool *https);
-
-/* Parse a completed HTTP response. Returns the status code (0 if
- * malformed); body/body_len point into op->data; location (may be NULL)
- * receives a Location header if present. */
-int    NetHttpParse(const NetOp *op, const char **body, UINT32 *body_len,
-                    char *location, int loc_cap);
-
 /* -----------------------------------------------------------------------
- * Trusted root certificates (HTTPS)
+ * Trusted root certificates
  * ----------------------------------------------------------------------- */
 /* Number of trusted roots; *imported (may be NULL) gets the user-added count. */
 int    NetRootCount(int *imported);

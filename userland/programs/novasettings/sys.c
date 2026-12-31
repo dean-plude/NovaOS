@@ -73,14 +73,6 @@ bool SysReset(void)         { return sysctl(SYSTEM_CTL_RESET, NULL); }
 void SysRestart(void)       { ExitWindowsEx(EWX_REBOOT, 0); }
 bool SysRestartMenu(void)   { return NtShutdownSystem(3) == 0; }   /* (as shutdown /r /o) */
 
-void SysUpdate(NovaSysUpdate *out)
-{
-    memset(out, 0, sizeof(*out));
-    sysctl(SYSTEM_CTL_UPDATE, out);
-}
-bool SysUpdateCheck(void)   { return sysctl(SYSTEM_CTL_UPDATE_CHECK, NULL); }
-bool SysUpdateInstall(void) { return sysctl(SYSTEM_CTL_UPDATE_INSTALL, NULL); }
-
 /* -----------------------------------------------------------------------
  * Programs and threads
  * ----------------------------------------------------------------------- */

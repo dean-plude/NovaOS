@@ -27,7 +27,7 @@ is from the objects' symbol tables.
 | Window manager and compositor | `kernel/wm/wm.c`, `wm.h` | 1,884 | 31 KiB | the shell, `um_gui.c`, the apps | leaves last of the desktop |
 | Drawing: shapes, glyphs, icons, PNG | `kernel/gdi/` | 14,816 | 238 KiB | the shell, the window manager, the apps | leaves with them |
 | The kernel half of `user32` | `kernel/um/um_gui.c` | 3,558 | 57 KiB | every GUI program | window list, input queues and rights stay; the rest leaves |
-| HTTP client, TLS, `.pfx` import | `kernel/net/http.c`, `tls*.c`, `pfx.c` | 12,547 | 183 KiB, and most of Mbed TLS | the App Store, the updater, the Terminal, Wi-Fi sign-in | leaves |
+| HTTP client (gone since), TLS, `.pfx` import | `kernel/net/http.c`, `tls*.c`, `pfx.c` | 12,547 | 183 KiB, and most of Mbed TLS | the App Store, the updater, the Terminal, Wi-Fi sign-in | leaves |
 | Wi-Fi sign-in (WPA, SAE, EAP) | `kernel/nt/wpa.c`, `sae.c`, `eap.c` | 1,223 | with `nt/` | `nt/wdi.c` | leaves |
 | Firewall rules and network list | `kernel/net/firewall.c` | 738 | 22 KiB | Settings, `netsh`, the filter engine | leaves |
 | Filter engine | `kernel/net/wfp.c` | 653 | 12 KiB | every new connection | stays |
@@ -197,8 +197,10 @@ connection point and takes 14,769 lines out.
 **Stage 2: the services.**
 
 1. `services.exe` stays, watches and restarts (done)
-2. The updater, and then the kernel's HTTP client, which has no callers
-   left once the App Store and the Terminal are out
+2. The updater, as a service, `novaupdate.exe`: it reads the channel,
+   checks its signature and downloads the files. The kernel checks and
+   stages them, and keeps the first start's watching and rollback. With it
+   goes the kernel's HTTP client, which nothing else called (done)
 3. Wi-Fi sign-in, and then the kernel's TLS, which has no callers left.
    Of Mbed TLS, what checks driver signatures stays
 4. Firewall rules and the network list, handing the filter engine its

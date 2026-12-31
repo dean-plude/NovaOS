@@ -1,5 +1,5 @@
 /*
- * update_key.h — the key NovaOS's update channel is signed with
+ * key.h — the key NovaOS's update channel is signed with
  *
  * The public half of the Ed25519 key pair whose secret half signs the
  * channel file of each release (the GitHub Actions secret

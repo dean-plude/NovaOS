@@ -1,7 +1,7 @@
 /*
  * update.c — Settings' NovaOS Update page (Windows Update's place)
  *
- * NovaOS updates itself from its update channel (kernel/fs/update.c): the page
+ * NovaOS updates itself from its update channel (programs/novaupdate.c): the page
  * says which version this PC has and what the channel offers, and its one
  * button checks, downloads and stages the newer version ("Update"), then
  * restarts into it ("Restart").  Opening the page checks once, as the
@@ -15,6 +15,7 @@
 #include <string.h>
 #include "pages.h"
 #include "sys.h"
+#include <novaupdate.h>
 
 #define CARD_H 112
 #define LOGO   56
@@ -23,13 +24,13 @@
 
 typedef enum { UB_NONE, UB_CHECK, UB_UPDATE, UB_RESTART } UpdBtn;
 
-static NovaSysUpdate g_shown;            /* the status as last drawn */
+static NovaUpdate g_shown;            /* the status as last drawn */
 
-static UpdBtn upd_button(const NovaSysUpdate *u)
+static UpdBtn upd_button(const NovaUpdate *u)
 {
     if (u->busy) return UB_NONE;
-    if (u->state == NOVASYS_UPDATE_AVAILABLE) return UB_UPDATE;
-    if (u->state == NOVASYS_UPDATE_READY) return UB_RESTART;
+    if (u->state == UPDATE_AVAILABLE) return UB_UPDATE;
+    if (u->state == UPDATE_READY) return UB_RESTART;
     return UB_CHECK;
 }
 
@@ -41,23 +42,23 @@ static const char *this_version(void)
     return info.version;
 }
 
-static bool upd_line(const NovaSysUpdate *u, char *line, int cap)
+static bool upd_line(const NovaUpdate *u, char *line, int cap)
 {
     char a[24], b[24];
-    if (u->busy && u->state == NOVASYS_UPDATE_DOWNLOADING) {
+    if (u->busy && u->state == UPDATE_DOWNLOADING) {
         AppFormatSize(u->got, a, sizeof(a));
         AppFormatSize(u->size, b, sizeof(b));
         snprintf(line, (size_t)cap, "%s  -  %s of %s", u->step, a, b);
     } else if (u->busy) {
         snprintf(line, (size_t)cap, "Checking for a newer NovaOS...");
     } else switch (u->state) {
-    case NOVASYS_UPDATE_CURRENT:   snprintf(line, (size_t)cap, "NovaOS %s is up to date.", this_version()); break;
-    case NOVASYS_UPDATE_AVAILABLE:
+    case UPDATE_CURRENT:   snprintf(line, (size_t)cap, "NovaOS %s is up to date.", this_version()); break;
+    case UPDATE_AVAILABLE:
         AppFormatSize(u->size, a, sizeof(a));
         snprintf(line, (size_t)cap, "NovaOS %s is available (%s)%s%s", u->version, a, u->notes[0] ? ": " : ".", u->notes);
         break;
-    case NOVASYS_UPDATE_READY:     snprintf(line, (size_t)cap, "NovaOS %s is ready: restart to finish the update.", u->version); break;
-    case NOVASYS_UPDATE_FAILED:    snprintf(line, (size_t)cap, "%s", u->error); return true;
+    case UPDATE_READY:     snprintf(line, (size_t)cap, "NovaOS %s is ready: restart to finish the update.", u->version); break;
+    case UPDATE_FAILED:    snprintf(line, (size_t)cap, "%s", u->error); return true;
     default:               snprintf(line, (size_t)cap, "Check whether a newer NovaOS is out."); break;
     }
     return false;
@@ -70,8 +71,8 @@ static GdiRect r_button(int px, int py, int pw)
 
 int UpdatePagePaint(int x, int y, int w)
 {
-    SysUpdate(&g_shown);
-    const NovaSysUpdate *st = &g_shown;
+    UpdateAsk(UPDATE_ASK_STATUS, &g_shown, 0);
+    const NovaUpdate *st = &g_shown;
     GdiRect card = RECT(x, y, w, CARD_H);
     GdiRoundRect(card, 8, UI_CARD, GDI_TRANSPARENT);
     GdiRoundGradV(RECT(x + 16, y + 16, LOGO, LOGO), LOGO * 22 / 100,
@@ -99,7 +100,7 @@ int UpdatePagePaint(int x, int y, int w)
     static const char *labels[] = { "", "Check for updates", "Download and install", "Restart now" };
     UpdBtn b = upd_button(st);
     if (b == UB_NONE) GdiTextCenter(br.x, br.y + (br.h - GDI_FONT_H) / 2, br.w,
-                                    st->state == NOVASYS_UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
+                                    st->state == UPDATE_DOWNLOADING ? "Updating" : "Checking", UI_TEXT3);
     else UiButton(br, labels[b], b != UB_CHECK);
     int ty = y + CARD_H + 18;
     if (st->notice[0]) {
@@ -116,30 +117,35 @@ int UpdatePagePaint(int x, int y, int w)
 void UpdatePageMouse(int px, int py, int pw, int x, int y)
 {
     if (!UiHit(r_button(px, py, pw), x, y)) return;
-    SysUpdate(&g_shown);
+    UpdateAsk(UPDATE_ASK_STATUS, &g_shown, 0);
     switch (upd_button(&g_shown)) {
-    case UB_CHECK:   SysUpdateCheck(); break;
-    case UB_UPDATE:  SysUpdateInstall(); break;
+    case UB_CHECK:   UpdateAsk(UPDATE_ASK_CHECK, &g_shown, 0); break;
+    case UB_UPDATE:  UpdateAsk(UPDATE_ASK_INSTALL, &g_shown, 0); break;
     case UB_RESTART: SysRestart(); break;
     case UB_NONE:    break;
     }
+}
+
+/* The first look checks */
+static void look(NovaUpdate *u)
+{
+    UpdateAsk(UPDATE_ASK_STATUS, u, 0);
+    if (u->state == UPDATE_IDLE && !u->busy) UpdateAsk(UPDATE_ASK_CHECK, u, 0);
 }
 
 /* The status changed in a way the page shows */
 bool UpdatePageTick(void)
 {
     static UINT64 looked;
-    NovaSysUpdate u;
+    NovaUpdate u;
     if (!PageEvery(&looked, 30)) return false;
-    SysUpdate(&u);
+    look(&u);
     return u.state != g_shown.state || u.busy != g_shown.busy || (u.got >> 20) != (g_shown.got >> 20) ||
            strcmp(u.step, g_shown.step);
 }
 
-/* The page was opened: the first look checks */
 void UpdatePageOpened(void)
 {
-    NovaSysUpdate u;
-    SysUpdate(&u);
-    if (u.state == NOVASYS_UPDATE_IDLE && !u.busy) SysUpdateCheck();
+    NovaUpdate u;
+    look(&u);
 }

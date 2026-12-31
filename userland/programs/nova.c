@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <winternl.h>
 #include <novasys.h>
+#include <novaupdate.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +31,6 @@
 
 #define NEEDS_ADMIN     "The requested operation requires elevation: run it with sudo."
 #define CTL_SHELL_OPEN  66                          /* kernel/um/um_gui.c: 1,024 bytes with what to open */
-#define UPDATE_KEY      "SOFTWARE\\NovaOS\\Update"    /* kernel/fs/update.h */
 #define CRASHES         "C:\\NovaOS\\Crashes"
 
 static int is(const char *a, const char *b) { return !_stricmp(a, b); }
@@ -99,11 +99,8 @@ static int crashes(int last)
     return 0;
 }
 
-static NovaSysUpdate g_up;
-static void read_update(void)
-{
-    if (!NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_UPDATE, &g_up)) memset(&g_up, 0, sizeof(g_up));
-}
+static NovaUpdate g_up;
+#define SERVICE_WAIT 30000                              /* ms, just after a start */
 
 /* Where updates come from: @url (NULL: the default) from now on */
 static int set_channel(const char *url)
@@ -125,7 +122,7 @@ static int update(int argc, char **argv)
     const char *sub = argc > 1 ? argv[1] : "check";
     if (is(sub, "channel")) {
         if (argc > 2 && !set_channel(is(argv[2], "default") ? NULL : argv[2])) return 1;
-        read_update();
+        if (!UpdateAsk(UPDATE_ASK_STATUS, &g_up, SERVICE_WAIT)) { puts(g_up.error); return 1; }
         printf("Update channel: %s\n", g_up.channel);
         return 0;
     }
@@ -140,37 +137,33 @@ static int update(int argc, char **argv)
         puts("Usage: update [check | install | open | channel [<url> | default]]");
         return 1;
     }
-    read_update();
+    if (!UpdateAsk(install ? UPDATE_ASK_INSTALL : UPDATE_ASK_CHECK, &g_up, SERVICE_WAIT)) { puts(g_up.error); return 1; }
     if (g_up.notice[0]) puts(g_up.notice);
-    if (g_up.state == NOVASYS_UPDATE_READY) { ready(); return 0; }
-    if (!NtNovaGuiCtl(0, SYSTEM_CTL, install ? SYSTEM_CTL_UPDATE_INSTALL : SYSTEM_CTL_UPDATE_CHECK, NULL)) {
-        read_update();
-        puts(g_up.error[0] ? g_up.error : "The updater is busy.");
-        return 1;
-    }
+    if (g_up.state == UPDATE_READY) { ready(); return 0; }
     NovaSysInfo info;
     memset(&info, 0, sizeof(info));
     NtNovaGuiCtl(0, SYSTEM_CTL, SYSTEM_CTL_INFO, &info);
     printf("This is NovaOS %s. Checking %s ...\n", info.version, g_up.channel);
     char shown[sizeof(g_up.step)] = "";
-    for (read_update(); g_up.busy; read_update()) {
-        if (g_up.state == NOVASYS_UPDATE_DOWNLOADING && g_up.step[0] && strcmp(g_up.step, shown)) {
+    while (g_up.busy) {
+        if (g_up.state == UPDATE_DOWNLOADING && g_up.step[0] && strcmp(g_up.step, shown)) {
             memcpy(shown, g_up.step, sizeof(shown));
             puts(g_up.step);
             fflush(stdout);
         }
         Sleep(100);
+        if (!UpdateAsk(UPDATE_ASK_STATUS, &g_up, 1000)) break;
     }
     switch (g_up.state) {
-    case NOVASYS_UPDATE_CURRENT:
+    case UPDATE_CURRENT:
         printf("NovaOS %s is up to date.\n", info.version);
         return 0;
-    case NOVASYS_UPDATE_AVAILABLE:
+    case UPDATE_AVAILABLE:
         printf("NovaOS %s is available (%llu.%llu MB)%s%s\n", g_up.version, g_up.size >> 20,
                (g_up.size & 0xFFFFF) * 10 >> 20, g_up.notes[0] ? ": " : ".", g_up.notes);
         puts("Type 'update install' to install it.");
         return 0;
-    case NOVASYS_UPDATE_READY:
+    case UPDATE_READY:
         ready();
         return 0;
     default:

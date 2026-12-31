@@ -1133,6 +1133,16 @@ static void defaults(void)
     kset_dword(wudf, "Type", 0x10);                        /* SERVICE_WIN32_OWN_PROCESS */
     kset_dword(wudf, "ErrorControl", 1);
     if (!has_value(wudf, "Start")) kset_dword(wudf, "Start", 2);
+    /* The update service (novaupdate.exe): looks for a newer NovaOS when it
+     * is asked to, downloads it and stages it (novaupdate.h) */
+    RegKey *upd = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\NovaUpdate", false);
+    kset_sz(upd, "ImagePath", "C:\\Windows\\System32\\novaupdate.exe", 2);
+    kset_sz(upd, "DisplayName", "NovaOS Update", 1);
+    kset_sz(upd, "Description", "Downloads and installs newer versions of NovaOS when Settings or a program asks for them.", 1);
+    kset_sz(upd, "ObjectName", "LocalSystem", 1);
+    kset_dword(upd, "Type", 0x10);                         /* SERVICE_WIN32_OWN_PROCESS */
+    kset_dword(upd, "ErrorControl", 1);
+    if (!has_value(upd, "Start")) kset_dword(upd, "Start", 2);
     /* The print spooler (spoolsv.exe): the print queue (novaspool.h) */
     RegKey *spl = kpath("Machine\\SYSTEM\\CurrentControlSet\\Services\\Spooler", false);
     kset_sz(spl, "ImagePath", "C:\\Windows\\System32\\spoolsv.exe", 2);

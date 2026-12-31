@@ -56,7 +56,7 @@ The details of completed work are in [HISTORY.md](HISTORY.md).
 - **No physical GPU driver.** GPU acceleration exists only through QEMU's
   virtio-GPU. The Intel GPU work (step 25.3) has its design and the
   display-only WDDM host, but Intel's own driver has not run yet.
-- **No release signing key built in.** `kernel/fs/update_key.h` is still
+- **No release signing key built in.** `userland/programs/novaupdate/key.h` is still
   empty, so an installed NovaOS uses a channel without checking its
   signature (step 23.5).
 - **Clean-room DLLs.** NovaOS's system DLLs are its own, not Microsoft's;
@@ -740,7 +740,7 @@ ThinkPad T14 Gen 4 and the nightly corpus is green for a week.
   mid-ring; the asker sleeps until the answer now.  An install with
   drive C: on FAT32 completed in that boot.
 - [ ] **23.5 Update signing key.** Ship the release public key in
-  `kernel/fs/update_key.h` (still empty); verify that a 0.1 install accepts
+  `userland/programs/novaupdate/key.h` (still empty); verify that a 0.1 install accepts
   a signed 0.1.1 test update and rejects an unsigned one.
 
 ### Phase 24: Gaming

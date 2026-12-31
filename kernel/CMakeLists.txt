@@ -193,7 +193,6 @@ set(KERNEL_C_SOURCES
     net/pfx.c
     net/tls_roots.c
     net/tls_platform.c
-    net/http.c
     net/sock.c
     net/wfp.c
     net/firewall.c
@@ -352,9 +351,9 @@ set_source_files_properties(${VTERM_SOURCES} PROPERTIES COMPILE_OPTIONS
     "-w;-include;${CMAKE_CURRENT_SOURCE_DIR}/apps/vterm_libc.h")
 list(APPEND KERNEL_C_SOURCES ${VTERM_SOURCES})
 
-# Monocypher 4.0.2 (third_party/monocypher, BSD-2-Clause): Ed25519, which
-# checks the update channel's signature (fs/update.c)
-set(MONOCYPHER_SOURCES "${MONOCYPHER_DIR}/monocypher.c" "${MONOCYPHER_DIR}/monocypher-ed25519.c")
+# Monocypher 4.0.2 (third_party/monocypher, BSD-2-Clause): Argon2 for
+# the accounts' passwords (um/um_accounts.c)
+set(MONOCYPHER_SOURCES "${MONOCYPHER_DIR}/monocypher.c")
 set_source_files_properties(${MONOCYPHER_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND KERNEL_C_SOURCES ${MONOCYPHER_SOURCES})
 

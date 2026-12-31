@@ -1,4 +1,4 @@
-# Updating NovaOS (kernel/fs/update.h): the boot disk is build/nova.img, an
+# Updating NovaOS (kernel/fs/update.h, userland/programs/novaupdate.c): the boot disk is build/nova.img, an
 # installed NovaOS of this build's version, with a network on which
 # tools/mkupdate.py's update channels are served (update_boot in
 # tools/selftest.py): v1/ is this very build stamped one version newer (a
@@ -122,6 +122,9 @@ TESTS = [
     Test('updated', 'ver', [rf'NovaOS \[Version {E(V1)}\]'], builtin=True, before=finished,
          boot_expect=[rf'\[UPDATE\] Updated NovaOS from {E(VER)} to {E(V1)}']),
     Test('restart again', 'shutdown /r', [rf'\[version {E(V1)}\]'], reboot=True, timeout=600),
+    # The update service is killed: services.exe starts it again a second
+    # later, and `update` waits for it
+    Test('kill the updater', 'sudo taskkill /f /im novaupdate.exe', [r'SUCCESS: .*"novaupdate\.exe"'], builtin=True),
     Test('up to date', 'update', [rf'NovaOS {E(V1)} is up to date'], builtin=True, timeout=120),
     Test('dev channel again', f'sudo update channel {CHANNEL.format("dev")}',
          [r'Update channel: http://10\.0\.2\.2:18090/dev/'], builtin=True),

@@ -5,8 +5,8 @@
  * into lwIP happens with g_lock held — from the net thread (receive path,
  * timers, timeouts) or from app threads (starting/releasing operations).
  * lwIP callbacks therefore also run under the lock and only record data.
- * The HTTP/HTTPS client lives in http.c; TLS (Mbed TLS, tls.c) runs from
- * the same callbacks, so handshake crypto happens on the net thread.
+ * Programs' sockets are in sock.c; TLS (Mbed TLS, tls.c) is for Wi-Fi
+ * sign-in alone (nt/eap.c), as programs bring their own.
  */
 
 #include "../ke/waitq.h"
@@ -469,7 +469,6 @@ void NetRelease(NetOp *op)
     if (op->state == NET_PENDING && op->kind == NETOP_DNS) {
         op->released = true;                      /* dns_found frees it */
     } else {
-        if (op->kind == NETOP_HTTP) http_release(op);
         net_op_free(op);
     }
     net_unlock();
@@ -972,7 +971,6 @@ static void net_thread(void *arg)
         for (int i = 0; i < NET_OPS && !busy; i++) busy = g_ops[i].in_use;
         sys_check_timeouts();
         check_timeouts();
-        http_poll();
         if (!g_announced && dhcp_supplied_address(&g_netif)) {
             char ip[16], gw[16], dns[16];
             NetFormatIp(ip4_addr_get_u32(netif_ip4_addr(&g_netif)), ip, sizeof(ip));

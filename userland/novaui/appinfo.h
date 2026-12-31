@@ -7,7 +7,7 @@
 #pragma once
 
 #include "../../kernel/include/types.h"
-#include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 #include "icon.h"
 
 typedef enum {

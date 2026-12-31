@@ -235,7 +235,12 @@ connection point and takes 14,769 lines out.
    the desktop takes for itself and who has the keyboard, and tells the
    shell what was pressed and which windows there are (`novashell.h`)
    (done)
-3. The compositor and window frames, and then `kernel/gdi/`
+3. Text: a window's title is drawn by the shell and "Restarting" by
+   `logonui.exe`, so the fonts and the drawing that only programs do go to
+   `novaui.dll`. The window manager blends what it is given, in its own
+   colours (done)
+4. The compositor and window frames, and with them the rest of
+   `kernel/gdi/`
 
 **Stage 4: devices.**
 
@@ -277,3 +282,4 @@ Lines under `kernel/`, from
 | What nothing used | 158,309 | 142,603 |
 | The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,459 |
 | The shell, as `novashell.exe` | 142,459 | 137,940 |
+| Fonts and text | 137,940 | 125,966 |

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "../../kernel/include/types.h"
-#include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 
 #define THEME_AURORA 3                   /* the one a wallpaper picture belongs to; the first choice */
 /* ... and what is laid over its picture or scene */

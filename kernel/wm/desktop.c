@@ -37,6 +37,7 @@
 #include "../drivers/audio.h"
 #include "../drivers/virtio_input.h"
 #include "../drivers/gamepad.h"
+#include "../../userland/include/novalogon.h"
 #include "../../userland/include/novashell.h"
 
 static bool g_ready;
@@ -51,34 +52,48 @@ static volatile UINT32 g_sleeps;                   /* sleep requests carried out
 static volatile bool   g_slept;                    /* ... and whether the last one slept */
 static volatile bool   g_sleeping;                 /* (the watchdog's clock jumps meanwhile) */
 
-static void power_screen(const char *msg)
-{
-    WmCursorHide();
-    GdiFillRect(RECT(0, 0, GdiScreenW(), GdiScreenH()), 0x0B1E3A);
-    GdiTextShadowCenter(0, GdiScreenH() / 2 - GDI_FONT_H / 2, GdiScreenW(), msg, 0xFFFFFF, 0);
-    GdiPresent();
-}
+/* The machine is going: logonui.exe says so on the screen, and then, or
+ * when it has not for LEAVE_TICKS, it goes (leave_poll) */
+#define LEAVE_TICKS 300
+static struct { int what; UINT64 until, shown; bool stayed; } g_leaving;
 
-static void power_restart(void)
+static void power_now(int what)
 {
-    kprintf("[SHELL] Restarting\n");
-    if (g_ready) power_screen("Restarting");
     NetShutdown();                                  /* (a DHCPv6 Release to the server) */
     UmSaveAll();
-    AcpiReset();
-}
-
-static void power_shutdown(void)
-{
-    kprintf("[SHELL] Shutting down\n");
-    if (g_ready) power_screen("Shutting down");
-    NetShutdown();                                  /* (a DHCPv6 Release to the server) */
-    UmSaveAll();
+    if (what == POWER_RESTART) AcpiReset();
     AcpiPowerOff();
     kprintf("[SHELL] The machine didn't power off\n");
-    if (g_ready) power_screen("It's now safe to turn off your computer");
+}
+
+static void halt(void)
+{
     cli();
     for (;;) hlt();
+}
+
+static void power_leave(int what)
+{
+    if (g_leaving.what) return;                     /* (it is going already) */
+    kprintf(what == POWER_RESTART ? "[SHELL] Restarting\n" : "[SHELL] Shutting down\n");
+    if (!g_desktop_beat || !g_ready) { power_now(what); halt(); }
+    g_leaving.what = what;
+    g_leaving.until = sched_ticks() + LEAVE_TICKS;
+    WmCursorOff();
+    LogonLeave(what == POWER_RESTART ? LOGON_RESTARTING : LOGON_SHUTTING_DOWN);
+}
+
+static void leave_poll(void)
+{
+    UINT64 now = sched_ticks();
+    if (!g_leaving.shown && LogonLeaveShown()) g_leaving.shown = now;    /* (this pass of the loop draws it) */
+    if (now < g_leaving.until && !(g_leaving.shown && now - g_leaving.shown >= 5)) return;
+    if (g_leaving.stayed) halt();
+    power_now(g_leaving.what);
+    g_leaving.stayed = true;                        /* (that is the last thing it says) */
+    g_leaving.until = sched_ticks() + LEAVE_TICKS;
+    g_leaving.shown = 0;
+    LogonLeave(LOGON_OFF);
 }
 
 /* Sleep (S3): drive C: is saved first, in case the machine never wakes */
@@ -107,7 +122,7 @@ bool DesktopPowerRequest(int what)
     if (!g_desktop_beat) {                        /* no desktop loop: do it here */
         DesktopLock();
         if (what == POWER_SLEEP) { bool ok = power_sleep(); DesktopUnlock(); return ok; }
-        if (what == POWER_RESTART) power_restart(); else power_shutdown();
+        power_leave(what);
     }
     UINT32 n = g_sleeps;
     __atomic_store_n(&g_power_req, what, __ATOMIC_RELEASE);
@@ -121,12 +136,13 @@ bool DesktopPowerRequest(int what)
  * thermal zone that got too hot (sleep at _HOT, shut down at _CRT) */
 static void power_poll(void)
 {
+    if (g_leaving.what) { leave_poll(); return; }
     if (AcpiPowerButtonPressed()) {
         kprintf("[SHELL] Power button pressed\n");
-        power_shutdown();
+        power_leave(POWER_SHUTDOWN);
     }
     int heat = AmlThermalRequest();
-    if (heat == AML_THERMAL_SHUTDOWN) power_shutdown();
+    if (heat == AML_THERMAL_SHUTDOWN) power_leave(POWER_SHUTDOWN);
     if (AmlLidClosedEvent() && SleepSupported()) {
         kprintf("[SHELL] Lid closed: sleeping\n");
         g_slept = power_sleep();
@@ -134,8 +150,7 @@ static void power_poll(void)
         g_slept = power_sleep();
     }
     int req = __atomic_exchange_n(&g_power_req, POWER_NONE, __ATOMIC_ACQ_REL);
-    if (req == POWER_RESTART) power_restart();
-    else if (req == POWER_SHUTDOWN) power_shutdown();
+    if (req == POWER_RESTART || req == POWER_SHUTDOWN) power_leave(req);
     else if (req == POWER_SLEEP) {
         g_slept = power_sleep();
         __atomic_fetch_add(&g_sleeps, 1, __ATOMIC_RELEASE);

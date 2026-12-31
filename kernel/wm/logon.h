@@ -42,6 +42,13 @@ void LogonSwitchTo(UINT32 rid);
  * its programs are ended; the sign-in screen follows if it was on it */
 void LogonSignOut(UINT32 rid);
 
+/* The machine restarts or shuts down (the desktop's thread): the screen
+ * that says so, LOGON_RESTARTING ..., over everything from the next
+ * LogonPoll on, and nobody signs in or answers any more; whether
+ * logonui.exe has it on the screen */
+void LogonLeave(UINT32 screen);
+bool LogonLeaveShown(void);
+
 /* A program is to run as administrator (ShellExecute's "runas" verb, or a
  * manifest asking for requireAdministrator or highestAvailable): ask, the
  * calling thread sleeping until the answer (never the desktop's thread).

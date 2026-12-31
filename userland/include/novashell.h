@@ -17,6 +17,7 @@ enum {
     SHELL_WINDOWS,              /* ptr -> NovaShellWindow[SHELL_WINDOWS_MAX]: the windows with a title bar or in the dock, topmost first; how many */
     SHELL_BADGE,                /* arg a window's id; ptr -> its dock button's overlay icon, 16 x 16 pixels, 0xAARRGGBB; 1 */
     SHELL_ICON,                 /* arg a window's id; ptr = the icon for its title bar, SHELL_ICON_PX squared pixels; 1 */
+    SHELL_TITLE,                /* arg a window's id; ptr = NovaShellTitle: its title, drawn for its title bar; 1 */
     SHELL_DO,                   /* arg a window's id; ptr = SHELL_DO_*; 1 */
     SHELL_TRAY,                 /* ptr -> NovaShellTray[SHELL_TRAY_MAX]: programs' icons, left to right; how many */
     SHELL_TRAY_PIXELS,          /* arg an icon's slot; ptr -> SHELL_ICON_PX squared pixels; 1, or 0 if it has none */
@@ -39,6 +40,9 @@ enum {
 #define SHELL_TRAY_MAX    12
 #define SHELL_MONITORS    8
 #define SHELL_ICON_PX     32
+#define SHELL_TITLE_W     840               /* a title's room, logical pixels */
+#define SHELL_TITLE_H     16
+#define SHELL_TITLE_LEFT  2                 /* of it, before the text begins (a letter may lean out) */
 #define SHELL_PATH        1024
 #define SHELL_DOCK        76                /* the room the dock has at the bottom of the primary monitor, logical pixels */
 
@@ -66,6 +70,7 @@ typedef struct {
     int      menu, menu_x, menu_y;
     unsigned windows, tray, balloon;        /* each changes when what SHELL_WINDOWS, _TRAY or _BALLOON says does */
     unsigned opens;                         /* another number when SHELL_OPEN has something more */
+    unsigned scale;                         /* the desktop's device pixels per logical one */
     unsigned monitors;
     NovaShellRect monitor[SHELL_MONITORS];  /* logical; the primary first */
     int      switch_n, switch_sel;          /* Alt+Tab shows: how many windows, and the one chosen */
@@ -82,12 +87,18 @@ typedef struct {
 #define SHELL_W_BADGE     128               /* SHELL_BADGE has something */
 #define SHELL_W_NO_ICON   256               /* its title bar waits for SHELL_ICON */
 #define SHELL_W_OWNED     512               /* another window's dialog: not in the dock */
+#define SHELL_W_NO_TITLE  1024              /* its title bar waits for SHELL_TITLE */
 typedef struct {
     int      id;
     unsigned flags;                         /* SHELL_W_* */
     unsigned progress_state, progress;      /* ITaskbarList3's: 1 indeterminate, 2 normal, 4 error, 8 paused; tenths of a percent */
+    unsigned title_seq;                     /* another number for another title */
     char     title[64], program[96];        /* the program's path */
 } NovaShellWindow;
+
+/* A title for its title bar: only how much of each pixel it covers (the
+ * window manager has the colour), 8 bits a pixel, @w x SHELL_TITLE_H * @scale */
+typedef struct { unsigned seq, scale, w; unsigned long long pixels; } NovaShellTitle;
 
 typedef struct {
     int      slot;

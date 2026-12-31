@@ -24,6 +24,7 @@
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
+#include "../../userland/include/novashell.h"
 
 /* -----------------------------------------------------------------------
  * State
@@ -277,12 +278,15 @@ WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
 
 void WmSetTitle(WND *w, const char *title)
 {
+    char was[WM_TITLE_MAX];
     if (!w) return;
+    memcpy(was, w->title, sizeof(was));
     w->title[0] = '\0';
     if (title) {
         strncpy(w->title, title, WM_TITLE_MAX - 1);
         w->title[WM_TITLE_MAX - 1] = '\0';
     }
+    if (strcmp(was, w->title)) w->title_seq++;
     mark_dirty();
 }
 
@@ -323,6 +327,7 @@ void WmDestroyWindow(WND *w)
     g_used[i] = false;
     if (w->look.layer == LAYER_DESKTOP) GdiCacheInvalidate();
     kfree(w->icon);
+    kfree(w->drawn.px);
     memset(w, 0, sizeof(*w));
     if (was_active) activate_next(NULL, owner, prev);
     mark_dirty();
@@ -1237,7 +1242,7 @@ static void draw_window(WND *w)
         GdiSetClip(RECT(f.x, f.y, f.w - btns * BTN_W, WM_TITLEBAR_H));
         if (w->icon) GdiDrawImage(RECT(f.x + 10, f.y + 8, 16, 16), w->icon, WM_ICON_PX, WM_ICON_PX);
         else GdiFillCircle(f.x + 17, f.y + 15, 4, w->accent);
-        GdiTextT(f.x + 34, f.y + (WM_TITLEBAR_H - GDI_FONT_H) / 2, w->title, title_fg);
+        if (w->title[0]) GdiDrawMask(f.x + 34 - SHELL_TITLE_LEFT, f.y + (WM_TITLEBAR_H - SHELL_TITLE_H) / 2, w->drawn.px, w->drawn.w, w->drawn.h, w->drawn.scale, title_fg);
         GdiResetClip();
 
         if (w->style & WS_CLOSEBTN) draw_button(w, HT_CLOSE, title_bg, title_fg);
@@ -1403,6 +1408,7 @@ static bool g_clip_on;             /* ClipCursor: confined to g_clip */
 static GdiRect g_clip;             /* (logical pixels) */
 static bool g_cursor_shown;
 static bool g_cursor_started;      /* shown once: every frame redraws it */
+static bool g_cursor_off;          /* never again (WmCursorOff) */
 
 /* Logical from device px, rounding down (left of or above the primary
  * monitor they are negative) */
@@ -1523,6 +1529,7 @@ void WmCursorShapeChanged(void)
 
 static void cursor_show_dev(int dx, int dy)
 {
+    if (g_cursor_off) return;
     /* The pointer moves freely between monitors that touch, and stops at
      * the desktop's outer edges */
     int s = GdiScale(), lx = to_logical(dx), ly = to_logical(dy), cx = lx, cy = ly;
@@ -1547,6 +1554,8 @@ void WmCursorShow(int x, int y)
     int s = GdiScale();
     cursor_show_dev(x * s, y * s);
 }
+
+void WmCursorOff(void) { WmCursorHide(); g_cursor_off = true; }
 
 void WmCursorHide(void)
 {

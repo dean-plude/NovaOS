@@ -23,7 +23,6 @@
 #include "../wm/wm.h"
 #include "../gdi/gdi.h"
 #include "../gdi/syscursor.h"
-#include "../gdi/font.h"
 #include "../ke/waitq.h"
 #include "../wm/desktop.h"
 #include "../wm/shell.h"

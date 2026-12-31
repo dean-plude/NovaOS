@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 
 /* Point at (x + s*px/100, y + s*py/100) in 1/16 logical px */
 static inline GdiPoint pt(int x, int y, int s, int px, int py)

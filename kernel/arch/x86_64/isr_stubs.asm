@@ -30,6 +30,7 @@ EXTERN gs_mismatch
 EXTERN g_smap_on
 
 %define MSR_GS_BASE 0xC0000101
+%define GS_BORROWED 32          ; a bit over the error code: GS was a program's in ring 0
 
 %macro PUSH_GPRS 0
     push    rax
@@ -144,8 +145,12 @@ isr_common:
     ; From ring 3 (saved CS has RPL 3): GS holds the TEB; switch it to the
     ; KPCR (kpcr.h).  From ring 0 GS already is the KPCR -- unless the
     ; interrupt landed between a SWAPGS and the IRETQ/SYSRET after it,
-    ; which must never happen (interrupts are off there): check, and report
-    ; where it happened instead of running on with a program's GS.
+    ; or before the one a stub or a system call begins with.  Interrupts
+    ; are off there, so only what cannot be put off comes then: an NMI (one
+    ; stops the other CPUs before sleep), a debug exception, a machine
+    ; check.  Those switch GS too, and back when they return.  For any other
+    ; it must never happen: report where it did instead of running on with
+    ; a program's GS.
     test    qword [rsp+24], 3
     jz      .from_kernel
     swapgs
@@ -162,10 +167,18 @@ isr_common:
     pop     rax
     js      .gs_ready
     swapgs
+    cmp     qword [rsp], 2          ; an NMI, #DB or #MC
+    je      .gs_borrowed
+    cmp     qword [rsp], 1
+    je      .gs_borrowed
+    cmp     qword [rsp], 18
+    je      .gs_borrowed
     PUSH_GPRS
     mov     rdi, rsp
     xor     esi, esi
     call    gs_mismatch             ; does not return
+.gs_borrowed:
+    bts     qword [rsp+8], GS_BORROWED      ; (none of the three has an error code)
 .gs_ready:
 
     ; SMAP: run the handler with RFLAGS.AC clear, so it cannot touch a
@@ -221,14 +234,17 @@ isr_common:
     pop     rcx
     pop     rax
 
-    ; Remove vector and error code
-    add     rsp, 16
-
-    ; Back to ring 3: give user mode its GS again
-    test    qword [rsp+8], 3
+    ; Back to ring 3, or to where a program's GS was found: give it back
+    bt      qword [rsp+8], GS_BORROWED
+    jc      .give_gs
+    test    qword [rsp+24], 3
     jz      .to_kernel
+.give_gs:
     swapgs
 .to_kernel:
+
+    ; Remove vector and error code
+    add     rsp, 16
 
     ; Return from interrupt (restores RIP, CS, RFLAGS, and RSP/SS if ring change)
     iretq

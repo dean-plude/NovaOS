@@ -21041,6 +21041,16 @@ test their exit codes.
 - The adapter's description had three copies of one layout, in the kernel,
   `iphlpapi.dll` and `netprofm.dll`; it is `novanet.h` now.
 
+## An NMI that comes as an interrupt begins
+
+- Going to sleep stops the other processors with an NMI, which comes even
+  while interrupts are off. When one came in the first instructions of a
+  page fault or a system call, or the last ones, the processor still had the
+  program's GS, which the kernel took for a fault of its own: that processor
+  halted and the machine did not sleep. The NMI switches GS now and gives it
+  back (`kernel/arch/x86_64/isr_stubs.asm`), and so do a debug exception and
+  a machine check.
+
 ## The Terminal's commands are programs
 
 The commands the Terminal ran inside the kernel are programs now, which
@@ -21250,6 +21260,19 @@ with it, as when a console window closes on Windows.
   administrator first, as Windows' `winget` does.
 - Text a program prints in red, or in the grey that means less important,
   keeps that colour.
+
+## The kernel draws no text on the desktop
+
+- A window's title in its title bar was drawn by the kernel, which had the
+  desktop's fonts for it. The shell draws it now, as it does the icon next
+  to it, and the window manager puts it in the bar in its own colours. It
+  stays as it is while the shell starts again.
+- "Restarting" and "Shutting down" are `logonui.exe`'s, like the sign-in
+  screen. The machine goes once that is on the screen, or after three
+  seconds without it.
+- The fonts (`userland/novaui/font_inter.c`) and the drawing that only
+  programs do are in `novaui.dll` alone. The kernel keeps its own text
+  console, for the boot, a crash and repairing the startup.
 
 ## The updater is a service
 

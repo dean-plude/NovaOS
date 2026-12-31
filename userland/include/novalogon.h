@@ -1,6 +1,6 @@
 /*
- * novalogon.h — the sign-in and lock screen and UAC's prompt, outside the
- * kernel
+ * novalogon.h — the sign-in and lock screen, UAC's prompt and the screen
+ * while the machine restarts or shuts down, outside the kernel
  *
  * The kernel decides when one is wanted, who may be signed in and what
  * becomes of the answer (kernel/wm/logon.c), and has lsass.exe check
@@ -21,9 +21,14 @@ enum {                                      /* op */
     LOGON_WAIT,                 /* waits until something is not as it was at @seq, and says all of it */
     LOGON_SIGN_IN,              /* @rid with @password, on the sign-in or the lock screen */
     LOGON_ANSWER,               /* prompt @serial: @yes, with @name and @password if it asks for them */
+    LOGON_SHOWN,                /* the machine goes: @serial, which says so, is on the screen */
 };
 
-enum { LOGON_NONE, LOGON_BOOT, LOGON_LOCK, LOGON_CONSENT, LOGON_CREDENTIALS };     /* screen */
+enum {                                      /* screen */
+    LOGON_NONE, LOGON_BOOT, LOGON_LOCK, LOGON_CONSENT, LOGON_CREDENTIALS,
+    LOGON_RESTARTING, LOGON_SHUTTING_DOWN,
+    LOGON_OFF,                  /* it did not power itself off: whoever is there may */
+};
 
 typedef struct {
     unsigned rid, password, signed_in;      /* it has a password; it is signed in, here or switched away from */

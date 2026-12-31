@@ -75,7 +75,7 @@ const NovaShellWindow *Windows(int *n);
 const NovaShellWindow *WindowById(int id);
 const NovaShellWindow *WindowOfApp(AppId id);
 int  AppOfWindow(const NovaShellWindow *w);            /* or -1 */
-void WindowHasIcon(int id);                            /* (its title bar was given one) */
+void WindowHas(int id, unsigned waited);               /* (its title bar was given what it waited for: SHELL_W_NO_*) */
 void WindowDo(int id, int what);                       /* SHELL_DO_* */
 /* A click on a dock button: to the front, or away if it is there */
 void WindowToggle(const NovaShellWindow *w);

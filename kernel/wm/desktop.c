@@ -2609,10 +2609,11 @@ void DesktopRun(void *arg)
         DesktopLockAlone();
         LogonPoll();
         ConsentPoll();                          /* (a program asking to run as administrator) */
-        if (services && LogonTakeFirstSignIn()) {
+        bool first = services && LogonTakeFirstSignIn();
+        if (first || (signed_in && UmServicesEnded())) {   /* (services.exe watches the services; the desktop, it) */
             signed_in = true;
             RamNode *svc = RamfsResolve(NULL, "\\Windows\\System32\\services.exe");
-            if (!svc || !UmSpawnService(svc, "services /autostart", svc->parent))
+            if (!svc || !UmSpawnService(svc, first ? "services /autostart" : "services /watch", svc->parent))
                 kprintf("[SVC] Cannot start services.exe: %s\n", svc ? "out of memory" : "not installed");
         }
         /* an update's first start counts as good once this loop answers

@@ -1,7 +1,7 @@
 """The files beside the kernel (userland/files -> \\EFI\\NOVA\\Files ->
 drive C:, kernel/fs/bootfiles.c): the wallpapers and pictures decode with the
 kernel's PNG decoder, the Beam icon set's .ico files hold PNG images the
-kernel decodes and are named as kernel/apps/iconset.c looks them up, the
+kernel decodes and are named as kernel/apps/appinfo.c names them, the
 paths fit the boot protocol, and the brand guide's SVG files are
 well-formed."""
 from pathlib import Path
@@ -73,7 +73,7 @@ class BootFilesTests(unittest.TestCase):
             self.assertLessEqual(path.stat().st_size, limit, path)
 
     def test_icon_set_names_match_the_kernel_and_the_brand_icons(self):
-        source = (ROOT / 'kernel/apps/iconset.c').read_text()
+        source = (ROOT / 'kernel/apps/appinfo.c').read_text()
         table = source[source.index('g_names[K_COUNT] = {'):source.index('};', source.index('g_names[K_COUNT] = {'))]
         names = set(re.findall(r'"([a-z-]+)"', table))
         svgs = {p.stem for p in (BRAND / 'icons/apps').glob('*.svg')} | \

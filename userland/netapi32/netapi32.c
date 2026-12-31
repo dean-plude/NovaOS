@@ -381,7 +381,8 @@ NETAPI NET_API_STATUS WINAPI NetUserDel(LPCWSTR server, LPCWSTR user)
 }
 
 /* NetUserSetInfo: level 1003 (USER_INFO_1003: a new password, an
- * administrator's reset); the others are accepted and change nothing */
+ * administrator's reset) and level 0 (USER_INFO_0: a new name); the others
+ * are accepted and change nothing */
 NETAPI NET_API_STATUS WINAPI NetUserSetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE buf, LPDWORD parm_err)
 {
     (void)server;
@@ -390,6 +391,7 @@ NETAPI NET_API_STATUS WINAPI NetUserSetInfo(LPCWSTR server, LPCWSTR user, DWORD 
     if (!find_user(user, &a)) return NERR_UserNotFound;
     if (!buf) return ERROR_INVALID_PARAMETER;
     if (level == 1003) return net_status(acct_call(NOVA_ACCOUNT_SET_PASSWORD, a.Rid, 0, *(LPWSTR *)buf, 0, 0));
+    if (level == 0) return net_status(acct_call(NOVA_ACCOUNT_RENAME, a.Rid, *(LPWSTR *)buf, 0, 0, 0));
     return NERR_Success;
 }
 

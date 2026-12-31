@@ -1277,7 +1277,7 @@ static void personalize_click(Settings *st, int x, int y)
  * programs started afterwards format dates, times, numbers and money that
  * way.  "intl NAME" in the Terminal sets any of the Windows locales.
  * The time zone row's Change opens the first-boot setup's time zone page
- * (welcome.c); tzutil /s NAME in the Terminal sets it too.  The keyboard
+ * (welcome.exe); tzutil /s NAME in the Terminal sets it too.  The keyboard
  * row's Change opens its keyboard layout page (wm/kbdlayout.c). */
 #define INTL_KEY "User\\" UM_USER_SID "\\Control Panel\\International"
 #define LOC_CHIP_W 184
@@ -2055,8 +2055,8 @@ static void mouse_time(Settings *st, GdiRect c, WmMouseMsg msg, int x, int y, in
     (void)st; (void)c;
     if (msg != WM_MOUSE_DOWN) return;
     /* the time zone's and keyboard's Change, format chips (layout matches page_time_language) */
-    if (UiHit(r_tz_change(px, py, pw), x, y)) { WelcomeTimeZone(); return; }
-    if (UiHit(r_kbd_change(px, py, pw), x, y)) { WelcomeKeyboard(); return; }
+    if (UiHit(r_tz_change(px, py, pw), x, y)) { WelcomeOpen("/timezone"); return; }
+    if (UiHit(r_kbd_change(px, py, pw), x, y)) { WelcomeOpen("/keyboard"); return; }
     int cols = loc_cols(pw), ly = py + LOCALES_DY;
     if (x < px || y < ly) return;
     int col = (x - px) / (LOC_CHIP_W + CHIP_GAP), r = (y - ly) / (CHIP_H + CHIP_GAP), i = r * cols + col;

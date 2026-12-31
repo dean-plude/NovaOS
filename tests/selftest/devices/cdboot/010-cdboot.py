@@ -4,5 +4,5 @@
 DOC = 'nova.iso as a disc in a SATA DVD drive: NovaOS starts live from it, the installation disc'
 TESTS = [
     Test('disc live boot', 'cmd /c echo cdboot-ok', [r'cdboot-ok'],
-         boot_expect=[r'\[SETUP\] Running from the installation disc']),
+         boot_expect=[r'\[SETUP\] Running from the installation disc', r'novasetup: open, page 0']),
 ]

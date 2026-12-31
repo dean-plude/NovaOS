@@ -674,17 +674,18 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   next picture with the arrow keys, the folder with Esc, and killing it
   leaves the desktop running, File Explorer as a program of its own: a
   folder that follows its changes, copy, paste and delete, a file opened
-  by its type, and killing it leaves the desktop running, packaged apps
-  in the shell: `appx` installs the test package, the Start menu lists
-  its application by the manifest's name and tile logo and starts it
-  packaged (Win+S, the name, Enter), and Settings > Apps lists the
-  package and uninstalls it (Down, Delete, Enter), programs started from
-  the Start menu (Win+S, the name, Enter): `winhello`, a GUI program,
-  with no Terminal window, and `hello`, a console program, in a
-  Terminal, `crash kernel`, a deliberate kernel fault whose serial log
-  must show a backtrace with function names, and last the kernel crash
-  report: after `crash kernel` and a reset, `crashes last` shows the
-  fault's backtrace.<!-- END generated:core-tests -->
+  by its type, and killing it leaves the desktop running, the
+  installer's window as a program of its own: opened with `start setup`,
+  the PC's disks listed, closed with Esc, packaged apps in the shell:
+  `appx` installs the test package, the Start menu lists its application
+  by the manifest's name and tile logo and starts it packaged (Win+S,
+  the name, Enter), and Settings > Apps lists the package and uninstalls
+  it (Down, Delete, Enter), programs started from the Start menu (Win+S,
+  the name, Enter): `winhello`, a GUI program, with no Terminal window,
+  and `hello`, a console program, in a Terminal, `crash kernel`, a
+  deliberate kernel fault whose serial log must show a backtrace with
+  function names, and last the kernel crash report: after `crash kernel`
+  and a reset, `crashes last` shows the fault's backtrace.<!-- END generated:core-tests -->
 
 ### The devices suite
 

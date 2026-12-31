@@ -220,6 +220,7 @@ set(KERNEL_C_SOURCES
     um/um_accounts.c
     um/um_crash.c
     um/um_eventlog.c
+    um/um_setup.c
     um/um_security.c
     ke/main.c
     ke/version.c
@@ -307,6 +308,7 @@ set(KERNEL_C_SOURCES
     apps/apps.c
     apps/terminal.c
     apps/ui.c
+    apps/appinfo.c
     apps/glyphs.c
     apps/settings.c
     apps/settings_firewall.c
@@ -315,8 +317,6 @@ set(KERNEL_C_SOURCES
     apps/settings_apps.c
     apps/iconset.c
     apps/store.c
-    apps/setup.c
-    apps/welcome.c
     lib/string.c
 )
 

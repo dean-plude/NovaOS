@@ -279,6 +279,12 @@ class Nova:
         if not self.qmp:
             self.qmp = Qmp(self.sock)
         time.sleep(2)
+        # The first-boot setup and the installation disc's installer open by
+        # themselves, as programs: once they have, or one would take the
+        # keyboard from the Terminal opened meanwhile
+        self.wait_open('welcome.exe', '[WELCOME] Open')
+        self.wait_open('novasetup.exe', 'novasetup: open')
+        self.boot_log += self.sr.read_new()
         self.qmp.key('meta_l')
         time.sleep(1)
         self.qmp.type('terminal\n')
@@ -286,6 +292,17 @@ class Nova:
         self.sr.read_new()
         self.qmp.type('serial on\n')
         self.sr.wait('[TERM-DONE]', 30)
+
+    def wait_open(self, exe, line, timeout=60):
+        """If the desktop started @exe last (it does so without waiting for
+        it), wait for the @line it logs once its window is open"""
+        for i in range(int(timeout / 0.25)):
+            log = open(self.serial_path, 'rb').read().decode('latin-1')
+            if log.rfind(f'[APPS] Starting {exe}') <= log.rfind(line):
+                if i:
+                    time.sleep(1)               # (it has the keyboard)
+                return
+            time.sleep(0.25)
 
     def _uac_watch(self, text):
         old = self._uac_tail

@@ -30,7 +30,7 @@
 
 #include "../include/types.h"
 #include "../include/boot_protocol.h"
-#include "block.h"
+#include "setupapi.h"
 
 /* Record the installation media the bootloader passed (early boot) */
 void SetupBootInfo(const BootInfo *info);
@@ -41,41 +41,6 @@ bool SetupIsLive(void);
 const char *SetupMediaName(void);
 bool SetupLiveFromUsb(void);
 
-#define SETUP_MIN_BYTES  (256ull << 20)   /* smallest disk to install on */
-
-#define SETUP_MAX_PARTS 8
-
-/* A partition on a disk, or its free space, as Setup shows them */
-typedef struct {
-    UINT64 lba, sectors;
-    bool   free;               /* unallocated space, not a partition */
-    char   name[48];           /* "Windows (NTFS)", "EFI System", "Microsoft reserved", ... */
-} SetupPart;
-
-typedef struct {
-    BlockDev *dev;
-    UINT64    bytes;
-    bool      too_small;
-    bool      boot;            /* NovaOS booted from it */
-    bool      holds_c;         /* drive C: is saved on it */
-    bool      gpt;             /* it has a GUID partition table */
-    bool      windows;         /* a Windows volume or boot manager is on it */
-    bool      nova;            /* NovaOS is installed on it */
-    char      contents[64];    /* "Empty", "NovaOS (NOVA_EFI, NOVADATA)", ... */
-    int       nparts;          /* its partitions and free spaces, in disk order */
-    SetupPart parts[SETUP_MAX_PARTS];
-    UINT64    free_lba, free_sectors;      /* its largest free space (1 MiB aligned) */
-    bool      can_beside;      /* NovaOS fits in that free space beside the rest */
-    /* Too little free space, but an NTFS volume (Windows') can shrink to
-     * make room: the partition at shrink_lba, shrink_from sectors now,
-     * shrink_to after (its files use shrink_used bytes) */
-    bool      can_shrink;
-    UINT64    shrink_lba, shrink_from, shrink_to, shrink_used;
-    char      shrink_why[80];  /* why none can, when an NTFS volume is there */
-    bool      fat_c;           /* its NOVADATA (drive C:) is FAT32, from an older NovaOS: Setup cannot keep it */
-    bool      can_reinstall;   /* NovaOS is on it: reinstall, keeping drive C: (NOVADATA, NTFS) */
-} SetupDisk;
-
 /* The free space NovaOS needs beside other systems: its ESP (the system
  * twice, for a staged update, and the boot files) and 512 MiB for drive C: */
 UINT64 SetupBesideBytes(void);
@@ -83,26 +48,9 @@ UINT64 SetupBesideBytes(void);
 /* The disks NovaOS could be installed on; returns how many (<= max) */
 int SetupListDisks(SetupDisk *out, int max);
 
-/* How Setup installs on a disk */
-typedef enum {
-    SETUP_ERASE,               /* the whole disk, erased */
-    SETUP_BESIDE,              /* in its largest free space, every partition on it kept */
-    SETUP_SHRINK,              /* the same, after shrinking an NTFS volume to make room (can_shrink) */
-    SETUP_REINSTALL,           /* over NovaOS: its ESP again, drive C: (NOVADATA) kept (can_reinstall) */
-} SetupHow;
-
-/* Start installing on @dev in the background, @how, with a new drive C:
- * on NTFS (the installed system mounts it in place); false if one is running */
-bool SetupStart(BlockDev *dev, SetupHow how);
-
-typedef enum { SETUP_IDLE, SETUP_RUNNING, SETUP_DONE, SETUP_FAILED } SetupState;
-typedef struct {
-    SetupState state;
-    int        percent;        /* 0-100 */
-    char       step[96];       /* what it is doing now */
-    char       error[128];     /* when SETUP_FAILED */
-    bool       moved_c;        /* this session's files were copied to the new disk */
-    bool       kept_c;         /* a reinstall: drive C: on the disk was kept */
-} SetupStatus;
+/* Start installing on @disk, one SetupListDisks gave, in the background,
+ * @how, with a new drive C: on NTFS (the installed system mounts it in
+ * place); false if one is running or that disk has gone */
+bool SetupStart(const SetupDisk *disk, SetupHow how);
 
 void SetupGetStatus(SetupStatus *out);

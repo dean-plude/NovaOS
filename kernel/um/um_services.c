@@ -457,7 +457,8 @@ static UINT64 sys_is_process_in_job(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 }
 
 /* -----------------------------------------------------------------------
- * Files: every write reaches the disk anyway; byte-range locks always
+ * Files: every write reaches the disk anyway, so only a pipe has
+ * something to wait for in a flush; byte-range locks always
  * succeed (no one else holds one); no quotas, no volume labels to set,
  * no extended attributes, and no driver that answers device I/O controls
  * (pipes and the file system use NtFsControlFile)
@@ -465,8 +466,11 @@ static UINT64 sys_is_process_in_job(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 /* NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK) */
 static UINT64 sys_flush_buffers(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
-    (void)a1; (void)a3; (void)a4;
-    return io_done(a2, ST_SUCCESS);
+    (void)a3; (void)a4;
+    UmObject *pipe = um_handle_object(UmCurrent(), a1, UO_PIPE);
+    UINT32 st = pipe ? um_pipe_flush(pipe) : ST_SUCCESS;
+    if (pipe) um_ob_unref(pipe);
+    return io_done(a2, st);
 }
 
 /* NtLockFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK,

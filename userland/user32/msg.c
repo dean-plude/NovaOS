@@ -648,6 +648,8 @@ static int is_timer_proc(HWND h, UINT_PTR id, LPARAM fn)
 /* -----------------------------------------------------------------------
  * The desktop's input, turned into messages for the right window
  * ----------------------------------------------------------------------- */
+static void keys_held(UINT held);
+
 /* Key state: g_keys is as of the last input message taken from the queue
  * (GetKeyState); g_async is what the keyboard is doing now */
 BYTE g_async[256];
@@ -841,6 +843,22 @@ void input_mouse(Wnd *top, UINT msg, WPARAM mk, POINT pt, ULONG_PTR extra)
     route_mouse(top, &km, PEN_PROMOTED, extra);
 }
 
+/* The program has the keyboard again: what was held when it lost it may
+ * have been let go since (Alt+Tab's Alt, the Alt+Y that answered a prompt).
+ * @held: the desktop's modifiers now (1 Shift, 2 Ctrl, 4 Alt, 8 Caps Lock on) */
+static void keys_held(UINT held)
+{
+    static const struct { BYTE vk, left; UINT bit; } mod[] = { { VK_SHIFT, VK_LSHIFT, 1 }, { VK_CONTROL, VK_LCONTROL, 2 }, { VK_MENU, VK_LMENU, 4 } };
+    BYTE *set[] = { g_keys, g_async };
+    for (int s = 0; s < 2; s++) {
+        for (int vk = VK_XBUTTON2 + 1; vk < 256; vk++) set[s][vk] &= ~0x80;
+        for (int i = 0; i < 3; i++)
+            if (held & mod[i].bit) { set[s][mod[i].vk] |= 0x80; set[s][mod[i].left] |= 0x80; }
+        set[s][VK_CAPITAL] = (BYTE)((set[s][VK_CAPITAL] & ~1) | (held & 8 ? 1 : 0));
+    }
+    g_alt_tap = 0;
+}
+
 static void route_key(Wnd *top, const MSG *km)
 {
     UINT msg = km->message;
@@ -910,6 +928,14 @@ static void from_kernel_(Wnd *top, const MSG *kmsg, UINT32 pen)
             int active = (state[8] & 3) == 3 && !(state[8] & 4);
             if (active != (km->wParam != 0)) break;
         }
+        /* (a window it has just shown is its active one already, though
+         * the keyboard only comes to it now: UAC's next prompt after the
+         * Alt+Y that closed the last one) */
+        static UINT32 had;                                  /* its window that had the keyboard last; 0: it lost it */
+        if (km->wParam) {
+            if (!W_quiet(g_active) || !had || !top_by_kid(had)) keys_held((UINT)km->lParam);
+            had = top->kid;
+        } else if (had == top->kid) had = 0;
         top_activated(top, km->wParam != 0);
         break;
     }

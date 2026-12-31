@@ -31,7 +31,7 @@ bool AppByName(const char *name, AppId *out);
  * alone ("netsurf.exe" -> APP_NETSURF), or -1 for programs without a dock
  * entry.  A path outside System32 is never one of the system's own apps. */
 int  AppForProgram(const char *exe);
-/* Run a program found by UmFindProgram: GUI programs (PE subsystem 2)
+/* Run a program: GUI programs (PE subsystem 2)
  * on their own with no console window, by their full path; console
  * programs in a new Terminal window.  @cmdline (the Terminal's) includes
  * the program name. */
@@ -44,6 +44,9 @@ bool AppRunAppx(RamNode *pkg);
 /* Recently opened documents and folders (newest first), for the Start menu */
 void AppNoteRecentFile(RamNode *node);
 int  AppRecentFiles(RamNode **out, int max);
+
+/* The App Store behind the other windows, which keep the keyboard */
+void AppOpenStoreQuiet(void);
 
 /* Open specific content */
 void AppOpenFolder(RamNode *dir);    /* File Explorer */
@@ -76,24 +79,9 @@ GdiIcon *AppProgramIcon(const char *name);
 WND *AppCreateWindow(AppId id, const char *title, int client_w, int client_h,
                      GdiColor client_bg);
 
-/* Format helpers */
-void AppDriveSpace(RamNode *n, UINT64 *total, UINT64 *free);   /* the size and free bytes of @n's drive */
-
-/* System information shared by Terminal and Settings */
-void AppCpuName(char *buf, int cap);                    /* CPUID brand string */
-void AppUptime(char *buf, int cap);                     /* "1h 02m 05s" */
-
 /* Implemented by the individual apps */
-void TerminalOpen(void);
-/* A new Terminal in @cwd (NULL: Documents) that runs @cmd as if typed */
+/* A new Terminal in @cwd (NULL: Documents) that runs @cmd (NULL: none) as if typed */
 void TerminalRun(const char *cmd, RamNode *cwd);
-/* CREATE_NEW_CONSOLE (see terminal.c) */
-struct UmConsole; struct UmProcess;
-int  TerminalConsoleNew(const char *title, RamNode *cwd, struct UmConsole **con);
-bool TerminalConsoleAdopt(int id, struct UmProcess *p);
-/* The program running in Terminal window @w (NULL: @w is not a Terminal,
- * or no program runs in it).  Desktop lock held. */
-struct UmProcess *TerminalProgram(WND *w);
 
 /* Shortcuts (.lnk files) */
 typedef struct {
@@ -104,63 +92,20 @@ typedef struct {
 } AppLink;
 bool     AppLinkRead(const RamNode *lnk, AppLink *out);
 RamNode *AppLinkTarget(const RamNode *lnk);          /* NULL: not a shortcut, or a missing target */
-void SettingsOpen(void);
-/* Settings pages (for SettingsOpenPage) */
-enum { SETTINGS_SYSTEM, SETTINGS_BLUETOOTH, SETTINGS_DISPLAY, SETTINGS_SOUND, SETTINGS_PERSONALIZE, SETTINGS_APPS, SETTINGS_STORAGE,
-       SETTINGS_NETWORK, SETTINGS_WIFI, SETTINGS_FIREWALL, SETTINGS_ACCOUNTS, SETTINGS_TIME_LANGUAGE, SETTINGS_PRINTERS, SETTINGS_ABOUT,
-       SETTINGS_ACCOUNTS_ADD = 100 /* Accounts, with "Add an account" open */ };
-/* Open Settings (or focus the open window) at page @page */
+/* Open Settings (novasettings.exe), or bring the open window to the front,
+ * at page @page (settings_pages.h), or SETTINGS_ACCOUNTS_ADD: Accounts with
+ * its "Add account" form open */
+#define SETTINGS_ACCOUNTS_ADD 100
 void SettingsOpenPage(int page);
 /* ... at the page an ms-settings: URI names ("ms-settings:display"; also
  * "display", or a page's name); false (System opened) if none is named so */
 bool SettingsOpenUri(const char *uri);
-/* Draw every page at three window sizes and check each ("settings check"),
- * a step per tick; false if it could not start.  SettingsCheckDone: true
- * once it has finished, with how many checks passed and failed */
-bool SettingsCheck(void);
-bool SettingsCheckDone(int *pass, int *fail);
-/* The pages, for Start's search: their names and search words */
-int SettingsPageCount(void);
-const char *SettingsPageName(int page);
-const char *SettingsPageKeys(int page);
-/* Settings' Firewall page (settings_firewall.c): drawn at (x, y), w wide
- * (returns its content's bottom);
- * a click at client (x, y) on the page drawn at (px, py), pw wide (true:
- * draw it again); true when what it shows changed */
-/* Settings' Apps page (settings_apps.c): the installed app packages, Uninstall */
-int  AppsPagePaint(int x, int y, int w);
-bool AppsPageMouse(int px, int py, int pw, int x, int y);
-bool AppsPageKey(const KeyEvent *k);
-bool AppsPageTick(void);
-int FirewallPagePaint(int x, int y, int w);
-bool FirewallPageMouse(int px, int py, int pw, int x, int y);
-bool FirewallPageTick(void);
-/* Settings' Bluetooth page (settings_bluetooth.c): as the Firewall page's,
- * and keys (true: taken); Reset as the page opens (it searches again) */
-int  BluetoothPagePaint(int x, int y, int w);
-bool BluetoothPageMouse(int px, int py, int pw, int x, int y);
-bool BluetoothPageKey(const KeyEvent *k);
-bool BluetoothPageTick(void);
-void BluetoothPageReset(void);
-/* The firewall's once-a-second network check (the desktop loop calls it) */
-void NetworkPromptPoll(void);
-/* A new network's "make this PC discoverable?" question, shown when the
- * tray's network icon is opened; false: no question waits */
-bool NetworkPromptOpen(void);
+/* The tray's network icon: a new network's "make this PC discoverable?"
+ * question if it waits, else Settings' Network page */
+void SettingsOpenTrayNetwork(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PlaceholderOpen(AppId id);
-/* App Store: a catalog of open-source Windows programs to download and run */
-void StoreOpen(void);
-/* Get or install the App Store program called @name, as its button would;
- * returns what the Store says (the outcome is logged as "[STORE] ...") */
-const char *StoreInstall(const char *name);
-const char *StoreClose(void);
-const char *StoreUpdate(const char *name);   /* "store update [NAME]" */
-const char *StoreRemove(const char *name);   /* "store remove NAME" */
-const char *StoreRefresh(void);
-/* Open the App Store on its Updates page (NovaOS's own updates) */
-void StoreShowUpdates(void);
 /* "Welcome to NovaOS", the first-boot setup (welcome.exe): the user's name,
  * time zone, keyboard layout and display resolution.  WelcomeNeeded: an installed system that
  * has not been through it yet; "/firstboot" opens it for that (it cannot be

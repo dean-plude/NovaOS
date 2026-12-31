@@ -29,6 +29,7 @@ static int pass, fail;
 #define XP_PIXOK  (WM_APP + 5)       /* child -> host: wParam = 1 yes */
 #define XP_PIXEL2 (WM_APP + 7)       /* host -> child: is the drawer's red square in the inner child window (only)? */
 #define XP_TWICE  (WM_APP + 6)       /* sent: returns wParam * 2 */
+#define XP_FRONT  (WM_APP + 8)       /* sent: is this window the active one? */
 
 static const char *g_step = "start";
 
@@ -52,6 +53,7 @@ static LRESULT CALLBACK child_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_SIZE: g_size_w = LOWORD(lp); g_size_h = HIWORD(lp); return 0;
     case XP_TWICE: return (LRESULT)(wp * 2);
+    case XP_FRONT: return GetForegroundWindow() == h;
     case WM_COPYDATA: {
         const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
         LRESULT sum = (LRESULT)cd->dwData;
@@ -264,6 +266,17 @@ int main(int argc, char **argv)
     CHECK("GetWindowTextW", GetWindowTextW(g_child, text, 64) == 11 && !wcscmp(text, L"xpwin child"));
     CHECK("GetClassNameW", GetClassNameW(g_child, text, 64) && !wcscmp(text, L"xpwin_child"));
     CHECK("SendMessage", SendMessageW(g_child, XP_TWICE, 21, 0) == 42);
+    /* the child's frame, a window on the desktop */
+    HWND frame = FindWindowW(L"XPWIN_child", L"xpwin frame");
+    CHECK("FindWindow: another process's window", frame && GetWindowThreadProcessId(frame, &pid) && pid == cpi.dwProcessId);
+    CHECK("... by its title alone", frame && FindWindowW(NULL, L"xpwin frame") == frame);
+    CHECK("... not by another title", !FindWindowW(L"xpwin_child", L"xpwin") && !FindWindowW(L"xpwin_host2", NULL));
+    CHECK("FindWindowEx after it", FindWindowExW(NULL, frame, L"xpwin_child", L"xpwin frame") == NULL);
+    BOOL front = SetForegroundWindow(frame);
+    for (int i = 0; i < 100 && !SendMessageW(frame, XP_FRONT, 0, 0); i++) pump(30);
+    CHECK("SetForegroundWindow on it", front && SendMessageW(frame, XP_FRONT, 0, 0));
+    SetForegroundWindow(host);
+    pump(200);
     COPYDATASTRUCT cd = { 1000, 4, "\x01\x02\x03\x04" };
     CHECK("WM_COPYDATA", SendMessageW(g_child, WM_COPYDATA, (WPARAM)host, (LPARAM)&cd) == 1010);
     DWORD_PTR res = 0;

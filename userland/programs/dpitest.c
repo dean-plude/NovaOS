@@ -705,6 +705,7 @@ int main(int argc, char **argv)
     checkv((long)monitor_dpi(primary()), 192, "GetDpiForMonitor at 192 DPI");
     check_rect(monitor_rect(primary()), (RECT){ 0, 0, 2 * mw, 2 * mh }, "rcMonitor at 192 DPI");
     checkv(GetSystemMetrics(SM_CXSCREEN), 2 * mw, "SM_CXSCREEN at 192 DPI");
+    check(GetSystemMetrics(SM_CXMAXTRACK) >= 2 * mw, "SM_CXMAXTRACK at 192 DPI is no less");
     checkv((long)GetDpiForSystem(), 96, "GetDpiForSystem stays what it was at the start");
     check(MonitorFromWindow(hw, MONITOR_DEFAULTTONULL) == primary(), "MonitorFromWindow at 192 DPI");
     pump(300);                                              /* (the other windows' changes) */

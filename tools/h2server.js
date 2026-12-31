@@ -12,7 +12,7 @@
 //   /chunked   three 1000-byte chunks (Transfer-Encoding: chunked)
 //   /stream/BYTES/SEED  BYTES of a pattern (byte i = (i*7 + SEED*13 + (i>>16)) % 251),
 //              written as fast as the client takes them (userland/programs/dltest.c)
-//   /store/...  an App Store (kernel/apps/store.c) catalog, over HTTP or HTTPS:
+//   /store/...  an App Store (userland/programs/novastore.c) catalog, over HTTP or HTTPS:
 //              ca.pem (this server's certificate, to trust), catalog.json (one
 //              portable program), get/FILE (302 to a ~1,000-character signed
 //              address, as GitHub's release downloads), blob/FILE?SIG (403 for

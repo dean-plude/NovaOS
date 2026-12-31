@@ -262,8 +262,6 @@ void GpioModelSetLine(GpioIrq *g, bool asserted)
     spin_unlock_irqrestore(&c->lock, s);
 }
 
-bool GpioIrqIsModel(GpioIrq *g) { return g && g->c->model; }
-
 static Ctrl *find_ctrl(const char *path);
 bool GpioControllerIsModel(const char *ctrl) { Ctrl *c = find_ctrl(ctrl); return c && c->model; }
 
@@ -391,7 +389,6 @@ void GpioIrqUnmask(GpioIrq *g)
 }
 
 const char *GpioIrqName(GpioIrq *g) { return g ? g->name : "?"; }
-UINT32      GpioIrqCount(GpioIrq *g) { return g ? __atomic_load_n(&g->count, __ATOMIC_RELAXED) : 0; }
 
 bool GpioIrqAsserted(GpioIrq *g)
 {

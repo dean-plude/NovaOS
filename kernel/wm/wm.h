@@ -14,6 +14,7 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "input.h"
+#include "../../userland/include/novalayer.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
@@ -62,6 +63,8 @@ typedef struct WND {
     UINT32     style;
     GdiColor   client_bg;
     bool       acrylic;      /* native app opts into Aurora backdrop rendering */
+    NovaLayer  look;         /* a window of the desktop's own programs, not among the others
+                              * (look.layer): what is drawn behind its pixels */
     GdiColor   accent;       /* colour of the small app mark in the title */
     bool       visible;
     bool       minimized;
@@ -108,8 +111,6 @@ typedef struct WND {
     bool       paint_lock_free; /* on_paint needs only the desktop lock (else it
                               * runs under the big kernel lock: smp.h, and the
                               * file-system lock) */
-    bool       paint_fs_free; /* on_paint reads no files, or takes the file-system
-                              * lock itself around what does (a built-in app's) */
     WndKeyFn   on_key;       /* key pressed while focused */
     bool       key_releases; /* on_key also gets releases (pressed = false) */
     bool       presents;     /* a program's: it redraws itself and says where
@@ -164,6 +165,7 @@ WND *WmActiveWindow(void);
 void WmDump(void);
 
 void WmMinimize(WND *w);
+void  WmLower(WND *w);                    /* below every other window */
 /* The close button / Alt+F4: asks on_close_request, or closes */
 void WmRequestClose(WND *w);
 void WmToggleMaximize(WND *w);
@@ -182,14 +184,19 @@ bool WmRectUncovered(const WND *w, GdiRect r);
  * away.  A window belongs to the sign-in of the program that made it
  * (built-in apps: the screen's). */
 void WmSetSession(UINT32 rid);
-UINT32 WmSession(void);
 /* Sign-out: close the built-in apps' windows of @rid's sign-in (its
  * programs' go as they are ended, UmEndSession) */
 void WmCloseSession(UINT32 rid);
 
+/* The sign-in screen or UAC's prompt is wanted (wm/logon.h): only
+ * LAYER_SECURE's window has the keyboard and the mouse, and what is behind
+ * it is dimmed or, for the sign-in screen, hidden while it is not there */
+enum { WM_SECURE_OFF, WM_SECURE_DIM, WM_SECURE_HIDE };
+void WmSetSecure(int how, UINT32 serial);      /* @serial: another one is another number */
+bool WmSecure(void);
+
 /* Topmost window belonging to app `app`, or NULL (not one put away). */
 WND *WmFindApp(int app);
-int  WmWindowCount(void);
 /* Windows (minimized ones too), topmost first; returns how many (<= max). */
 int  WmListWindows(WND **out, int max);
 

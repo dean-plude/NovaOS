@@ -16,7 +16,7 @@
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 #include "../arch/x86_64/cpu.h"
-#include "../net/tls.h"
+#include "../ke/entropy.h"
 #include "../fs/persist.h"
 
 #define ST_SUCCESS                0x00000000u
@@ -357,19 +357,6 @@ static bool get_timeout(UINT64 ptr, INT64 *out)
     if (v <= 0) *out = -v;
     else { UINT64 now = um_now_100ns(); *out = (UINT64)v > now ? (INT64)((UINT64)v - now) : 0; }
     return true;
-}
-
-/* New object + handle stored at @handle_ptr */
-static UINT64 new_handle(UmProcess *p, UmObject *o, UINT64 handle_ptr)
-{
-    UINT64 h = um_handle_new_object(p, o);
-    um_ob_unref(o);                                  /* the handle holds it now */
-    if (!h) return ST_TOO_MANY_HANDLES;
-    if (!put_handle(handle_ptr, h)) {
-        um_close_handle(h);
-        return ST_ACCESS_VIOLATION;
-    }
-    return ST_SUCCESS;
 }
 
 /* The same for a handle opened or created asking for @access: the handle
@@ -1442,7 +1429,7 @@ static UINT64 sys_nova_get_random(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 > 4096) return ST_INVALID_PARAMETER;
     for (UINT64 off = 0; off < a2; off += sizeof(buf)) {
         UINT64 n = a2 - off < sizeof(buf) ? a2 - off : sizeof(buf);
-        TlsEntropyOutput(buf, n);                                /* (the pool has its own lock) */
+        EntropyGet(buf, n);                                /* (the pool has its own lock) */
         if (!NT_SUCCESS(CopyToUser((UINT8 *)(uintptr_t)a1 + off, buf, n))) {
             memset(buf, 0, sizeof(buf));
             return ST_ACCESS_VIOLATION;

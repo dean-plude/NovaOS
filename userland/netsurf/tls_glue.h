@@ -2,6 +2,14 @@
 #pragma once
 #include "mbedtls/ssl.h"
 
+/* Mutexes and PSA, which a program that needs none of the rest starts with.
+ * 0 on success. */
+int nova_tls_start(void);
+/* The DER certificates back to back in a file or in @buf, onto @into: how
+ * many */
+int nova_tls_load_roots(mbedtls_x509_crt *into, const char *path);
+int nova_tls_parse_roots(mbedtls_x509_crt *into, const unsigned char *buf, size_t n);
+
 /* Seed the DRBG, load the roots from @roots_path and build the client
  * configurations.  0 on success; safe to call again. */
 int nova_tls_init(const char *roots_path);

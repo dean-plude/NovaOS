@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <winternl.h>
+#include <novalayer.h>
 #include "surface.h"
 
 typedef struct WND WND;
@@ -16,13 +17,37 @@ typedef struct WND WND;
 #define CLASS_NAME  L"NovaUI"
 #define TICK_TIMER  1
 #define TICK_MS     100
-enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+#define OPEN_ID     0x4E55494Fu          /* WmActivateOpenWith's WM_COPYDATA: UTF-8 text */
+#define OPEN_TEXT_MAX   1024
+#define WM_WAKE     (WM_USER + 1)
+#define WM_NEWS     (WM_USER + 2)        /* to the thread: UiNews */
+#define WM_REDRAW   (WM_USER + 3)
+enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_RUP = 6, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+/* user32's, for this DLL (paint.c, dpi.c) */
 __declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
+__declspec(dllimport) BOOL WINAPI NovaSetLayer(HWND h, const NovaLayer *layer);
+__declspec(dllimport) void WINAPI NovaNativeScale(void);
+__declspec(dllimport) BOOL WINAPI GetDpiForMonitorInternal(HMONITOR m, UINT type, UINT *x, UINT *y);
 
 static int g_open;                                         /* windows not yet destroyed */
+#define WINDOWS_MAX 32
+static HWND g_win[WINDOWS_MAX];                            /* ... of which nui_redraw knows these */
 
 void *nui_alloc(unsigned long long n, int zero) { return HeapAlloc(GetProcessHeap(), zero ? HEAP_ZERO_MEMORY : 0, n); }
 void  nui_release(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+
+void nui_redraw(void)
+{
+    for (int i = 0; i < WINDOWS_MAX; i++) {
+        HWND h = g_win[i];
+        if (h) PostMessageW(h, WM_REDRAW, 0, 0);
+    }
+}
+
+static void know(HWND old, HWND now)
+{
+    for (int i = 0; i < WINDOWS_MAX; i++) if (g_win[i] == old) { g_win[i] = now; return; }
+}
 
 void nui_client_size(void *hwnd, int *w_px, int *h_px)
 {
@@ -88,6 +113,7 @@ static void key(HWND h, WND *w, WPARAM vk, LPARAM lp)
     if (!GetKeyboardState(ks)) memset(ks, 0, sizeof(ks));
     NuiKey k;
     memset(&k, 0, sizeof(k));
+    k.vk = (int)vk;
     k.scan = (int)(lp >> 16) & 0xFF;
     k.extended = (lp >> 24) & 1;
     k.shift = (ks[VK_SHIFT] & 0x80) != 0;
@@ -124,7 +150,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         paint(h, w);
         return 0;
-    case WM_SIZE:
+    case WM_SIZE: case WM_REDRAW:
         InvalidateRect(h, NULL, FALSE);
         return 0;
     case WM_ACTIVATE:
@@ -156,9 +182,27 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         key(h, w, wp, lp);
         return 0;
-    case WM_TIMER:
-        if (wp == TICK_TIMER && nui_tick(w)) InvalidateRect(h, NULL, FALSE);
+    case WM_SYSKEYDOWN:
+        if (!nui_wants_alt(w) || wp == VK_MENU || wp == VK_F4 || wp == VK_SPACE) break;
+        key(h, w, wp, lp);
         return 0;
+    case WM_RBUTTONUP:
+        if (!nui_wants_right(w)) break;
+        mouse(h, w, M_RUP, lp);
+        return 0;
+    case WM_TIMER: case WM_WAKE:
+        if ((m == WM_WAKE || wp == TICK_TIMER) && nui_tick(w)) InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *d = (const COPYDATASTRUCT *)lp;
+        char what[OPEN_TEXT_MAX];
+        if (!d || d->dwData != OPEN_ID || d->cbData >= sizeof(what)) return FALSE;
+        memcpy(what, d->lpData, d->cbData);
+        what[d->cbData] = 0;
+        nui_open(w, what);
+        InvalidateRect(h, NULL, FALSE);
+        return TRUE;
+    }
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)lp;
         nui_scale(w, scale_of(LOWORD(wp)));
@@ -168,6 +212,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_NCDESTROY:
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        know(h, NULL);
         nui_free(w);
         if (--g_open == 0) PostQuitMessage(0);
         return 0;
@@ -204,7 +249,7 @@ static POINT place(int cx, int cy, int s)
     return p;
 }
 
-WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
+static HINSTANCE ready(void)
 {
     HINSTANCE inst = GetModuleHandleW(NULL);
     WNDCLASSW wc;
@@ -216,7 +261,27 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
         wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
         wc.lpszClassName = CLASS_NAME;
         if (!RegisterClassW(&wc)) return NULL;
+        NovaNativeScale();
     }
+    return inst;
+}
+
+/* The app's window for @h, which goes if there can be none */
+static WND *made(HWND h, unsigned bg)
+{
+    WND *w = h ? nui_new(h, bg, scale_of(GetDpiForWindow(h))) : NULL;
+    if (!w) { if (h) DestroyWindow(h); return NULL; }
+    g_open++;
+    know(NULL, h);
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)w);
+    SetTimer(h, TICK_TIMER, TICK_MS, NULL);
+    return w;
+}
+
+WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
+{
+    HINSTANCE inst = ready();
+    if (!inst) return NULL;
     UINT dpi = GetDpiForSystem();
     int s = scale_of(dpi);
     RECT r = { 0, 0, cw * s, ch * s }, wa;
@@ -228,17 +293,65 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
     POINT p = place(fw, fh, s);
     WCHAR t[128];
     wide(title, t, 128);
-    HWND h = CreateWindowExW(0, CLASS_NAME, t, WS_OVERLAPPEDWINDOW, p.x, p.y, fw, fh, NULL, NULL, inst, NULL);
-    if (!h) return NULL;
-    WND *w = nui_new(h, bg, scale_of(GetDpiForWindow(h)));
-    if (!w) { DestroyWindow(h); return NULL; }
-    g_open++;
-    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)w);
-    SetTimer(h, TICK_TIMER, TICK_MS, NULL);
+    return made(CreateWindowExW(0, CLASS_NAME, t, WS_OVERLAPPEDWINDOW, p.x, p.y, fw, fh, NULL, NULL, inst, NULL), bg);
+}
+
+/* The primary monitor, and its scale (as it is now: the system's DPI is what
+ * it was when the program started) */
+static int primary(RECT *r)
+{
+    POINT none = { 0, 0 };
+    HMONITOR m = MonitorFromPoint(none, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = { .cbSize = sizeof(mi) };
+    UINT dpi = 96;
+    GetMonitorInfoW(m, &mi);
+    GetDpiForMonitorInternal(m, 0, &dpi, &dpi);
+    *r = mi.rcMonitor;
+    return scale_of(dpi);
+}
+
+void UiScreen(int *cw, int *ch)
+{
+    RECT r = { 0, 0, 0, 0 };
+    int s = ready() ? primary(&r) : 1;
+    *cw = (r.right - r.left) / s;
+    *ch = (r.bottom - r.top) / s;
+}
+
+WND *WmOpenLayer(const char *title, int x, int y, int cw, int ch, const NovaLayer *layer)
+{
+    HINSTANCE inst = ready();
+    if (!inst) return NULL;
+    RECT m;
+    int s = primary(&m);
+    WCHAR t[128];
+    wide(title, t, 128);
+    HWND h = CreateWindowExW(0, CLASS_NAME, t, WS_POPUP, m.left + x * s, m.top + y * s, cw * s, ch * s, NULL, NULL, inst, NULL);
+    if (h && !NovaSetLayer(h, layer)) { DestroyWindow(h); h = NULL; }
+    WND *w = made(h, 0);
+    if (w) nui_layer(w);
     return w;
 }
 
+void UiWake(void *hwnd) { if (hwnd) PostMessageW(hwnd, WM_WAKE, 0, 0); }
+
 void WmShow(WND *w) { ShowWindow(nui_hwnd(w), SW_SHOW); }
+void WmShowBehind(WND *w)
+{
+    ShowWindow(nui_hwnd(w), SW_SHOWNOACTIVATE);
+    SetWindowPos(nui_hwnd(w), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void WmShowByTray(WND *w)
+{
+    RECT r, wa;
+    int gap = 12 * nui_scale_of(w);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (GetWindowRect(nui_hwnd(w), &r))
+        SetWindowPos(nui_hwnd(w), HWND_TOPMOST, wa.right - (r.right - r.left) - gap, wa.bottom - (r.bottom - r.top) - gap, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+    ShowWindow(nui_hwnd(w), SW_SHOWNOACTIVATE);
+}
 
 void WmCenter(WND *w)
 {
@@ -267,7 +380,10 @@ void WmClientOrigin(const WND *w, int *x, int *y)
     *y = p.y / s;
 }
 
-bool WmActivateOpen(const char *title)
+bool WmActivateOpenWith(const char *title, const char *what);
+bool WmActivateOpen(const char *title) { return WmActivateOpenWith(title, NULL); }
+
+bool WmActivateOpenWith(const char *title, const char *what)
 {
     WCHAR t[128];
     wide(title, t, 128);
@@ -275,16 +391,66 @@ bool WmActivateOpen(const char *title)
     if (!h) return false;
     if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
     SetForegroundWindow(h);
+    if (what) {
+        COPYDATASTRUCT d = { OPEN_ID, (DWORD)strlen(what), (PVOID)what };
+        DWORD_PTR r;
+        SendMessageTimeoutW(h, WM_COPYDATA, 0, (LPARAM)&d, SMTO_ABORTIFHUNG, 5000, &r);
+    }
     return true;
 }
+
+void WmSetClientSize(WND *w, int cw, int ch)
+{
+    HWND h = nui_hwnd(w);
+    int s = nui_scale_of(w);
+    RECT r = { 0, 0, cw * s, ch * s };
+    AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE), GetDpiForWindow(h));
+    SetWindowPos(h, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void (*g_news)(void);
+static DWORD  g_news_tid;
 
 int WmRun(void)
 {
     MSG m;
     if (!g_open) return 1;
-    while (GetMessageW(&m, NULL, 0, 0) > 0)
-        DispatchMessageW(&m);                              /* no TranslateMessage: key() makes the characters */
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (!m.hwnd && m.message == WM_NEWS) g_news();
+        else DispatchMessageW(&m);                         /* no TranslateMessage: key() makes the characters */
+    }
     return (int)m.wParam;
+}
+
+void UiStay(void (*news)(void))
+{
+    MSG m;
+    g_open++;
+    g_news = news;
+    PeekMessageW(&m, NULL, WM_USER, WM_USER, PM_NOREMOVE);  /* (the thread has a queue from now on) */
+    g_news_tid = GetCurrentThreadId();
+}
+
+void UiNews(void) { PostThreadMessageW(g_news_tid, WM_NEWS, 0, 0); }
+
+typedef struct { void (*fn)(void *); void *arg; } Start;
+static DWORD WINAPI thread(LPVOID p)
+{
+    Start s = *(Start *)p;
+    nui_release(p);
+    s.fn(s.arg);
+    return 0;
+}
+
+bool UiThread(void (*fn)(void *), void *arg)
+{
+    Start *s = nui_alloc(sizeof(*s), 0);
+    if (!s) return false;
+    *s = (Start){ fn, arg };
+    HANDLE h = CreateThread(NULL, 0, thread, s, 0, NULL);
+    if (!h) { nui_release(s); return false; }
+    CloseHandle(h);
+    return true;
 }
 
 typedef struct { int year, month, day, hour, minute, second; } UiTime;

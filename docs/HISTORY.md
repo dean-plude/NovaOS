@@ -20785,6 +20785,18 @@ only its window goes. It looks and works as before.
   same cascade as the desktop's own windows, instead of each on top of the
   last.
 
+## NovaOS Update moves to Settings
+
+NovaOS's own update is now a Settings page, **NovaOS Update**, where
+Windows keeps Windows Update (`ms-settings:windowsupdate` opens it, and so
+does `update open` in the Terminal). It checks the update channel the first
+time it is shown, then offers **Download and install** and **Restart now**,
+and says where updates come from and how the last update went.
+
+The App Store's **Updates** page now lists the apps from the App Store that
+have a newer version, each with its **Update** button, and the sidebar
+shows how many there are. This is the App Store redesign's last step.
+
 ## The installer's window leaves the kernel
 
 Install NovaOS is a program now, `C:\Windows\System32\novasetup.exe`. The
@@ -20919,6 +20931,83 @@ makes its icons this way, so PeaZip's toolbar and sidebar icons showed black
 where they were transparent. apitest makes such a bitmap, reads its alpha
 back and blends it over white.
 
+## Programs find each other's windows
+
+`FindWindow` and `FindWindowEx` search the windows other programs have on
+the desktop too, topmost first, and `SetForegroundWindow` brings one of
+those to the front. Both looked at a program's own windows only, so a
+program that lets one copy of itself run opened a second one. Settings
+started again now gives its page to the window that is open. `xpwin`
+checks both across two processes.
+
+## The firewall's rules are a service
+
+The firewall's profiles, its rules and the list of networks left the
+kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
+
+- The service works out what is in force on the network the PC is on and
+  gives the kernel's filter engine one list of filters, again whenever a
+  rule, a profile, the network or the PC's address changes. The kernel
+  only compares each new connection with that list
+  (`kernel/net/firewall.c`, 87 lines; it was 738).
+- The list stays in force while the service is away, and `services.exe`
+  starts a crashed one again. Before the service's first list, the kernel
+  acts as on a Public network with no rules: what the PC starts passes,
+  what others start does not.
+- `hnetcfg.dll`, `netprofm.dll`, `netsh` and Settings ask the service on a
+  pipe (`userland/firewall/fwask.h`). Reading is open to every program,
+  changes need an administrator, and the registry holds the rules where
+  Windows holds them, as before. With the service stopped, `netsh` says
+  so in Windows' words.
+- Names of rules and networks outside ASCII come back whole after a
+  restart; the kernel had read them with question marks.
+- The question a new network waits with (whether the PC may be
+  discoverable there) is a small window of Settings' now, which the tray's
+  network icon starts.
+
+## The sign-in screen and the administrator prompt are a program
+
+- The sign-in and lock screen and User Account Control's prompt were drawn
+  by the kernel. `logonui.exe` draws them now, as the system, and passes
+  the password on; the kernel keeps what must not be a program's to
+  decide: when a screen is wanted, who gets the keyboard meanwhile, and
+  what an answer does (`kernel/wm/logon.c`).
+- If `logonui.exe` ends, the desktop starts it again and the screen or
+  prompt that was up comes back. Until it does the screen stays covered
+  and no program gets the keyboard or the mouse.
+- Its windows are over the others in a layer of their own (`novalayer.h`),
+  which only it may use. Other programs cannot send them messages, drop
+  files on them or read their pixels.
+- A modifier key held while a program's window lost the keyboard (Alt+Tab
+  away, Alt+Y at a prompt) no longer stays pressed for that program.
+
+## Passwords and profiles leave the kernel
+
+Checking passwords, making and changing accounts, and making and deleting
+their profiles is a program's work now, `lsass.exe`, as on Windows. The
+kernel keeps the door (`NtNovaAccount`, which looks at who asks) and reads
+the accounts for the tokens it makes; Argon2 left it.
+
+- The desktop starts `lsass.exe` as the system before the sign-in screen,
+  and again if it ends. A sign-in meanwhile waits for it.
+- Only that process may open `HKLM\SAM\SAM`; administrators may not, as
+  before.
+- The sign-in screen and UAC's prompt no longer stop the desktop while a
+  password is checked: they say "Signing in..." and "Checking...".
+- With `lsass.exe` away for 20 seconds, `LogonUser` and the `NetUser` calls
+  fail with `ERROR_NO_LOGON_SERVERS`.
+- The kernel asks `lsass.exe` and the Wi-Fi service in the same way now
+  (`kernel/um/um_ask.c`).
+
+## NovaOS's own apps are sharp on a high-resolution screen
+
+- `novaui.dll`'s windows were drawn at 96 DPI and enlarged by the desktop,
+  unless the display was set to show programs 192 DPI. They are always
+  drawn at the scale the desktop has now (user32's `NovaNativeScale`), as
+  the built-in apps were inside the kernel.
+- A program's window may have 3840 x 2400 pixels (2560 x 1600 before), so
+  one that covers a 4K screen at scale 2 is drawn whole.
+
 ## All of netsh is a program
 
 `netsh interface ipv4` and `netsh wlan` moved from the kernel's Terminal
@@ -20952,6 +21041,48 @@ test their exit codes.
 - The adapter's description had three copies of one layout, in the kernel,
   `iphlpapi.dll` and `netprofm.dll`; it is `novanet.h` now.
 
+## The Terminal's commands are programs
+
+The commands the Terminal ran inside the kernel are programs now, which
+`cmd.exe` and scripts can run too:
+
+- `nova.exe` has NovaOS's own: `update`, `install`, `systemreset`,
+  `devices`, `mem`, `dmesg`, `crashes`, `vol`, `sync`, `watchdog`,
+  `hwcheck`, `usbcheck`, `profile` and `trace`. The Terminal runs them by
+  those names; elsewhere it is `nova update`.
+- `certutil.exe` and `tasklist.exe` are new, and `taskkill` and `whoami`
+  are the programs that were there already.
+
+What changes the PC asks for an administrator, as on Windows. Before, the
+Terminal did it for whoever sat at the keyboard: `sudo install`,
+`sudo systemreset /keep`, `sudo update channel URL`, `sudo watchdog test`,
+and `sudo certutil` to add or remove a certificate. `update` and
+`update install` work without it.
+
+`taskkill` closes a program's windows, and stops it at once with `/F`, as
+on Windows. The Terminal's own used to stop it in either case.
+
+A program can open a page of Settings by its name on Windows:
+`ShellExecute` takes `ms-settings:display` and the others.
+
+## The kernel's first executive is gone
+
+The kernel still had its first NT layer: an object manager, a process
+manager with its own `EPROCESS` and `PEB`, a registry in memory, a security
+monitor, an I/O manager, section objects, a loader with built-in stub DLLs,
+a VFS with an initial ramdisk, and a CSRSS half. It started all of them at
+every boot, but programs have not reached them since `kernel/um/` took over
+their system calls; only two boot self-tests did. They left.
+
+- A system call goes to its service in `kernel/um/` and nowhere else.
+- The boot self-test of user pointers stays, and copies both ways now; the
+  test of the old process manager, and the boot's demo threads, went.
+- Functions that nothing called went with them, across the kernel. A link
+  that drops unreached functions found them.
+- The kernel's Mbed TLS settings are the 40 options it uses, in place of a
+  copy of the library's 4,400-line default file. It builds no clock,
+  key exchange or random-number code any more.
+
 ## Owner-drawn menu bar items
 
 An owner-drawn item on a window's menu bar is as wide as its owner measures
@@ -20960,6 +21091,50 @@ drop-down menu. Before, such an item was 40 pixels wide whatever it held,
 and NovaOS drew its text itself. Lazarus's LCL draws its bar items itself,
 so PeaZip's longer menu names ran into each other. guitest gives a window an
 owner-drawn bar item and checks its width and that its owner draws it.
+
+## No answer lost on a pipe, and windows as large as they ask to be
+
+- `FlushFileBuffers` on a pipe waits until the other end has read
+  everything, as on Windows. It returned at once before, so a server that
+  answered, flushed and disconnected could throw its answer away before
+  the client had read it: programs then asked the update service and the
+  firewall service again, or were told the service was not running.
+- `Process32First` and `Process32Next` end the program names they give in
+  narrow text. `taskkill /im` did not find a program when the memory it
+  used for the name was not clear.
+- `SM_CXMAXTRACK` and `SM_CYMAXTRACK` grow with the screen's scale, as the
+  screen's own size does. Windows of programs drawn at scale 2 could not be
+  larger than half the screen, NovaOS's own apps among them.
+- A program that shows a window after a while without one no longer takes
+  keys for held that were let go meanwhile: after an Alt+Y at User Account
+  Control's prompt the next prompt and the lock screen took no typing.
+- A new network's question (may this PC be discoverable?) still waits after
+  the cable was pulled or the address renewed: before, the network then
+  counted as known and the question was lost.
+- A driver always gets the whole of what follows its device's name
+  (`\\.\WdmTest\sub`): the kernel read it from a stack buffer that was gone
+  already, so an interrupt at that moment changed it (as `wdmtest` saw).
+- The Terminal copies whole lines to the serial port (`serial on`), so the
+  kernel's own lines no longer land in the middle of a program's line.
+- The Terminal opens with 25 rows, a console's usual number, instead of 23:
+  it grew to 25 when a program first drew on the whole screen, which could
+  come between the program's measuring the screen and drawing.
+
+## Services run as the system
+
+`services.exe`, and with it every service it starts, runs as the system
+(`S-1-5-18`, "NT AUTHORITY\SYSTEM"), as on Windows. It used to run as the
+person who signed in first, with an administrator's rights if that person
+had them, so on a PC where a standard user signed in first the services
+could not change the machine's settings.
+
+- An administrator's program may still end or look into a service, as
+  Windows' debug privilege lets it.
+- A service that a program starts itself, through `StartService`, runs as
+  before: with the administrator's half of its user's rights.
+- Renaming a printer now follows into every user's default printer, not
+  only the signed-in one's.
+- `svctest` checks who a service started by `services.exe` is.
 
 ## Services that crash come back
 
@@ -20982,6 +21157,132 @@ become services.
   seconds, and it goes on with the services that run.
 - Restarting the PC over a failed service, which Windows can be told to
   do, is not done.
+
+## Settings leaves the kernel
+
+Settings is a program now, `C:\Windows\System32\novasettings.exe`, with the
+pages, the search box and the `ms-settings:` names it had.
+`novasettings PAGE` opens one, and an open window takes over the page a
+second start asks for.
+
+- It uses the calls any Windows program has: `ChangeDisplaySettingsEx`, the
+  registry, `bthprops.cpl`'s functions for Bluetooth, and what `netsh` and
+  `netapi32` ask for Wi-Fi, the firewall, the IP settings and accounts. For
+  this PC's facts, drive C:'s use, the updater, Reset this PC and the
+  desktop's theme, picture and icon set there is one new call,
+  `userland/include/novasys.h`; the updater's part goes with the updater
+  when that becomes a service.
+- Wi-Fi and Bluetooth searches, connections and pairing run on threads of
+  the program, and so do the pictures' thumbnails.
+- The shell starts it with an administrator's own rights when one is signed
+  in, so nothing asks again. A standard user's Settings no longer changes
+  the IP settings, the printers or the firewall, or resets the PC: it says
+  that an administrator can.
+- `NtNovaAccount` got two operations: an account's type (an administrator's)
+  and its picture.
+- The question a new network raises stays with the tray, in
+  `kernel/apps/netprompt.c`. The desktop's themes are a file of their own,
+  `kernel/wm/themes.c`, which Settings compiles too for its previews.
+- `novasettings /check` draws every page at three window sizes, as
+  `settings check` did.
+
+## The App Store leaves the kernel
+
+The App Store is a program now, `C:\Windows\System32\novastore.exe`, with
+the pages, search box, pictures and catalog it had.
+
+- It downloads with `winhttp.dll`, each file on a thread of its own and
+  straight to disk, so a download is no longer held in the kernel's memory
+  and has no size limit but drive C:'s free space. A file appears in
+  `C:\Downloads` once it is whole.
+- The Terminal's `store ...` commands are `store.exe`, which works in
+  `cmd.exe` and scripts too. It hands the command to the open window, or
+  opens one behind the other windows, and prints what the App Store says.
+  An App Store that runs as administrator takes commands from an
+  administrator's `store.exe` only.
+- The desktop starts it with an administrator's own rights when one is
+  signed in, so installing asks nothing, as before. A standard user's App
+  Store looks and downloads; to install, update or remove, it asks for an
+  administrator's password. Before, it installed without asking.
+- Programs it opens are started by the desktop, with the user's ordinary
+  rights. Downloads no longer show in Start's recent files.
+- The App Store and `winget` share their code for finding, unpacking,
+  recording and removing programs (`userland/programs/appstore/`) instead
+  of two copies. With it, `winget` puts the 32-bit files of archives with a
+  `Win32` folder in `SysWOW64`, and a `.tar.zst` named `.tzst` unpacks.
+- `SetWindowPos` with `HWND_BOTTOM` puts a top-level window below the
+  others.
+- What only the App Store used is gone from the kernel: the start of a
+  program as administrator without asking from kernel code, and the shared
+  folder rights it gave unpacked programs.
+
+## The Terminal leaves the kernel
+
+The Terminal is a program, `novaterminal.exe`. If it fails, its window
+closes and the rest of NovaOS carries on. The programs that ran in it end
+with it, as when a console window closes on Windows.
+
+- It shows the program it runs through a pseudo console, the same one other
+  terminal programs get from `CreatePseudoConsole`.
+- A program that asks for a console of its own (`CREATE_NEW_CONSOLE`, or
+  `start` in `cmd`) gets a Terminal window from `CreateProcess`, not from
+  the kernel.
+- Its own commands (`dir`, `cd`, `copy`, `del`, `type`, `echo` and the like)
+  use Windows' file calls with the user's rights. Before, the kernel did
+  them for whoever sat at the keyboard, so `del` could remove a file of
+  `C:\Windows`. `sysinfo` and `uptime` are `nova.exe`'s.
+- `store install`, `store update NAME` and `store remove` ask for an
+  administrator first, as Windows' `winget` does.
+- Text a program prints in red, or in the grey that means less important,
+  keeps that colour.
+
+## The updater is a service
+
+NovaOS's updater runs as a service, `novaupdate.exe` ("NovaOS Update"),
+instead of in the kernel.
+
+- The service reads the update channel, checks its signature and downloads
+  the new kernel and boot loader with `winhttp.dll`. Settings' NovaOS
+  Update page and `update` in the Terminal ask it over a named pipe
+  (`userland/include/novaupdate.h`). A program of low integrity can only
+  read how an update goes.
+- The kernel keeps what a running program cannot do: it checks the
+  SHA-256 and the stamped version of the files it is handed, writes them
+  beside the installed system, and finishes or throws away the update at
+  the next start. It takes files from an administrator or the system only.
+- If the service crashes, `services.exe` starts it again.
+- The kernel's own HTTP client (`kernel/net/http.c`) and the TLS it used
+  are gone, as the App Store, the Terminal and the updater all download
+  outside the kernel now. What is left of the kernel's TLS signs in to
+  Wi-Fi networks that ask for a certificate or a user name.
+- The release key's public half goes in
+  `userland/programs/novaupdate/key.h` (it was `kernel/fs/update_key.h`).
+
+## Signing in to Wi-Fi is a service
+
+What a Wi-Fi network asks for before its key handshake is checked outside
+the kernel, in a service, `wlansvc.exe` ("WLAN AutoConfig").
+
+- The service does WPA3-Personal's password check (SAE) and the sign-in of
+  Enterprise networks (PEAP and EAP-TLS), with its TLS session. The kernel
+  still drives the adapter: it hands each frame from the access point to
+  the service and sends what comes back (`userland/include/novasignin.h`).
+  The 4-way handshake and the later key changes stay in the kernel.
+- The frames an access point or its sign-in server sends, certificates
+  among them, are no longer read by kernel code.
+- If the service crashes, `services.exe` starts it again, and a
+  connection that is being made waits for it.
+- The certificate stores are the machine's own registry keys and files
+  now, not the kernel's: added roots are where they were, personal
+  certificates are under `HKLM\SOFTWARE\Microsoft\SystemCertificates\MY`,
+  and their private keys in `C:\Windows\System32\config\Keys`, which only
+  administrators and the system may read. The service moves certificates
+  that an earlier NovaOS kept.
+- The kernel has no TLS, no root certificates and no `.pfx` reader any
+  more. Of Mbed TLS it keeps what checks driver signatures and does the
+  key handshake. Its random numbers have a file of their own
+  (`kernel/ke/entropy.c`).
+- The built-in roots are in `userland/certs/roots.c`.
 
 <!-- END generated:history -->
 

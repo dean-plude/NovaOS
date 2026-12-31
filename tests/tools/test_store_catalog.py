@@ -20,16 +20,13 @@ class StoreCatalogTests(unittest.TestCase):
         compiler = shutil.which('cc')
         if not compiler:
             raise RuntimeError('A C compiler is required for the Store catalog tests')
-        # Compile the production URL parser without the networking engine.
-        http = (ROOT / 'kernel/net/http.c').read_text()
-        url = http[http.index('bool NetParseUrl('):]
-        (cls.work / 'url.c').write_text('#include <stdint.h>\n#undef __always_inline\n#include "kernel/net/net.h"\n#include "kernel/lib/string.h"\n' + url)
+        # (<novaui.h> alone: the rest of userland/include is not this compiler's)
+        (cls.work / 'novaui.h').write_text(f'#include "{ROOT}/userland/include/novaui.h"\n')
         cls.binary = cls.work / 'store-test'
         subprocess.run([compiler, '-std=c11', '-fcommon', '-fshort-wchar', '-ffunction-sections',
                         '-fdata-sections', '-Wall', '-Wextra', '-Wno-unused-parameter',
-                        '-Werror=implicit-function-declaration', '-I' + str(ROOT),
-                        '-I' + str(ROOT / 'kernel'), '-I' + str(ROOT / 'include'),
-                        str(ROOT / 'tests/unit/store_catalog.c'), str(cls.work / 'url.c'),
+                        '-Werror=implicit-function-declaration', '-I' + str(cls.work),
+                        str(ROOT / 'tests/unit/store_catalog.c'),
                         '-fsanitize=undefined', '-Wl,--gc-sections', '-o', str(cls.binary)], check=True)
         cls.bundled = json.loads((ROOT / 'userland/store/catalog.json').read_text())
         cls.catalog = {'schema_version': 1, 'apps': [
@@ -182,7 +179,8 @@ class StoreCatalogTests(unittest.TestCase):
     def test_my_apps_updates(self):
         # Installing records the catalog's version in winget's key; an older
         # recorded version makes Update the button and the row's line say so;
-        # no catalog version (or no record) means no update
+        # no catalog version (or no record) means no update; the Updates page
+        # lists exactly the apps with one
         app = {'name': 'Port Tool', 'publisher': 'P', 'summary': 's', 'category': 'utilities',
                'url': 'https://example.org/p.exe', 'file': 'p.exe', 'dest': None, 'exe': None,
                'kind': 'portable', 'size_mb': 1, 'note': 'n', 'label': 'P', 'color': '#112233',
@@ -191,9 +189,9 @@ class StoreCatalogTests(unittest.TestCase):
         rows = self.run_mode(json.dumps({'schema_version': 1, 'apps': [app, other]}), 'updates')
         self.assertEqual(rows, [
             'Port Tool: before=0 key=Store.PortTool version=2.0 source=novaos installed=0 old=1 button=5 '
-            'line=Update available: 2.0 (you have 0.1) updates=1 removed=0',
+            'line=Update available: 2.0 (you have 0.1) updates=1 listed=1 removed=0',
             'No Version: before=0 key=Pub.Q version=Unknown source=novaos installed=0 old=0 button=3 '
-            'line=Installed  -  n updates=0 removed=0'])
+            'line=Installed  -  n updates=0 listed=0 removed=0'])
 
     def test_requires(self):
         catalog = copy.deepcopy(self.catalog)

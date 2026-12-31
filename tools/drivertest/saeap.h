@@ -4,7 +4,7 @@
  * (tools/drivertest/wditest.c): NIST P-256 (group 19), hunting and
  * pecking, the commit, the shared secret's KCK and PMK, and the confirm
  *
- * Written apart from the kernel's station side (kernel/nt/sae.c, over Mbed
+ * Written apart from the station side (userland/programs/wlansvc/sae.c, over Mbed
  * TLS) on purpose, as wpaap.h is for the 4-way handshake: the connection
  * only completes when two implementations agree.  Its own arithmetic:
  * 256-bit numbers as eight 32-bit limbs, Montgomery multiplication modulo

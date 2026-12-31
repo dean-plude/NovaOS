@@ -1,4 +1,5 @@
 {
   "system": true,
+  "sources": ["userland/programs/appstore/*.c"],
   "libs": ["winhttp"]
 }

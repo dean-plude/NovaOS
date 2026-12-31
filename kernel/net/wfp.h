@@ -7,9 +7,8 @@
  * arrive and leave (transport), and the application layer enforcement
  * (ALE) points of a socket's life: connect, listen, and a connection or
  * datagram arriving for it.  Programs add filters through fwpuclnt.dll;
- * the firewall (firewall.c: rules, the Domain/Private/Public profiles and
- * the network the adapter is on) decides as one more sublayer, Windows'
- * MPSSVC_WF.  Everything here runs under the network lock.
+ * the firewall (firewall.c, with the policy its service gives) decides as
+ * one more sublayer, Windows' MPSSVC_WF.  Everything here runs under the network lock.
  */
 #pragma once
 
@@ -45,23 +44,13 @@ void   WfpRestore(void);                     /* persistent filters, once the reg
 void   WfpAppNormalize(const char *path, char *out, int cap);
 UINT16 WfpAppIntern(const char *path);       /* 0: none */
 const char *WfpAppName(UINT16 id);           /* "" for 0 */
-void   WfpNewKeyText(char *out, int cap);    /* a new random GUID as "{...}" */
 
 /* ---------------------------------------------------------------------------
  * The firewall (firewall.c)
  * ------------------------------------------------------------------------- */
-/* Its decision at an ALE layer: -1 none (no rule applies: another
- * sublayer, or the layer's default, decides), 0 block, 1 permit */
+/* Its decision at an ALE layer: -1 none (another sublayer, or the layer's
+ * default, decides), 0 block, 1 permit */
 int    FwDecide(const WfpValues *v);
-/* NtNovaSockCtl op 23 (not under the network lock; takes it as needed) */
-UINT32 FwCtl(bool admin, UINT32 op, UINT32 profile, void *req, INT64 *result);
-void   FwRestore(void);                      /* the policy from the registry (at boot) */
-/* The desktop thread, about once a second: which network the adapter is
- * on (a new one is Public, and asks), and the policy's registry changes */
-void   FwPoll(void);
-UINT32 FwCurrentProfiles(void);              /* NOVAFW_* */
-/* Settings' pages and the prompt: the network, and choosing its category */
-bool   FwGetNetwork(NovaFwNetwork *n);
-bool   FwSetCategory(int category);          /* 0 public, 1 private */
-bool   FwPromptPending(void);
-void   FwPromptAnswered(void);
+/* NtNovaSockCtl op 23: the policy in force, from the firewall service: a
+ * NovaFwPolicy and its filters, @bytes at user address @from; 0 or an HRESULT */
+UINT32 FwSetPolicy(UINT64 from, UINT64 bytes);

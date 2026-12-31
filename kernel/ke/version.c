@@ -44,37 +44,3 @@ const char *NovaVersion(void)
     }
     return ver;
 }
-
-/* The next dot-separated number of @p (*p moves past it and its dot);
- * -1 at the end or at a '-' suffix */
-static long part(const char **p)
-{
-    if (!**p || **p == '-') return -1;
-    long n = 0;
-    while (**p >= '0' && **p <= '9') n = n * 10 + (*(*p)++ - '0');
-    while (**p && **p != '.' && **p != '-') (*p)++;   /* (anything else in a part is ignored) */
-    if (**p == '.') (*p)++;
-    return n;
-}
-
-/* The rolling build of main is stamped "0.1.0+dev.20261004125600" (its
- * commit's UTC time, .github/workflows/ci.yml): part() skips the "+dev"
- * and reads the time as a fourth number, so it is newer than 0.1.0 and
- * than the dev builds before it, and older than 0.1.1 (as in every 0.1.0
- * kernel already installed, which compare the same way) */
-int NovaVersionCompare(const char *a, const char *b)
-{
-    for (;;) {
-        long x = part(&a), y = part(&b);
-        if (x < 0 && y < 0) break;
-        if (x < 0) x = 0;                            /* (a missing part is 0: "0.1" is "0.1.0") */
-        if (y < 0) y = 0;
-        if (x != y) return x < y ? -1 : 1;
-    }
-    /* the numbers are equal: a pre-release ("-test", "-rc1") comes before the release */
-    int sa = *a == '-', sb = *b == '-';
-    if (sa != sb) return sa ? -1 : 1;
-    if (!sa) return 0;
-    int c = strcmp(a, b);
-    return c < 0 ? -1 : c > 0;
-}

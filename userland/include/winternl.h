@@ -216,6 +216,7 @@ NTSYSAPI NTSTATUS NTAPI NtCreateNamedPipeFile(PHANDLE h, ULONG access, POBJECT_A
                                               ULONG share, ULONG disposition, ULONG options, ULONG type, ULONG read_mode,
                                               ULONG completion, ULONG max_inst, ULONG in_quota, ULONG out_quota,
                                               PLARGE_INTEGER timeout);
+NTSYSAPI NTSTATUS NTAPI NtFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io);
 NTSYSAPI NTSTATUS NTAPI NtFsControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PIO_STATUS_BLOCK io, ULONG code,
                                         PVOID in, ULONG in_len, PVOID out, ULONG out_len);
 NTSYSAPI NTSTATUS NTAPI NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PIO_STATUS_BLOCK io, ULONG code,
@@ -364,6 +365,8 @@ NTSYSAPI NTSTATUS NTAPI NtNovaConsole(HANDLE h, ULONG op, PVOID buf, ULONG len, 
  * records (LIST: one per account), a token HANDLE (LOGON), { session RID,
  * locked } (SESSION) or the RIDs of the accounts signed in (SESSIONS: fast
  * user switching).  SIGN_OUT signs out account Rid (0: the caller's).
+ * SET_FLAGS gives account Rid new Flags; SET_PICTURE makes the file named
+ * in Password its picture ("": none).
  * ELEVATE: @in is a handle to a suspended child; UAC's prompt asks and, on
  * Yes, the child runs as administrator (STATUS_CANCELLED for No). */
 typedef struct { ULONG Rid, Flags; CHAR Name[21], Password[257], OldPassword[257]; } NOVA_ACCOUNT_REQUEST;
@@ -373,6 +376,7 @@ enum {
     NOVA_ACCOUNT_SET_PASSWORD, NOVA_ACCOUNT_CHANGE_PASSWORD, NOVA_ACCOUNT_LOGON,
     NOVA_ACCOUNT_LOAD_PROFILE, NOVA_ACCOUNT_LOCK, NOVA_ACCOUNT_DELETE_PROFILE, NOVA_ACCOUNT_SESSION,
     NOVA_ACCOUNT_SIGN_OUT, NOVA_ACCOUNT_SESSIONS, NOVA_ACCOUNT_ELEVATE, NOVA_ACCOUNT_RENAME,
+    NOVA_ACCOUNT_SET_FLAGS, NOVA_ACCOUNT_SET_PICTURE,
 };
 #define NOVA_ACCOUNT_ADMIN    0x1
 #define NOVA_ACCOUNT_DISABLED 0x2

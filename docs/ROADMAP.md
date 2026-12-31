@@ -56,7 +56,7 @@ The details of completed work are in [HISTORY.md](HISTORY.md).
 - **No physical GPU driver.** GPU acceleration exists only through QEMU's
   virtio-GPU. The Intel GPU work (step 25.3) has its design and the
   display-only WDDM host, but Intel's own driver has not run yet.
-- **No release signing key built in.** `kernel/fs/update_key.h` is still
+- **No release signing key built in.** `userland/programs/novaupdate/key.h` is still
   empty, so an installed NovaOS uses a channel without checking its
   signature (step 23.5).
 - **Clean-room DLLs.** NovaOS's system DLLs are its own, not Microsoft's;
@@ -263,7 +263,7 @@ item ends when a named program or test demonstrates it.
   22.1): **Welcome to NovaOS** opens the first time an installed NovaOS
   starts, and `start welcome` opens it anywhere.
 - ~~Updates: an update channel in the App Store that replaces the system
-  safely~~ Done (Phase 22.2): the App Store's Updates page and the
+  safely~~ Done (Phase 22.2): Settings' NovaOS Update page (the App Store's Updates page until 12-30) and the
   Terminal's `update` download a newer kernel and boot loader from the
   channel (a GitHub release by default, made with `tools/mkupdate.py`),
   check them, and stage them; the boot loader starts the new kernel once
@@ -740,7 +740,7 @@ ThinkPad T14 Gen 4 and the nightly corpus is green for a week.
   mid-ring; the asker sleeps until the answer now.  An install with
   drive C: on FAT32 completed in that boot.
 - [ ] **23.5 Update signing key.** Ship the release public key in
-  `kernel/fs/update_key.h` (still empty); verify that a 0.1 install accepts
+  `userland/programs/novaupdate/key.h` (still empty); verify that a 0.1 install accepts
   a signed 0.1.1 test update and rejects an unsigned one.
 
 ### Phase 24: Gaming
@@ -915,17 +915,17 @@ online over Wi-Fi, takes a video call and runs a day on battery with sleep.
   key=PASSPHRASE`): the 4-way handshake in `kernel/nt/wpa.c`, the EAPOL
   exemption and the keys handed to the driver
   (`OID_WDI_SET_ADD_CIPHER_KEYS`). The fourth is WPA3-Personal: SAE in
-  `kernel/nt/sae.c` through the driver's `SAE_AUTH_PARAMS` messages, then
+  `wlansvc/sae.c` through the driver's `SAE_AUTH_PARAMS` messages, then
   the WPA3 4-way handshake with management frame protection's IGTK. The
   fifth is for people and programs: Settings' Wi-Fi page lists the
   networks and joins one with its password, and `wlanapi.dll` (the Native
   Wifi API) gives programs the adapters, scans, network lists, profiles
   and connections with their notifications. The sixth is WPA2-Enterprise
   (`netsh wlan connect name=SSID user=NAME key=PASSWORD`): PEAP with
-  MS-CHAPv2 in `kernel/nt/eap.c`, its TLS tunnel checked against the
+  MS-CHAPv2 in `wlansvc/eap.c`, its TLS tunnel checked against the
   trusted roots, the 4-way handshake from the PMK the sign-in gives. The
   seventh is EAP-TLS: a certificate and its key from a PKCS #12 file
-  (`certutil -importpfx`, `kernel/net/pfx.c`) sign in with
+  (`certutil -importpfx`, `wlansvc/pfx.c`) sign in with
   `netsh wlan connect name=SSID user=NAME` and no password. The eighth
   keeps imported roots and certificates across restarts (in the
   registry, the private keys where no program may read them) and gives

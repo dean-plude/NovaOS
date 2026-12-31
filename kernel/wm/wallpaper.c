@@ -10,7 +10,6 @@
 #include "../ke/scheduler.h"
 #include "../ke/spinlock.h"
 #include "../um/um.h"
-#include "../apps/iconset.h"
 
 #define DESKTOP_KEY  "User\\" UM_USER_SID "\\Control Panel\\Desktop"
 #define FILE_MAX     (32u << 20)          /* bigger PNGs are not decoded */
@@ -42,24 +41,6 @@ typedef struct {
 } Thumb;
 static Thumb  g_thumbs[THUMBS_MAX];
 static int    g_nthumbs;
-static volatile UINT32 g_thumbs_gen;
-
-static bool ieq(const char *a, const char *b)
-{
-    for (; *a && *b; a++, b++) {
-        char x = *a, y = *b;
-        if (x >= 'A' && x <= 'Z') x += 32;
-        if (y >= 'A' && y <= 'Z') y += 32;
-        if (x != y) return false;
-    }
-    return *a == *b;
-}
-
-static bool is_png(const RamNode *f)
-{
-    size_t n = strlen(f->name);
-    return !f->dir && n > 4 && ieq(f->name + n - 4, ".png");
-}
 
 /* A copy of the file at @path (the file-system lock is taken) */
 static char *snapshot(const char *path, UINT32 *size)
@@ -164,7 +145,7 @@ static void worker(void *arg)
             g_thumbs[i].px = t;
             g_thumbs[i].failed = !t;
             spin_unlock_irqrestore(&g_lock, st);
-            __atomic_add_fetch(&g_thumbs_gen, 1, __ATOMIC_RELEASE);
+            g_changed = true;                       /* (the desktop draws again, with it) */
             continue;
         }
         /* nothing left: stop, unless work came in meanwhile */
@@ -201,8 +182,6 @@ void WallpaperInit(void)
         decode(g_path, &g_px, &g_w, &g_h);
     }
 }
-
-const char *WallpaperCurrent(void) { return g_path; }
 
 void WallpaperSet(const char *path)
 {
@@ -262,67 +241,6 @@ bool WallpaperDraw(GdiRect r)
 }
 
 /* -----------------------------------------------------------------------
- * The folder, and pictures to add to it
- * ----------------------------------------------------------------------- */
-static int add_sorted(RamNode **out, int n, int max, RamNode *f)
-{
-    if (n >= max) return n;
-    int i = n;
-    while (i > 0 && strcmp(out[i - 1]->name, f->name) > 0) { out[i] = out[i - 1]; i--; }
-    out[i] = f;
-    return n + 1;
-}
-
-int WallpaperList(RamNode **out, int max)
-{
-    RamNode *d = RamfsResolve(NULL, WALLPAPER_DIR);
-    int n = 0;
-    if (d && d->dir)
-        for (RamNode *c = d->child; c; c = c->next)
-            if (is_png(c)) n = add_sorted(out, n, max, c);
-    return n;
-}
-
-static bool installed(RamNode *wall, const char *name)
-{
-    return wall && RamfsFind(wall, name) != NULL;
-}
-
-int WallpaperCandidates(RamNode **out, int max)
-{
-    static const char *const places[] = { "\\Downloads", "\\Pictures", "\\Documents", "\\Desktop" };
-    RamNode *wall = RamfsResolve(NULL, WALLPAPER_DIR);
-    int n = 0;
-    for (int p = 0; p < 4; p++) {
-        RamNode *d = RamfsResolve(NULL, places[p]);
-        if (!d || !d->dir) continue;
-        for (RamNode *c = d->child; c && n < max; c = c->next) {
-            if (is_png(c) && !installed(wall, c->name)) out[n++] = c;
-            if (!c->dir || IconSetIsSet(c)) continue;         /* (an icon set's pictures are icons) */
-            for (RamNode *g = c->child; g && n < max; g = g->next)       /* one folder down */
-                if (is_png(g) && !installed(wall, g->name)) out[n++] = g;
-        }
-    }
-    return n;
-}
-
-bool WallpaperInstall(RamNode *src, char *path, int cap)
-{
-    if (!src || src->dir || !RamfsLoad(src) || (!src->data && src->size)) return false;
-    RamNode *web = RamfsCreate(RamfsCreate(RamfsRoot(), "Windows", true), "Web", true);
-    RamNode *wall = web ? RamfsCreate(web, "Wallpaper", true) : NULL;
-    if (!wall || installed(wall, src->name)) return false;
-    RamNode *f = RamfsCreate(wall, src->name, false);
-    if (!f || !RamfsWrite(f, src->data, src->size)) {
-        if (f) RamfsDelete(f);
-        return false;
-    }
-    ksnprintf(path, cap, "%s\\%s", WALLPAPER_DIR, f->name);
-    kprintf("[WALLPAPER] Added %s\n", path);
-    return true;
-}
-
-/* -----------------------------------------------------------------------
  * Thumbnails
  * ----------------------------------------------------------------------- */
 bool WallpaperDrawThumb(RamNode *f, GdiRect r)
@@ -360,5 +278,3 @@ bool WallpaperDrawThumb(RamNode *f, GdiRect r)
     draw_cover(r, px, THUMB_W, THUMB_H);
     return true;
 }
-
-UINT32 WallpaperThumbsGen(void) { return __atomic_load_n(&g_thumbs_gen, __ATOMIC_ACQUIRE); }

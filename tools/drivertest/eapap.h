@@ -5,7 +5,7 @@
  * (hostapd's eap_server or FreeRADIUS, with the access point relaying)
  *
  * Its own half of each exchange, written apart from NovaOS's peer
- * (kernel/nt/eap.c) from the same documents ([MS-PEAP], RFC 2759,
+ * (userland/programs/wlansvc/eap.c) from the same documents ([MS-PEAP], RFC 2759,
  * [MS-CHAP], RFC 3748): Request/Identity, PEAP Start, the TLS server's
  * flights in fragments (TLS 1.2 by Mbed TLS, compiled into this driver,
  * with the test certificate tools/drivertest/mksys.py makes:

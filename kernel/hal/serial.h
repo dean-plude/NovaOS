@@ -42,7 +42,3 @@ void serial_putc(char c);
  */
 void serial_puts(const char *s);
 
-/*
- * Write `len` bytes from `buf` (raw, no newline translation).
- */
-void serial_write(const char *buf, size_t len);

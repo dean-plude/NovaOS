@@ -1,4 +1,5 @@
 {
   "system": true,
+  "sources": ["userland/firewall/fwask.c"],
   "libs": ["ws2_32"]
 }

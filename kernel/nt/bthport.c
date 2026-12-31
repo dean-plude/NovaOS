@@ -58,7 +58,6 @@
  *     Connection Request accepted; it authenticates and encrypts the
  *     link, and the HID channels a mouse or keyboard opens go to its
  *     node (incoming); a headset's profiles are opened at once;
- *   - Settings' Bluetooth page (BthViewRadio, BthViewDevices, BthJobStart).
  *
  * Not done yet: LE, wideband speech (mSBC), profile channels a headset
  * opens itself, BRBs for third-party profile drivers
@@ -206,8 +205,6 @@ typedef struct {                       /* a service PDO's extension */
 static const NT_GUID g_radio_iface = NOVABTH_RADIO_GUID_INIT;
 static SvcPdo *svc(NT_DEVICE_OBJECT *pdo);
 
-#define MAX_RADIOS 4
-static BthRadio *volatile g_radios[MAX_RADIOS];   /* (for Settings: BthViewRadio...) */
 
 static void lock(BthRadio *r)   { nt_KeWaitForSingleObject(&r->lock, 0, 0, 0, NULL); }
 static void unlock(BthRadio *r) { nt_KeSetEvent(&r->lock, 0, 0); }
@@ -1629,8 +1626,6 @@ BthRadio *BthRadioCreate(NT_DEVICE_OBJECT *fdo, NT_DEVICE_OBJECT *pdo, const Bth
     nt_KeInitializeEvent(&r->cmd_lock, NT_SynchronizationEvent, 1);
     nt_KeInitializeEvent(&r->lock, NT_SynchronizationEvent, 1);
     if (!NT_SUCCESS(nt_IoRegisterDeviceInterface(pdo, &g_radio_iface, NULL, &r->iface))) r->iface.Buffer = NULL;
-    for (int i = 0; i < MAX_RADIOS; i++)
-        if (__atomic_compare_exchange_n(&g_radios[i], &(BthRadio *){ NULL }, r, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
     return r;
 }
 
@@ -1655,7 +1650,6 @@ void BthRadioStop(BthRadio *r)
 void BthRadioFree(BthRadio *r)
 {
     if (!r) return;
-    for (int i = 0; i < MAX_RADIOS; i++) if (g_radios[i] == r) g_radios[i] = NULL;
     for (int i = 0; i < MAX_DEVS; i++) kfree(r->dev[i].rdesc);   /* (the services' PDOs went first, as children do) */
     if (r->iface.Buffer) nt_ExFreePool(r->iface.Buffer);
     kfree(r);
@@ -1875,109 +1869,4 @@ NT_STATUS BthRadioIoctl(BthRadio *r, NT_IRP *irp, NT_IO_STACK_LOCATION *sl, NT_U
     }
     }
     return NT_STATUS_INVALID_DEVICE_REQUEST;
-}
-
-/* ---- for Settings' Bluetooth page (kernel/apps/settings_bluetooth.c) ---- */
-
-static BthRadio *first_radio(void)
-{
-    for (int i = 0; i < MAX_RADIOS; i++) {
-        BthRadio *r = g_radios[i];
-        if (r && r->up && !r->gone) return r;
-    }
-    return NULL;
-}
-
-bool BthViewRadio(BthRadioView *out)
-{
-    BthRadio *r = first_radio();
-    memset(out, 0, sizeof(*out));
-    if (!r) return false;
-    strncpy(out->name, r->name, sizeof(out->name) - 1);
-    addr_text(r->addr, out->addr);
-    out->discoverable = (r->scan & 1) != 0;
-    return true;
-}
-
-static bool has_svc(const BthDev *d, UINT16 uuid)
-{
-    for (int i = 0; i < d->nsvc; i++) if (d->svc[i] == uuid) return true;
-    return false;
-}
-
-int BthViewDevices(BthDevView *out, int cap)
-{
-    BthRadio *r = first_radio();
-    int n = 0;
-    if (!r) return 0;
-    lock(r);
-    for (int pass = 0; pass < 2; pass++)                        /* (paired ones first, then the ones in range) */
-        for (int i = 0; i < MAX_DEVS && n < cap; i++) {
-            const BthDev *d = &r->dev[i];
-            if (!d->used || (pass ? d->paired || !d->found : !d->paired)) continue;
-            BthDevView *v = &out[n++];
-            memset(v, 0, sizeof(*v));
-            v->addr = addr_u64(d->addr);
-            strncpy(v->name, d->named ? d->name : "", sizeof(v->name) - 1);
-            v->cod = d->cod;
-            v->paired = d->paired;
-            v->connected = d->conn == 2;
-            v->hid = d->hid_on;
-            v->audio = d->audio != NULL;
-        }
-    unlock(r);
-    return n;
-}
-
-static volatile int g_job, g_job_state;                         /* (the job; 1 running, 2 done) */
-static UINT64 g_job_addr;
-static volatile NT_STATUS g_job_status;
-static volatile UINT32 g_job_count;
-
-static void job_run(void *arg)
-{
-    (void)arg;
-    BthRadio *r = first_radio();
-    NT_STATUS st = ST_DEVICE_NOT_CONNECTED;
-    UINT32 n = 0;
-    UINT8 a[6];
-    addr_from(g_job_addr, a);
-    BthDev *d = r && g_job != BTH_JOB_SCAN ? dev_find(r, a) : NULL;
-    if (r && g_job == BTH_JOB_SCAN) {
-        st = inquiry(r, 8, &n);
-    } else if (r && !d) {
-        st = ST_NOT_FOUND;
-    } else if (r && g_job == BTH_JOB_PAIR) {
-        st = d->paired ? NT_STATUS_SUCCESS : pair(r, d);
-        /* (as Windows does once a device pairs: its services on, so a
-         * mouse moves and a headset plays without another step) */
-        if (NT_SUCCESS(st) && has_svc(d, UUID_HID) && d->rdesc_len && !d->hid_on) set_service(r, d, UUID_HID, true);
-        if (NT_SUCCESS(st) && has_svc(d, UUID_HFP) && d->hf_chan && !d->hfp_on) set_service(r, d, UUID_HFP, true);
-        if (NT_SUCCESS(st) && has_svc(d, UUID_SINK) && !d->a2dp_on) set_service(r, d, UUID_SINK, true);
-    } else if (r && g_job == BTH_JOB_REMOVE) {
-        st = forget(r, d);
-    }
-    g_job_status = st;
-    g_job_count = n;
-    __atomic_store_n(&g_job_state, 2, __ATOMIC_RELEASE);
-}
-
-bool BthJobStart(int job, UINT64 addr)
-{
-    if (!first_radio() || g_job_state == 1) return false;
-    g_job = job;
-    g_job_addr = addr;
-    g_job_state = 1;
-    if (sched_create_thread_ex("bth-settings", job_run, NULL, PRIO_DEVICE_IO, 16 * 1024)) return true;
-    g_job_state = 0;
-    return false;
-}
-
-bool BthJobDone(NT_STATUS *status, UINT32 *count)
-{
-    if (__atomic_load_n(&g_job_state, __ATOMIC_ACQUIRE) != 2) return false;
-    *status = g_job_status;
-    *count = g_job_count;
-    g_job_state = 0;
-    return true;
 }

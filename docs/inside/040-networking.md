@@ -7,8 +7,6 @@
     by `ipconfig /release6` and at shutdown) and stateless (DNS servers
     only, on the O flag). A loopback interface carries 127.0.0.1 and ::1, and
     `localhost` resolves to both without DNS.
-  - An HTTP/1.1 client and Mbed TLS with the Mozilla root store in the
-    kernel, which the App Store and updates download with.
   - Winsock (`ws2_32`, and `wsock32` with Winsock 1.1's ordinals): IPv6 and
     dual-stack sockets, `getaddrinfo`, socket options that reach the stack
     and read back (`TCP_NODELAY`, timeouts, `SO_LINGER`, `SO_REUSEADDR`,
@@ -33,7 +31,8 @@
     objects; `fwpuclnt.dll`), and the Windows Firewall on it: Domain,
     Private and Public profiles (a new network is Public, inbound blocked
     unless a rule allows it), rules by program, protocol, port and
-    address, kept in the registry as Windows keeps them, through
+    address, kept in the registry as Windows keeps them by the service
+    `mpssvc.exe`, through
     `hnetcfg.dll`'s `INetFwPolicy2`, `netsh advfirewall` and Settings >
     Firewall; `netprofm.dll`'s Network List Manager tells programs whether
     they are online, on which network and of what category.

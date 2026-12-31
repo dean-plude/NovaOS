@@ -277,8 +277,11 @@ static BOOL rename_printer(const WCHAR *from, const WCHAR *to)
     else RegDeleteTreeW(root, to);
     RegCloseKey(root);
     HKEY k;
-    if (ok && !RegOpenKeyExW(HKEY_CURRENT_USER, DEVICE_KEY, 0, KEY_READ | KEY_WRITE, &k)) {
-        WCHAR dev[400], type_name[NOVA_SPL_NAME + 2];
+    WCHAR user[100];
+    for (DWORD i = 0, n = 80; ok && !RegEnumKeyExW(HKEY_USERS, i, user, &n, NULL, NULL, NULL, NULL); i++, n = 80) {
+        WCHAR dev[400], type_name[NOVA_SPL_NAME + 2], path[200];
+        swprintf(path, 200, L"%ls\\%ls", user, DEVICE_KEY);        /* (every user's default printer) */
+        if (RegOpenKeyExW(HKEY_USERS, path, 0, KEY_READ | KEY_WRITE, &k)) continue;
         DWORD type, cb = sizeof dev;
         swprintf(type_name, NOVA_SPL_NAME + 2, L"%ls,", from);
         if (!RegQueryValueExW(k, L"Device", 0, &type, (BYTE *)dev, &cb) && type == REG_SZ &&

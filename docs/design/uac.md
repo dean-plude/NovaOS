@@ -40,15 +40,22 @@ kernel, where nobody is asked (Windows' Store installs as the system too).
 
 ## The prompt and the secure desktop
 
-`kernel/wm/consent.c` draws it over everything, as the sign-in screen is
-drawn (`wm/logon.c`): the screen behind dimmed, "User Account Control",
-"Do you want to allow this app to make changes to your device?", the
-program's name, "Publisher: Unknown" (no signature is checked yet) and its
-location, then Yes and No, or the user name and password boxes.  While it
-shows, the desktop loop gives the keyboard and the mouse to it alone, and
-only the real devices reach it: a program's `SendInput` goes to windows,
-never to the prompt, which is what the secure desktop is for.  Alt+Y and
-Alt+N answer, Esc is No, Tab moves between the boxes and buttons.
+`logonui.exe` (`userland/programs/logonui.c`) draws it over everything, as
+it draws the sign-in screen: the screen behind dimmed, "User Account
+Control", "Do you want to allow this app to make changes to your device?",
+the program's name, "Publisher: Unknown" (no signature is checked yet) and
+its location, then Yes and No, or the user name and password boxes.  Alt+Y
+and Alt+N answer, Esc is No, Tab moves between the boxes and buttons.
+
+The desktop starts `logonui.exe` as the system and again if it ends.  Its
+one call (`novalogon.h`) waits for something to show and carries the
+answer back to `kernel/wm/logon.c`, which has `lsass.exe` check a password
+and decides.  Only that process may answer, and only it may open a window
+in the secure layer (`novalayer.h`).  While a prompt is wanted, shown yet
+or not, the desktop loop gives the keyboard and the mouse to that window
+alone, and only the real devices reach it: a program's `SendInput` goes to
+the other windows, and none can send it messages or drops or read its
+pixels, which is what the secure desktop is for.
 
 The asking thread (a program's `CreateProcess` or `ShellExecute`, or the
 Terminal's worker starting a program) sleeps until the answer, with the
@@ -102,9 +109,16 @@ could not register (HKCR is HKLM's `SOFTWARE\Classes` here, with no
 per-user merge yet); `advapi32`'s service queries read the state without
 asking to write.
 
-Who runs elevated without the person asking: the App Store's installers
-and its 7-Zip unpacking (`UmSpawnElevated`, as Windows' Store installs as
-the system).  An `.msi` opened from File Explorer asks first (Windows'
+Who runs elevated without the person asking: the App Store and
+Settings, which the desktop starts with an administrator's own full token
+(`UmSpawnDetachedFull`), and so the App Store's installers and its 7-Zip
+unpacking.  `store.exe` in the Terminal has the user's own rights like any
+program there, so for a command that changes programs (`install`,
+`update NAME`, `remove`) it asks UAC for the administrator's, and the App
+Store does those only for a `store.exe` that has them.  A standard user's App Store runs as
+that user: it looks and downloads, and to install, update or remove it
+starts itself again through UAC's prompt.  What the App Store opens is
+started by the desktop, with the user's ordinary rights.  An `.msi` opened from File Explorer asks first (Windows'
 installer service elevates a per-machine install the same way), and so
 does `msiexec.exe` typed in the Terminal: its manifest asks for
 administrator, since every NovaOS install is per-machine (`ALLUSERS=1`)
@@ -120,7 +134,8 @@ folder in `C:\Programs` that users may change, as its installer's
 users-modify permission would make it (`FsecShareFolder`).  In the
 Terminal, `sudo <command>` asks and runs the command's program as
 administrator in the same window, as Windows 11's `sudo` in its inline
-mode; the self-tests that change the machine (`regtest`, the MSI,
+mode (a file command of the Terminal's own, such as `sudo copy`, goes to
+`cmd.exe` for that); the self-tests that change the machine (`regtest`, the MSI,
 service, printer, COM registration and driver tests, `reg add HKLM...`)
 are typed that way (`Test(elevated=True)` in `tools/selftest.py`) and the
 harness answers Yes, as one runs them on Windows.

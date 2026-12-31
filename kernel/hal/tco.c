@@ -110,8 +110,6 @@ bool TcoStart(UINT32 seconds)
     return true;
 }
 
-bool TcoRunning(void) { return g_running; }
-
 bool TcoPresent(void)
 {
     PciDevice d;

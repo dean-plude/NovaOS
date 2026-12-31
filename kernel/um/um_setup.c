@@ -8,6 +8,7 @@
 #include "../ke/printf.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
+#include "../drivers/nvme.h"
 #include "../fs/persist.h"
 #include "../fs/setup.h"
 #include "../ke/smp.h"
@@ -25,6 +26,7 @@ UINT64 UmSetupCtl(UINT64 op, UINT64 ptr)
         i.live = SetupIsLive();
         ksnprintf(i.media, sizeof(i.media), "%s", SetupMediaName());
         i.c_saved = PersistActive();
+        i.vmd = NvmeBehindVmd();
         i.beside_bytes = SetupBesideBytes();
         return give(ptr, &i, sizeof(i));
     }

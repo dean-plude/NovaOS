@@ -120,13 +120,6 @@ UINT16 UsbDevProduct(const UsbDev *d) { return d->pid; }
 bool   UsbDevGone(const UsbDev *d)    { return d->gone; }
 const char *UsbDevName(const UsbDev *d) { return d->name; }
 
-UsbDev *UsbDevByPnp(UINT32 node)
-{
-    for (int i = 0; node && i < MAX_DEVS; i++)
-        if (g_devs[i] && g_devs[i]->pnp == node && !g_devs[i]->gone) return g_devs[i];
-    return NULL;
-}
-
 UsbDev *UsbFnByPnp(UINT32 node, UINT32 *ifaces)
 {
     for (int i = 0; node && i < MAX_DEVS; i++) {
@@ -181,7 +174,6 @@ bool UsbDevSerialId(UsbDev *d, char *out, int cap)
     memcpy(out, v, (size_t)k + 1);
     return true;
 }
-UINT16 UsbPipeMaxPacket(const UsbPipe *p) { return p->mps; }
 
 const UINT8 *UsbDevConfig(const UsbDev *d, int *len)
 {

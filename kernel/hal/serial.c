@@ -114,9 +114,3 @@ void serial_puts(const char *s)
     }
 }
 
-void serial_write(const char *buf, size_t len)
-{
-    for (size_t i = 0; i < len; i++) {
-        serial_putc(buf[i]);
-    }
-}

@@ -41,7 +41,7 @@ class CorpusStoreCatalogTests(unittest.TestCase):
                 self.assertEqual(appcorpus.catalog_entry('Fixture'), (entry['url'], entry['file']))
 
     def test_catalog_edits_select_native_compatibility_checks(self):
-        for path in ('userland/store/catalog.json', 'kernel/apps/store_catalog.h'):
+        for path in ('userland/store/catalog.json', 'userland/programs/appstore/store_catalog.h'):
             self.assertEqual(plan.scope('pull_request', [path]), {'code': True, 'corpus': True})
 
     def test_graphics_staging_downloads_json_catalog_runtimes(self):

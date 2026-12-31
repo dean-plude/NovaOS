@@ -9,7 +9,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-void TlsEntropyOutput(UINT8 *out, size_t len) { memset(out, 0x5A, len); }   /* (the SNonce: fixed here) */
+void EntropyGet(UINT8 *out, size_t len) { memset(out, 0x5A, len); }   /* (the SNonce: fixed here) */
 
 static void hex(const char *name, const UINT8 *p, unsigned int n)
 {

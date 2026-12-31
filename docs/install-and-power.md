@@ -20,10 +20,10 @@ end are waiting to be done by hand (roadmap step 23.1).
 ## Installing
 
 The Setup app (Install NovaOS on the live desktop) and the Terminal's
-`install` command do the same thing. `install` alone lists the disks:
+`install` command do the same thing. `sudo install` alone lists the disks:
 
 ```
-C:\Documents> install
+C:\Documents> sudo install
   nvme0n1  488386 MiB  SAMSUNG MZVL2512HCJQ-00BL7  Volumes: SYSTEM, Windows
   usb0  14800 MiB  SanDisk Ultra  Volumes: NOVA_EFI  (NovaOS is running from it)
 Usage: install <disk> [/beside | /shrink | /reinstall]   (drive C: is a new NTFS volume;
@@ -31,7 +31,7 @@ Usage: install <disk> [/beside | /shrink | /reinstall]   (drive C: is a new NTFS
        volume to make that space, /reinstall replaces NovaOS keeping drive C:; else the disk is erased)
 ```
 
-`install nvme0n1` erases that disk, makes a GPT with an EFI System
+`sudo install nvme0n1` erases that disk, makes a GPT with an EFI System
 Partition and an NTFS partition for drive C:, and copies the boot loader
 and the kernel from the installation medium. It refuses the disk NovaOS
 is running from and a disk that is too small. The installed system uses
@@ -40,7 +40,7 @@ only for the installation media ([design/disk-c.md](design/disk-c.md)).
 Setup no longer formats drive C: as FAT32, and `/fat` is refused.
 
 **Beside Windows.** `install` also lists each GPT disk's partitions and
-its free space. `install nvme0n1 /beside` (or "Beside Windows" on Setup's
+its free space. `sudo install nvme0n1 /beside` (or "Beside Windows" on Setup's
 "Where should NovaOS go?" page) keeps every partition on the disk and puts
 NovaOS's own EFI System Partition and drive C:'s partition in the largest
 free space, which must hold NovaOS's ESP and 512 MiB for drive C:
@@ -48,7 +48,7 @@ free space, which must hold NovaOS's ESP and 512 MiB for drive C:
 recovery partitions and its NTFS volume are not written to.
 
 **Making room.** On a disk Windows fills (as on most PCs sold with it),
-`install` says how far Windows' volume can shrink, and `install nvme0n1
+`sudo install` says how far Windows' volume can shrink, and `sudo install nvme0n1
 /shrink` (or "Beside Windows, shrinking it from ... to ..." on the Where
 page) shrinks it first: NovaOS gets half of Windows' free space (at least
 what it needs, at most 64 GiB), files past the volume's new end are moved
@@ -60,7 +60,7 @@ down). A BitLocker-encrypted volume can't be shrunk from NovaOS: shrink it
 in Windows' Disk Management. Back up first; see
 [design/installer.md](design/installer.md) for how it is done.
 
-**Reinstalling.** On a disk NovaOS is on, `install nvme0n1 /reinstall`
+**Reinstalling.** On a disk NovaOS is on, `sudo install nvme0n1 /reinstall`
 (or "Reinstall NovaOS, keeping drive C: and your files") formats only
 NovaOS's EFI System Partition again with this system's files and keeps
 drive C:'s partition, `NOVADATA`, as it is: `C:\Users`, your files,
@@ -310,7 +310,7 @@ ISO on a USB stick and an empty NVMe disk:
   CPUs entering and leaving the deepest while idle, and CPU 1 (not CPU 0) stopping its tick;
 - the lid closes, NovaOS sleeps in S0 idle (with the LPS0 calls), and
   opening it wakes the machine;
-- `install nvme0n1` installs NovaOS on the NVMe disk, and after a restart
+- `sudo install nvme0n1` installs NovaOS on the NVMe disk, and after a restart
   the machine starts from that disk and adds its boot entry.
 
 ```bash
@@ -326,7 +326,7 @@ boot menu. Running live from the stick, the log goes to
 installed system the Terminal's `dmesg` shows it.
 
 1. **The disk.** In the Terminal, `devices` lists an NVMe controller with
-   the driver `NVMe`, and `install` lists the disk (`nvme0n1`). If it says
+   the driver `NVMe`, and `sudo install` lists the disk (`nvme0n1`). If it says
    Intel VMD hides the disks, turn VMD (Intel RST) off in the firmware
    setup (F1) and start again.
 2. **The embedded controller.** `dmesg` has an `[EC]` line with the ports
@@ -342,7 +342,7 @@ installed system the Terminal's `dmesg` shows it.
    idle`, the `[ACPI] LPS0` lines and `[SLEEP] Woke up after N s (the lid
    opened)`. (Firmware with S3 shows `[SLEEP] Woke up after N s` from S3
    instead.)
-5. **Install.** `install nvme0n1` (this erases the disk, and Windows with
+5. **Install.** `sudo install nvme0n1` (this erases the disk, and Windows with
    it), then shut down, take the stick out and switch on: NovaOS starts
    from the disk, and `dmesg` shows `[SETUP] Added the firmware boot
    entry "NovaOS" for this disk`. If the firmware starts something else,

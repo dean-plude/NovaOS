@@ -159,12 +159,12 @@ def compile_one(args):
     return None
 
 def root_bundle(path):
-    """The kernel's built-in Mozilla roots (kernel/net/tls_roots.c, made by
+    """NovaOS's built-in Mozilla roots (userland/certs/roots.c, made by
     scripts/gen-tls-roots.py) as DER certificates back to back, for the
     fetcher's Mbed TLS."""
-    src = open(os.path.join(ROOT, 'kernel', 'net', 'tls_roots.c')).read()
+    src = open(os.path.join(ROOT, 'userland', 'certs', 'roots.c')).read()
     blob = bytearray()
-    for m in re.finditer(r'static const UINT8 ROOT\d+\[\d+\] = \{([^}]*)\}', src):
+    for m in re.finditer(r'static const unsigned char ROOT\d+\[\d+\] = \{([^}]*)\}', src):
         blob += bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', m.group(1)))
     open(path, 'wb').write(blob)
 

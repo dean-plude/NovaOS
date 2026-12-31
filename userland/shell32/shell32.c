@@ -441,8 +441,17 @@ static DWORD token_dword(ULONG cls, DWORD dflt)
     return v;
 }
 
-/* Run @file (a program, or a web address in the browser); 0, an SE_ERR_*
- * code, or ERROR_CANCELLED (No at UAC's prompt).
+/* The page of Settings @uri names ("ms-settings:display"): the desktop opens it */
+static BOOL open_settings(LPCWSTR uri)
+{
+    char what[1024];
+    for (unsigned i = 0; i < sizeof(what); i++) what[i] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, uri, -1, what, sizeof(what) - 1, 0, 0);
+    return NtNovaGuiCtl(0, 66 /* CTL_SHELL_OPEN, kernel/um/um_gui.c */, 0, what) != 0;
+}
+
+/* Run @file (a program, a web address in the browser, or a page of
+ * Settings); 0, an SE_ERR_* code, or ERROR_CANCELLED (No at UAC's prompt).
  * The "runas" verb runs it as administrator, as Windows' AppInfo service
  * does: started suspended, the kernel asks UAC's consent prompt (Yes from
  * an administrator, an administrator's password from a standard user)
@@ -451,6 +460,7 @@ static int execute(LPCWSTR verb, LPCWSTR file, LPCWSTR params, LPCWSTR dir, HAND
 {
     WCHAR cmd[2048], prog[MAX_PATH];
     int o = 0;
+    if (starts_with(file, "ms-settings:")) return open_settings(file) ? 0 : 5;
     BOOL browser = starts_with(file, "http://") || starts_with(file, "https://") ||
                    ((ends_with(file, ".html") || ends_with(file, ".htm")) &&
                     GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);

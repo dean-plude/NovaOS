@@ -18,6 +18,7 @@
 
 #define NOVA_BUILD_KERNEL32
 #include <winternl.h>
+#include <novacon.h>
 #include "k32.h"
 
 void *memcpy(void *d, const void *s, size_t n);
@@ -970,6 +971,62 @@ static char *env_utf8(LPVOID env, BOOL unicode, SIZE_T *len)
 static const HANDLE *handle_list(DWORD flags, const void *si, DWORD cb, SIZE_T *n);
 static PVOID pseudo_console_attribute(DWORD flags, const void *si, DWORD cb, BOOL *found);
 
+/* Whether @image runs in a console: a Windows console program, or a DOS one */
+static BOOL console_image(const char *image)
+{
+    BYTE b[0x40], pe[0x60];
+    DWORD got = 0;
+    HANDLE f = CreateFileA(image, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL ok = ReadFile(f, b, sizeof(b), &got, 0), console = ok;
+    if (ok && got == sizeof(b) && b[0] == 'M' && b[1] == 'Z') {
+        DWORD at = *(DWORD *)(b + 0x3C);
+        if (SetFilePointer(f, (LONG)at, 0, FILE_BEGIN) == at && ReadFile(f, pe, sizeof(pe), &got, 0) && got == sizeof(pe) &&
+            pe[0] == 'P' && pe[1] == 'E' && !pe[2] && !pe[3])
+            console = *(WORD *)(pe + 24 + 68) == 3;        /* IMAGE_SUBSYSTEM_WINDOWS_CUI */
+    }
+    CloseHandle(f);
+    return console;
+}
+
+/* CREATE_NEW_CONSOLE: NovaOS's Terminal shows @console, which program
+ * @proc (named @title) runs on (programs/novaterminal/sys.c, SysAdopt).  It
+ * gets those two handles and nothing else of this process's */
+#ifdef _WIN64
+#define TERMINAL "C:\\Windows\\System32\\novaterminal.exe"
+#else
+#define TERMINAL "C:\\Windows\\Sysnative\\novaterminal.exe"
+#endif
+static NTSTATUS show_console(HANDLE console, HANDLE proc, const char *title)
+{
+    char cmd[64 + MAX_PATH];
+    int n = 0;
+    const char *head = "novaterminal.exe /console ";
+    while (*head) cmd[n++] = *head++;
+    for (int i = 0; i < 2; i++) {
+        ULONG v = (ULONG)(ULONG_PTR)(i ? proc : console);
+        for (int s = 28; s >= 0; s -= 4) cmd[n++] = "0123456789abcdef"[v >> s & 15];
+        cmd[n++] = ' ';
+    }
+    while (*title && n < (int)sizeof(cmd) - 1) cmd[n++] = *title++;
+    cmd[n] = 0;
+    HANDLE both[2] = { console, proc };
+    NOVA_CREATE_PROCESS io;
+    memset(&io, 0, sizeof(io));
+    io.Flags = 1 | 2 | 16;                                 /* inherit, no console, the list */
+    io.HandleList = both;
+    io.HandleCount = 2;
+    SetHandleInformation(console, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(proc, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    NTSTATUS s = NtNovaCreateProcess(TERMINAL, cmd, cwd(), &io);
+    SetHandleInformation(proc, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(console, HANDLE_FLAG_INHERIT, 0);
+    if (!NT_SUCCESS(s)) return s;
+    CloseHandle(io.Thread);
+    CloseHandle(io.Process);
+    return s;
+}
+
 /* @list (@nlist handles): STARTUPINFOEX's handle list, the only handles
  * the child inherits (NULL: every inheritable one) */
 static BOOL create_process(const char *app, char *cmd, const char *dir, HANDLE std[3], BOOL inherit,
@@ -1025,7 +1082,6 @@ static BOOL create_process(const char *app, char *cmd, const char *dir, HANDLE s
     for (int i = 0; i < 3; i++) io.StdHandle[i] = std[i];
     io.Flags = (inherit ? 1 : 0) | ((flags & (DETACHED_PROCESS | CREATE_NO_WINDOW)) ? 2 : 0) |
                ((flags & CREATE_SUSPENDED) ? 4 : 0);
-    if ((flags & CREATE_NEW_CONSOLE) && !(flags & DETACHED_PROCESS)) io.Flags |= 8;
     if (list) {
         if (!inherit) { zfree(envb); zfree(batch); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         io.Flags |= 16;
@@ -1036,7 +1092,24 @@ static BOOL create_process(const char *app, char *cmd, const char *dir, HANDLE s
     io.Environment = envb;
     io.EnvironmentSize = env_len;
     if (rt && rt_len) { io.RuntimeData = rt; io.RuntimeDataSize = rt_len; }
-    NTSTATUS s = NtNovaCreateProcess(image, cmd ? cmd : image, dir ? cwdbuf : cwd(), &io);
+    HANDLE own = 0;                                        /* a console program's new console */
+    NTSTATUS s = 0;
+    if ((flags & CREATE_NEW_CONSOLE) && !(flags & (DETACHED_PROCESS | CREATE_NO_WINDOW)) && !pseudo && console_image(image)) {
+        s = NtNovaConsole(0, CON_PSEUDO_CREATE, &own, 80 | 25 << 16, 0);
+        io.PseudoConsole = own;
+    }
+    if (NT_SUCCESS(s)) s = NtNovaCreateProcess(image, cmd ? cmd : image, dir ? cwdbuf : cwd(), &io);
+    if (own) {
+        if (NT_SUCCESS(s)) {
+            s = show_console(own, io.Process, image);
+            if (!NT_SUCCESS(s)) {
+                TerminateProcess(io.Process, 1);
+                CloseHandle(io.Thread);
+                CloseHandle(io.Process);
+            }
+        }
+        CloseHandle(own);
+    }
     zfree(envb);
     zfree(batch);
     if (!NT_SUCCESS(s)) return fail_status(s);

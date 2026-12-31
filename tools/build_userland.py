@@ -327,7 +327,7 @@ def compile_many(srcs, odir, prefix, flags, headers=(), compiler='clang'):
     from concurrent.futures import ThreadPoolExecutor
     newest_h = max([os.stat(h).st_mtime for h in headers] or [0])
     objs = [os.path.join(odir, prefix + os.path.splitext(os.path.basename(s))[0] + '.obj') for s in srcs]
-    jobs = [(s, o) for s, o in zip(srcs, objs)
+    jobs = [(s, o) for s, o in dict.fromkeys(zip(srcs, objs))  # (a source listed twice is compiled once)
             if not (os.path.exists(o) and os.stat(o).st_mtime > max(os.stat(s).st_mtime, newest_h))]
     def one(job):
         with SLOTS:
@@ -338,6 +338,14 @@ def compile_many(srcs, odir, prefix, flags, headers=(), compiler='clang'):
     if errors:
         fail('\n'.join(errors[:4]))
     return objs
+
+def program_sources(name, prog):
+    """the files program NAME.json's "sources" name.  Their objects are
+    named after the file alone, so no two may share a name"""
+    srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(os.path.dirname(HERE), g), recursive=True))]
+    if len({os.path.splitext(os.path.basename(s))[0] for s in srcs}) < len(srcs):
+        raise SystemExit(f'{name}: two of its sources have the same file name')
+    return srcs
 
 def defined_names(objs):
     r = subprocess.run([llvm_tool('llvm-nm'), '--defined-only', '--extern-only'] + objs, capture_output=True, text=True)
@@ -542,8 +550,7 @@ def build_pass(arch, all_tasks):
                 [f for h in prog.get('force_include', []) for f in ('-include', os.path.join(top, h))] + \
                 prog.get('cflags', [])
             run(['clang++'] + flags + ['-c', os.path.join(progdir, src), '-o', obj])
-            srcs = [f for g in prog.get('sources', [])  # (a vendored library beside it)
-                    for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
+            srcs = program_sources(name, prog)    # (a vendored library beside it)
             if srcs:
                 objs += compile_many(srcs, odir, f'prog_{name}_', flags, compiler='clang++')
         elif src.endswith('.cpp'):                # C++ (exceptions, RTTI): vcruntime140
@@ -552,8 +559,10 @@ def build_pass(arch, all_tasks):
         else:                                     # C (with a vendored C library's files, if any)
             top = os.path.dirname(HERE)
             inc = [f for d in prog.get('include', []) for f in ('-I', os.path.join(top, d))]
+            if prog.get('mbedtls'):               # (on the Mbed TLS that secur32 is built with)
+                inc += HOOKS['secur32'].MB_FLAGS
             cc(os.path.join(progdir, src), obj, inc)
-            srcs = [f for g in prog.get('sources', []) for f in sorted(glob.glob(os.path.join(top, g), recursive=True))]
+            srcs = program_sources(name, prog)
             if srcs:
                 headers = [h for d in {os.path.dirname(f) for f in srcs} for h in glob.glob(os.path.join(d, '*.h'))]
                 objs += compile_many(srcs, odir, f'prog_{name}_', cflags() + inc, headers)
@@ -566,6 +575,8 @@ def build_pass(arch, all_tasks):
     def link_prog(src, name, prog):
         exe = os.path.join(odir, f'{name}.exe')
         objs, res = compiled[name]
+        if prog.get('mbedtls'):                   # (made for secur32, which it links: the linker takes what it calls)
+            objs = objs + HOOKS['secur32'].objs(me, odir)
         stl = ((XAML.program_link(prog, xamlobjs) if prog.get('xaml') else []) + stlobjs + [tlregdtr] + [os.path.join(odir, l + '.lib') for l in stl_libs]) \
             if src.endswith('.cpp') and prog.get('msstl') else []
         libs = PROGRAM_LIBS + [l for l in prog.get('libs', []) if l not in PROGRAM_LIBS]

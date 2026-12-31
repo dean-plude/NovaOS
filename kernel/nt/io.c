@@ -37,6 +37,7 @@ bool um_stopping(void);                                         /* um.c: the cal
 static void async_completed(NT_IRP *irp);
 
 #define NAME_MAX_  128
+#define PATH_MAX_  (4 * NAME_MAX_)              /* a name with what follows it */
 #define MAX_DRIVERS 32
 
 /* IRP.Flags */
@@ -132,10 +133,11 @@ static NtName *find_name(const char *name, bool link)
     return NULL;
 }
 
-/* The device @path names (g_lock held); *@rest what follows its name */
-static NT_DEVICE_OBJECT *resolve(const char *path, const char **rest)
+/* The device @path names (g_lock held); @rest (PATH_MAX_, or NULL): what
+ * follows its name, copied, since a link's is put together here */
+static NT_DEVICE_OBJECT *resolve(const char *path, char *rest)
 {
-    char tmp[2 * NAME_MAX_];
+    char tmp[PATH_MAX_];
     if (!after(path, "\\Device\\")) {                      /* a link: <name>[\...] */
         const char *g = after(path, "Global\\");             /* (\\.\Global\X is the same name as \\.\X) */
         if (g) path = g;
@@ -160,7 +162,7 @@ static NT_DEVICE_OBJECT *resolve(const char *path, const char **rest)
         if (r && (!*r || *r == '\\') && len > blen) { best = n; blen = len; }
     }
     if (!best) return NULL;
-    if (rest) *rest = path + blen;
+    if (rest) ksnprintf(rest, PATH_MAX_, "%s", path + blen);
     return best->dev;
 }
 
@@ -808,9 +810,9 @@ static void release(NT_FILE_OBJECT *fo)
 }
 NTSTATUS NtIoOpen(const char *path, UINT32 access, UINT32 share, UINT32 disposition, UINT32 options, NT_FILE_OBJECT **out)
 {
-    const char *rest = "";
+    char rest[PATH_MAX_] = "";
     IrqState s = spin_lock_irqsave(&g_lock);
-    NT_DEVICE_OBJECT *d = nt_IoGetAttachedDevice(resolve(path, &rest));   /* (a PDO's name: its stack's top) */
+    NT_DEVICE_OBJECT *d = nt_IoGetAttachedDevice(resolve(path, rest));   /* (a PDO's name: its stack's top) */
     NtDriver *drv = d ? NtIoDriverOf(d->DriverObject) : NULL;
     NTSTATUS st = !d ? STATUS_OBJECT_NAME_NOT_FOUND : !drv || !drv->started ? ST_NO_SUCH_DEVICE :
                   drv->unload_pending || (((NtDevObjExt *)d->DeviceObjectExtension)->ExtensionFlags & DOE_DELETE_PENDING) ?
@@ -1429,11 +1431,11 @@ NT_API NTSTATUS nt_IoGetDeviceObjectPointer(NT_UNICODE_STRING *name, UINT32 acce
     char nm[2 * NAME_MAX_];
     if (!ascii(name, nm, sizeof(nm))) return NT_STATUS_OBJECT_NAME_INVALID;
     const char *path = link_name(nm);
-    const char *rest = NULL;
+    char rest[PATH_MAX_] = "";
     IrqState s = spin_lock_irqsave(&g_lock);
-    NT_DEVICE_OBJECT *d = resolve(path ? path : nm, &rest);
+    NT_DEVICE_OBJECT *d = resolve(path ? path : nm, rest);
     spin_unlock_irqrestore(&g_lock, s);
-    if (!d || (rest && *rest)) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!d || *rest) return STATUS_OBJECT_NAME_NOT_FOUND;
     NT_FILE_OBJECT *f = kzalloc(sizeof(*f));
     if (!f) return NT_STATUS_INSUFFICIENT_RESOURCES;
     f->Type = 5;

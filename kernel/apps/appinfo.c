@@ -74,7 +74,11 @@ static void letter_tile(const AppInfo *a, int x, int y, int s)
 
 void AppDrawIcon(AppId id, int x, int y, int s)
 {
-    if (IconDraw(IconSetApp(id), x, y, s)) return;     /* the chosen icon set's (iconset.c) */
+    if (!IconDraw(IconSetApp(id), x, y, s)) AppDrawBuiltinIcon(id, x, y, s);   /* the chosen icon set's (iconset.c) */
+}
+
+void AppDrawBuiltinIcon(AppId id, int x, int y, int s)
+{
     GdiColor w = GDI_WHITE;
     switch (id) {
     case APP_TERMINAL: {

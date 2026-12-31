@@ -164,6 +164,8 @@ static DWORD token_dword(int c, DWORD d) { (void)c; return d; }
 static DWORD GetLastError(void) { return ERROR_FILE_NOT_FOUND; }
 static int CloseHandle(HANDLE h) { (void)h; return 1; }
 static NTSTATUS NtNovaAccount(int op, HANDLE h, void *a, void *b, void *c, void *d) { (void)op;(void)h;(void)a;(void)b;(void)c;(void)d;return 0; }
+static WCHAR settings[64];
+static BOOL open_settings(LPCWSTR uri) { wcscpy(settings, uri); return !fail; }
 static void TerminateProcess(HANDLE p, int s) { (void)p;(void)s; }
 static void ResumeThread(HANDLE h) { (void)h; }
 static BOOL CreateProcessW(void *app, WCHAR *cmd, void *a, void *b, int inherit, int flags,
@@ -191,7 +193,10 @@ int main(void) {
     WCHAR big[2200]; wmemset(big, L'a', 2199); big[2199] = 0;
     wmemcpy(big, L"https://", 8);
     assert(execute(0, big, 0, 0, 0) == 31 && creates == before);
+    assert(execute(0, L"ms-settings:display", 0, 0, 0) == 0 && creates == before);
+    assert(!wcscmp(settings, L"ms-settings:display"));
     fail = 1;
+    assert(execute(0, L"ms-settings:display", 0, 0, 0) == 5 && creates == before);
     assert(execute(0, L"https://example.org/", 0, 0, 0) == 2);
     puts("Firefox/default/fallback/quoted HTML/missing/oversize/launch failures pass");
 }

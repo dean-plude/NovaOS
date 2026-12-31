@@ -15,10 +15,10 @@
  *     at its word.
  *   - networks: Windows' own list, HKLM\SOFTWARE\Microsoft\Windows NT\
  *     CurrentVersion\NetworkList\Profiles\{GUID} (ProfileName,
- *     Description, Category), which the kernel's firewall keeps
- *     (kernel/net/firewall.c): a network is known by its gateway's MAC, a
- *     new one is Public.  The one the adapter is on now is the kernel's
- *     (NtNovaSockCtl op 23, NOVAFWC_NETWORK_GET).
+ *     Description, Category), which the firewall service keeps
+ *     (mpssvc.exe): a network is known by its gateway's MAC, a new one is
+ *     Public.  Which one the adapter is on now, the service says
+ *     (NOVAFWC_NETWORK_GET, userland/firewall/fwask.h).
  *   - the connection: the adapter, by the GUID iphlpapi names it with
  *     ({4E4F5641-0000-4000-8000-<MAC>}), as its connection and adapter id.
  *
@@ -49,7 +49,7 @@
 #include <oleauto.h>
 #include <netlistmgr.h>
 #include <winternl.h>
-#include "../include/novafw.h"
+#include "../firewall/fwask.h"
 
 #define NLMAPI __declspec(dllexport)
 #ifndef offsetof
@@ -158,7 +158,7 @@ static void snapshot(Snap *s)
     memset(&cur, 0, sizeof(cur));
     GUID cur_id;
     BOOL have_cur = FALSE;
-    if (NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_NETWORK_GET, &cur) == 0 && cur.connected && cur.guid[0]) {
+    if (FirewallAsk(NOVAFWC_NETWORK_GET, &cur, NULL) == 0 && cur.connected && cur.guid[0]) {
         WCHAR w[40];
         int i = 0;
         for (; cur.guid[i] && i < 39; i++) w[i] = (WCHAR)(unsigned char)cur.guid[i];
@@ -399,7 +399,7 @@ static HRESULT STDMETHODCALLTYPE net_set_category(INetwork *t, NLM_NETWORK_CATEG
         NovaFwNetwork n;
         memset(&n, 0, sizeof(n));
         n.category = (int)cat;
-        UINT32 r = (UINT32)(ULONG_PTR)NtNovaSockCtl(0, NOVAFW_FW, NOVAFWC_NETWORK_SET, &n);
+        UINT32 r = FirewallAsk(NOVAFWC_NETWORK_SET, &n, NULL);
         if (r == 0) return S_OK;
         if (r == NOVAWFP_E_ACCESS_DENIED) return E_ACCESSDENIED;
         /* (it went away meanwhile: write the registry as for any network) */

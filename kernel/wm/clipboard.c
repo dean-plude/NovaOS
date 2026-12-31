@@ -184,26 +184,4 @@ UINT64 ClipOwner(void)    { return g_owner; }
 /* -----------------------------------------------------------------------
  * The built-in apps
  * ----------------------------------------------------------------------- */
-void ClipSetText(const char *utf8, UINT32 len)
-{
-    UINT32 bytes = u8_to_w((const UINT8 *)utf8, len, NULL, 0);
-    UINT8 *w = kmalloc(bytes);
-    if (!w) return;
-    u8_to_w((const UINT8 *)utf8, len, w, bytes);
-    ClipEmpty(0);
-    ClipPut(CLIP_CF_UNICODETEXT, NULL, w, bytes);
-}
 
-char *ClipGetText(UINT32 *len)
-{
-    int need = ClipGet(CLIP_CF_TEXT, NULL, NULL, 0);
-    if (need <= 0) return NULL;
-    char *s = kmalloc((UINT32)need + 1);
-    if (!s) return NULL;
-    int got = ClipGet(CLIP_CF_TEXT, NULL, (UINT8 *)s, (UINT32)need);
-    if (got > need) got = need;
-    s[got > 0 ? got : 0] = 0;
-    UINT32 n = (UINT32)strlen(s);
-    if (len) *len = n;
-    return s;
-}

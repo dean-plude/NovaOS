@@ -264,8 +264,6 @@ static void timer_start(void)
     apic_timer_arm(rdtsc() + g_tsc_per_tick);
 }
 
-bool apic_timer_tsc_deadline(void) { return g_tsc_deadline; }
-
 /* -----------------------------------------------------------------------
  * apic_init
  * ----------------------------------------------------------------------- */
@@ -388,10 +386,6 @@ void apic_eoi(void)
 /* -----------------------------------------------------------------------
  * apic_timer_current
  * ----------------------------------------------------------------------- */
-uint32_t apic_timer_current(void)
-{
-    return lapic_read(LAPIC_TIMER_CURR);
-}
 
 /* -----------------------------------------------------------------------
  * apic_id — return this CPU's APIC ID

@@ -9,25 +9,13 @@
  * a pending rename, carried out by the boot loader and the new kernel
  * rather than by the session that downloaded it.
  *
- * 1. Check: the update channel (a URL, HKLM\SOFTWARE\NovaOS\Update
- *    "Channel"; the GitHub release's novaos-update.txt by default) is a
- *    small text file naming the newest version and its files:
- *
- *        NovaOS update 1
- *        version 0.1.1
- *        kernel kernel.elf 41234567 <SHA-256 in hex>
- *        loader bootx64.efi 77455 <SHA-256 in hex>
- *        notes One line about the release
- *        signature ed25519 <public key> <signature of the lines above>
- *
- *    (file names are relative to the channel's URL, or full URLs;
- *    tools/mkupdate.py writes it).  With a key built in (update_key.h),
- *    only a channel signed with it is used.
- * 2. Install: the files are downloaded, their sizes and SHA-256 checked,
- *    and the kernel's stamped version must be the one the channel names.
- *    They are written to the ESP as \EFI\NOVA\kernel.new and bootx64.new,
- *    read back, and then \EFI\NOVA\update.pnd ("pending") marks the
- *    update as ready.  Nothing the running system uses has changed yet.
+ * 1. The update service (userland/programs/novaupdate.c) reads the update
+ *    channel, checks its signature and downloads the two files it names.
+ * 2. Stage (UpdateStage): each file's SHA-256 must be the channel's, and
+ *    the kernel's stamped version the one the channel names.  They are
+ *    written to the ESP as \EFI\NOVA\kernel.new and bootx64.new, read
+ *    back, and then \EFI\NOVA\update.pnd ("pending") marks the update as
+ *    ready.  Nothing the running system uses has changed yet.
  * 3. Restart: the boot loader sees the mark, turns it into update.try
  *    ("trying") and starts kernel.new once.
  * 4. The new kernel reaches the desktop (its loop answering, and an
@@ -55,28 +43,6 @@
 #include "../ke/version.h"
 
 #define UPDATE_KEY             "Machine\\SOFTWARE\\NovaOS\\Update"
-#define UPDATE_DEFAULT_CHANNEL "https://github.com/dean-plude/NovaOS/releases/latest/download/novaos-update.txt"
-
-typedef enum {
-    UPDATE_IDLE,            /* not checked yet */
-    UPDATE_CHECKING,
-    UPDATE_CURRENT,         /* this is the newest version */
-    UPDATE_AVAILABLE,       /* a newer one: version, size, notes */
-    UPDATE_DOWNLOADING,     /* and checking and writing it (step, got) */
-    UPDATE_READY,           /* staged: restart to finish */
-    UPDATE_FAILED,          /* error */
-} UpdateState;
-
-typedef struct {
-    UpdateState state;
-    bool   busy;                          /* a check or an install is running */
-    char   version[NOVA_STAMP_VER_MAX];   /* the channel's version */
-    char   notes[160];
-    UINT64 size;                          /* bytes to download */
-    UINT64 got;                           /* downloaded so far */
-    char   step[96];                      /* what UPDATE_DOWNLOADING is doing */
-    char   error[192];
-} UpdateStatus;
 
 /* An update's first start that has not reached the desktop for this long
  * since its last step forward is restarted (and so rolled back) */
@@ -110,18 +76,13 @@ void UpdateBootDone(void);
  * "NovaOS was updated from 0.1.0 to 0.1.1." or why it was not */
 const char *UpdateBootNotice(void);
 
-/* The update channel's URL (the default when none is set) */
-void UpdateGetChannel(char *out, int cap);
-/* Set it (saved in the registry); NULL or "" goes back to the default */
-void UpdateSetChannel(const char *url);
-
-/* Ask the channel for the newest version; false if busy (or live) with
- * why in the status */
-bool UpdateCheck(void);
-/* Download and stage the newer version (checking first if need be);
- * false if busy, live or there is nothing newer */
-bool UpdateInstall(void);
-void UpdateGetStatus(UpdateStatus *out);
+/* Write the update whose files the service downloaded beside the running
+ * system (step 2; @loader may be NULL).  Takes as long as reading and
+ * writing them; false with why in @err */
+typedef struct { const char *path; UINT8 sha256[32]; } UpdateFile;     /* (@path on drive C:) */
+bool UpdateStage(const UpdateFile *kernel, const UpdateFile *loader, const char *version, char *err, int cap);
+/* The version that waits for the next restart, "" if none does */
+const char *UpdateReadyVersion(void);
 
 /* The EFI System Partition NovaOS started from, for recovery.c: mounted
  * with \EFI\NOVA's cluster in *@nova_dir and held by the caller alone

@@ -19,9 +19,6 @@
 
 #define PROBE_PAGE_1GB  (1024UL * 1024 * 1024)
 
-/* Kernel-only attribute flags a user caller may not request. */
-#define OBJ_USER_INVALID_ATTRIBUTES  (OBJ_KERNEL_HANDLE | OBJ_PERMANENT)
-
 /* -----------------------------------------------------------------------
  * Range + page-table checks
  * ----------------------------------------------------------------------- */
@@ -100,7 +97,6 @@ NTSTATUS ProbeForWrite(void *addr, size_t len, UINT32 align)
  * an access violation.
  * ----------------------------------------------------------------------- */
 extern int  uaccess_copy(void *dst, const void *src, size_t len);
-extern int  uaccess_zero(void *dst, size_t len);
 extern char uaccess_begin[], uaccess_end[], uaccess_fault[];
 
 bool UserCopyFixup(InterruptFrame *f)
@@ -191,21 +187,6 @@ NTSTATUS CopyToUser(void *udst, const void *ksrc, size_t len)
     return s;
 }
 
-NTSTATUS CopyUserToUser(void *udst, const void *usrc, size_t len)
-{
-    NTSTATUS s = probe(usrc, len, 1, false);
-    if (NT_SUCCESS(s)) s = probe(udst, len, 1, true);
-    if (NT_SUCCESS(s) && len && uaccess_copy(udst, usrc, len)) s = STATUS_ACCESS_VIOLATION;
-    return s;
-}
-
-NTSTATUS ZeroUser(void *udst, size_t len)
-{
-    NTSTATUS s = probe(udst, len, 1, true);
-    if (NT_SUCCESS(s) && len && uaccess_zero(udst, len)) s = STATUS_ACCESS_VIOLATION;
-    return s;
-}
-
 /* Strings are copied a page at a time, since their length is unknown
  * until the terminator is found. */
 NTSTATUS CopyStringFromUser(char *kdst, size_t cap, const char *usrc)
@@ -228,102 +209,4 @@ NTSTATUS CopyStringFromUser(char *kdst, size_t cap, const char *usrc)
     }
     kdst[n] = '\0';
     return s;
-}
-
-NTSTATUS ProbeUserWideStringLength(const WCHAR *usrc, UINT32 max_chars,
-                                   UINT32 *len_out)
-{
-    if (!len_out) return STATUS_INVALID_PARAMETER;
-    if ((UINT64)(uintptr_t)usrc & (sizeof(WCHAR) - 1))
-        return STATUS_DATATYPE_MISALIGNMENT;
-
-    WCHAR buf[256];
-    for (UINT32 i = 0; i <= max_chars;) {
-        UINT64 a = (UINT64)(uintptr_t)(usrc + i);
-        UINT32 chunk = (UINT32)((PAGE_SIZE - (a & (PAGE_SIZE - 1))) / sizeof(WCHAR));
-        if (chunk > 256) chunk = 256;
-        if (chunk > max_chars + 1 - i) chunk = max_chars + 1 - i;
-        NTSTATUS ps = probe(usrc + i, chunk * sizeof(WCHAR), 1, false);
-        if (!NT_SUCCESS(ps)) return ps;
-        if (uaccess_copy(buf, usrc + i, chunk * sizeof(WCHAR))) return STATUS_ACCESS_VIOLATION;
-        for (UINT32 k = 0; k < chunk; k++)
-            if (!buf[k]) { *len_out = i + k; return STATUS_SUCCESS; }
-        i += chunk;
-    }
-    return STATUS_INVALID_PARAMETER;                    /* no NUL within max_chars */
-}
-
-/* -----------------------------------------------------------------------
- * Structure capture
- * ----------------------------------------------------------------------- */
-
-NTSTATUS CaptureUnicodeString(const void *user_us, UNICODE_STRING *out)
-{
-    if (!out) return STATUS_INVALID_PARAMETER;
-    out->Length = out->MaximumLength = 0;
-    out->Buffer = NULL;
-
-    UNICODE_STRING us;
-    NTSTATUS s = CopyFromUser(&us, user_us, sizeof(us));
-    if (!NT_SUCCESS(s)) return s;
-
-    if ((us.Length & 1) || us.Length > us.MaximumLength)
-        return STATUS_INVALID_PARAMETER;
-
-    /* Always allocate room for a terminator so consumers that scan for
-     * NUL (including io.c's ASCII-in-Buffer convention) stay in bounds. */
-    size_t alloc = (size_t)us.Length + sizeof(WCHAR);
-    WCHAR *buf = kmalloc(alloc);
-    if (!buf) return STATUS_NO_MEMORY;
-
-    if (us.Length) {
-        s = CopyFromUser(buf, us.Buffer, us.Length);
-        if (!NT_SUCCESS(s)) { kfree(buf); return s; }
-    }
-    buf[us.Length / sizeof(WCHAR)] = 0;
-
-    out->Buffer        = buf;
-    out->Length        = us.Length;
-    out->MaximumLength = (USHORT)alloc;
-    return STATUS_SUCCESS;
-}
-
-void ReleaseCapturedUnicodeString(UNICODE_STRING *us)
-{
-    if (!us) return;
-    kfree(us->Buffer);
-    us->Buffer = NULL;
-    us->Length = us->MaximumLength = 0;
-}
-
-NTSTATUS CaptureObjectAttributes(const void *user_oa,
-                                 CAPTURED_OBJECT_ATTRIBUTES *out)
-{
-    if (!out) return STATUS_INVALID_PARAMETER;
-    memset(out, 0, sizeof(*out));
-
-    OBJECT_ATTRIBUTES oa;
-    NTSTATUS s = CopyFromUser(&oa, user_oa, sizeof(oa));
-    if (!NT_SUCCESS(s)) return s;
-
-    if (oa.ObjectName) {
-        s = CaptureUnicodeString(oa.ObjectName, &out->Name);
-        if (!NT_SUCCESS(s)) return s;
-    }
-
-    out->Attributes.Length        = sizeof(OBJECT_ATTRIBUTES);
-    out->Attributes.RootDirectory = oa.RootDirectory;
-    out->Attributes.ObjectName    = oa.ObjectName ? &out->Name : NULL;
-    out->Attributes.Attributes    = oa.Attributes & OBJ_VALID_ATTRIBUTES
-                                    & ~OBJ_USER_INVALID_ATTRIBUTES;
-    /* SecurityDescriptor / SecurityQualityOfService are not honoured yet;
-     * drop the user pointers rather than pass them on. */
-    return STATUS_SUCCESS;
-}
-
-void ReleaseCapturedObjectAttributes(CAPTURED_OBJECT_ATTRIBUTES *coa)
-{
-    if (!coa) return;
-    ReleaseCapturedUnicodeString(&coa->Name);
-    coa->Attributes.ObjectName = NULL;
 }

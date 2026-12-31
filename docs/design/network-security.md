@@ -14,10 +14,13 @@ see the same thing.
 ```
  programs        fwpuclnt.dll (FwpmEngineOpen0, FwpmFilterAdd0 ...)
                  hnetcfg.dll  (INetFwPolicy2, INetFwRules, INetFwRule3)
-                 netsh advfirewall, Settings > Firewall
-                         |  NtNovaSockCtl op 22 (WFP) / op 23 (firewall)
+                 netprofm.dll, netsh advfirewall, Settings > Firewall
+                         |  the pipe MpsSvc (userland/firewall/fwask.h)
+ service         mpssvc.exe  the firewall: profiles, rules, networks
+                         |  NtNovaSockCtl op 23: the filters in force
+                         |  (fwpuclnt.dll comes here directly: op 22)
  kernel          kernel/net/wfp.c       the engine: layers, sublayers, filters
-                 kernel/net/firewall.c  the firewall: profiles, rules, networks
+                 kernel/net/firewall.c  the firewall's sublayer, from those filters
                          |  classify
  network stack   kernel/net/sock.c      ALE connect / listen / recv-accept
                  lwIP hooks             inbound transport (LWIP_HOOK_IP4/6_INPUT)
@@ -27,8 +30,12 @@ see the same thing.
 On Windows the engine is split between the Base Filtering Engine service
 (user mode, which `fwpuclnt.dll` reaches by RPC) and the kernel's
 `netio.sys`.  NovaOS keeps both halves in the kernel beside lwIP, and
-`fwpuclnt.dll` and `hnetcfg.dll` reach it through one system call
-(`userland/include/novafw.h` is the request layout).
+`fwpuclnt.dll` reaches it through one system call.  The firewall is a
+service, as on Windows (MpsSvc): it gives the engine the rules in force on
+the network the PC is on as one list of filters, and the engine keeps the
+last list while the service is away.  Until the first one comes, inbound
+connections are blocked and outbound ones allowed
+(`userland/include/novafw.h` has both layouts).
 
 ## The engine (kernel/net/wfp.c)
 
@@ -66,7 +73,7 @@ On Windows the engine is split between the Base Filtering Engine service
   filter is there.  The kernel's own lwIP sockets (DHCP, DHCPv6, DNS) are
   not filtered.
 
-## The firewall (kernel/net/firewall.c)
+## The firewall (userland/programs/mpssvc.c)
 
 - **Profiles:** Domain, Private and Public, each with
   `EnableFirewall`, `DefaultInboundAction` (block),
@@ -80,10 +87,11 @@ On Windows the engine is split between the Base Filtering Engine service
   local and remote ports (lists and ranges), local and remote addresses
   (lists, ranges, `LocalSubnet`, `DefaultGateway`), the program, the
   service, profiles, group and edge traversal.  A rule written there by
-  hand or by a script is read at boot.
+  hand or by a script is read when the service starts, at boot.
 - **Decision:** loopback is never filtered.  Inbound: block-all, then any
   matching block rule, then any matching allow rule, then the profile's
-  default; outbound the same without block-all.
+  default; outbound the same without block-all.  The service puts the
+  block rules first in its list, so the first filter that matches decides.
 - **Networks:** the network list is Windows' `NetworkList` keys
   (`Profiles\{guid}` with `ProfileName` and `Category`, and
   `Signatures\Unmanaged\<gateway MAC>`).  A network is known by its

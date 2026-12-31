@@ -10,7 +10,7 @@
 # Steam's SDL window holds Chromium's), clipped to that child window;
 # the window follows its host and parent as they move, hide and show, and
 # SetParent(NULL) lets it go.  64- and 32-bit.
-DOC = '`xpwin` (windows of different processes: SetParent, SetWindowPos, ShowWindow and messages across processes, GetDC on another process\'s window; 64- and 32-bit)'
+DOC = '`xpwin` (windows of different processes: FindWindow, SetForegroundWindow, SetParent, SetWindowPos, ShowWindow and messages across processes, GetDC on another process\'s window; 64- and 32-bit)'
 TESTS = [
     Test('xpwin x64', 'xpwin', [r'xpwin: \d+ passed, 0 failed \(64-bit\)'], timeout=240),
     Test('xpwin x86', r'C:\Programs\x86\xpwin.exe', [r'xpwin: \d+ passed, 0 failed \(32-bit\)'], timeout=240),

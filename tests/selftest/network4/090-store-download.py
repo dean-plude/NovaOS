@@ -1,4 +1,4 @@
-# The App Store downloading as from a real site (kernel/apps/store.c) against
+# The App Store downloading as from a real site (userland/programs/novastore.c) against
 # tools/h2server.js: its certificate trusted (certutil), the catalog taken
 # from https://10.0.2.2:18443/store/catalog.json, and "Store Download Test"
 # fetched: a redirect to a signed address of ~1,000 characters, as GitHub's
@@ -23,7 +23,7 @@ CATALOG = 'https://10.0.2.2:18443/store/catalog.json'
 RECORD = r'HKLM\SOFTWARE\NovaOS\WinGet\Packages\Store.StoreDownloadTest'
 TESTS = [
     Test('store trust', 'wget http://10.0.2.2:18080/store/ca.pem', [r'Saved \d+ bytes']),
-    Test('store certutil', r'certutil -addstore root C:\Downloads\ca.pem', [r'completed successfully'], builtin=True),
+    Test('store certutil', r'sudo certutil -addstore root C:\Downloads\ca.pem', [r'completed successfully'], builtin=True),
     Test('store catalog', rf'cmd /c "echo {CATALOG}> C:\Windows\AppStore\catalog-url.txt"', elevated=True),
     Test('store refresh', 'store refresh', [r'Refreshing catalog'], builtin=True),
     Test('store download', 'store install Store Download Test', [r'Downloaded 6\.0 MB'], store='Store Download Test',

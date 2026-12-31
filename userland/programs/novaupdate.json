@@ -1,0 +1,6 @@
+{
+  "system": true,
+  "sources": ["third_party/monocypher/monocypher.c", "third_party/monocypher/monocypher-ed25519.c"],
+  "include": ["third_party/monocypher"],
+  "libs": ["winhttp", "advapi32"]
+}

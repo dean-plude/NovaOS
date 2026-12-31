@@ -22,7 +22,7 @@ def _wait(nova, pattern, after, timeout=40):
 
 def _kill(nova, exe, *then):
     at = len(open(nova.serial_path, 'rb').read())
-    nova.qmp.type(f'taskkill /im {exe}\n')
+    nova.run(f'sudo taskkill /f /im {exe}', 30)     # (they run as the system)
     for pattern in then:
         _wait(nova, pattern, at)
     time.sleep(1)

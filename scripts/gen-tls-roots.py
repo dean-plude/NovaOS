@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Regenerate kernel/net/tls_roots.c - NovaOS's built-in root certificate
+"""Regenerate userland/certs/roots.c - NovaOS's built-in root certificate
 store - from a PEM bundle of trusted CAs.
 
     scripts/gen-tls-roots.py [bundle.pem]
 
 Default: Mozilla's CA list as shipped by the Debian/Ubuntu ca-certificates
 package (/usr/share/ca-certificates/mozilla/*.crt).  Each certificate is
-embedded as DER; the kernel parses them with Mbed TLS at start-up.
+kept as DER; the build writes them to C:\\Windows\\System32\\ca-bundle.der
+(tools/build_netsurf.py), which programs read.
 """
 import base64, glob, os, re, subprocess, sys
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-out = os.path.join(root, 'kernel', 'net', 'tls_roots.c')
+out = os.path.join(root, 'userland', 'certs', 'roots.c')
 
 if len(sys.argv) > 1:
     pem = open(sys.argv[1]).read()
@@ -31,17 +32,17 @@ ders = [base64.b64decode(''.join(b.split())) for b in blocks]
 
 lines = [
     '/*',
-    ' * tls_roots.c — built-in trusted root certificates (GENERATED, do not edit)',
+    ' * roots.c — built-in trusted root certificates (GENERATED, do not edit)',
     ' *',
     f' * Source: {source} ({len(ders)} roots).',
     ' * Regenerate with scripts/gen-tls-roots.py.',
     ' */',
     '',
-    '#include "tls.h"',
+    'typedef struct { const unsigned char *der; unsigned int len; } TlsRootDer;',
     '',
 ]
 for i, der in enumerate(ders):
-    lines.append(f'static const UINT8 ROOT{i}[{len(der)}] = {{')
+    lines.append(f'static const unsigned char ROOT{i}[{len(der)}] = {{')
     for j in range(0, len(der), 16):
         lines.append('    ' + ', '.join(f'0x{b:02X}' for b in der[j:j + 16]) + ',')
     lines.append('};')

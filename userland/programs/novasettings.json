@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "sources": ["userland/programs/novasettings/*.c", "userland/programs/novaupdate/ask.c", "userland/firewall/fwask.c", "userland/programs/welcome/system.c", "kernel/wm/themes.c"],
+  "libs": ["novaui", "netapi32", "bthprops", "ws2_32"]
+}

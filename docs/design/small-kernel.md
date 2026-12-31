@@ -27,7 +27,7 @@ is from the objects' symbol tables.
 | Window manager and compositor | `kernel/wm/wm.c`, `wm.h` | 1,884 | 31 KiB | the shell, `um_gui.c`, the apps | leaves last of the desktop |
 | Drawing: shapes, glyphs, icons, PNG | `kernel/gdi/` | 14,816 | 238 KiB | the shell, the window manager, the apps | leaves with them |
 | The kernel half of `user32` | `kernel/um/um_gui.c` | 3,558 | 57 KiB | every GUI program | window list, input queues and rights stay; the rest leaves |
-| HTTP client, TLS, `.pfx` import | `kernel/net/http.c`, `tls*.c`, `pfx.c` | 12,547 | 183 KiB, and most of Mbed TLS | the App Store, the updater, the Terminal, Wi-Fi sign-in | leaves |
+| HTTP client (gone since), TLS, `.pfx` import | `kernel/net/http.c`, `tls*.c`, `pfx.c` | 12,547 | 183 KiB, and most of Mbed TLS | the App Store, the updater, the Terminal, Wi-Fi sign-in | leaves |
 | Wi-Fi sign-in (WPA, SAE, EAP) | `kernel/nt/wpa.c`, `sae.c`, `eap.c` | 1,223 | with `nt/` | `nt/wdi.c` | leaves |
 | Firewall rules and network list | `kernel/net/firewall.c` | 738 | 22 KiB | Settings, `netsh`, the filter engine | leaves |
 | Filter engine | `kernel/net/wfp.c` | 653 | 12 KiB | every new connection | stays |
@@ -42,7 +42,7 @@ is from the objects' symbol tables.
 | Windows driver host | `kernel/nt/` | 31,410 | 400 KiB | Windows' own `.sys` files | stays |
 | Controllers: PCI, USB hosts, disks, network, display | `kernel/drivers/`, `kernel/hal/` | 24,000 | 310 KiB, and uACPI | everything | stays |
 | Processes, handles, registry, files, pipes, security | `kernel/um/` | 23,903 | 412 KiB | every program | stays |
-| Scheduler, memory, interrupts, loader, objects | `kernel/ke/`, `mm/`, `arch/`, `ldr/`, `ob/`, `ps/`, `io/`, `cm/`, `se/` | 21,654 | 157 KiB | everything | stays |
+| Scheduler, memory, interrupts, loader, objects | `kernel/ke/`, `mm/`, `arch/`, `ldr/`, `ob/`, `ps/`, `io/`, `cm/`, `se/` | 21,654 | 157 KiB | everything | stays, but for what nothing uses (gone) |
 
 ## What stays, and why
 
@@ -181,28 +181,53 @@ connection point and takes 14,769 lines out.
    accounts' calls
 6. File Explorer
 7. The Terminal's network commands, each a program: `ping`, `nslookup` and
-   `ipconfig`, `curl` and `wget`, and the rest of `netsh`. `certutil`
-   waits for the Wi-Fi sign-in's certificates (stage 2)
-8. Settings, page by page behind the same frame
-9. App Store, on `winhttp`, which has TLS of its own outside the kernel
-10. Terminal, as the console host. The pseudo console it needs exists
-    (`CreatePseudoConsole`). `libvterm` stays in the kernel for the
+   `ipconfig`, `curl` and `wget`, and the rest of `netsh`
+8. Settings, with `novasys.h` for what a service of stage 2 will answer
+9. App Store, on `winhttp`, which has TLS of its own outside the kernel.
+   `store` in the Terminal is `store.exe`, which asks the open window
+10. The Terminal's other commands: `nova.exe` (`update`, `install`,
+    `devices`, `mem` and the like), `certutil.exe` and `tasklist.exe`.
+    What the kernel alone knows it gives as text (`um_report.c`), and
+    the certificates stay in it until the Wi-Fi sign-in moves (stage 2)
+11. Terminal, as the console host: `novaterminal.exe` on a pseudo console
+    (`novacon.h`), which `CreateProcess` opens too for a program that
+    asks for a console of its own. `libvterm` stays in the kernel for the
     consoles' cells until they move with it
 
 **Stage 2: the services.**
 
 1. `services.exe` stays, watches and restarts (done)
-2. The updater, and then the kernel's HTTP client, which has no callers
-   left once the App Store and the Terminal are out
-3. Wi-Fi sign-in, and then the kernel's TLS, which has no callers left.
-   Of Mbed TLS, what checks driver signatures stays
-4. Firewall rules and the network list, handing the filter engine its
-   filters
-5. Password checks and profiles
+2. The updater, as a service, `novaupdate.exe`: it reads the channel,
+   checks its signature and downloads the files. The kernel checks and
+   stages them, and keeps the first start's watching and rollback. With it
+   goes the kernel's HTTP client, which nothing else called (done)
+3. Wi-Fi sign-in, as a service, `wlansvc.exe`: SAE and 802.1X. The kernel
+   passes it the access point's frames and sends its answers
+   (`novasignin.h`); the 4-way handshake stays, as in Windows'
+   `nwifi.sys`, since the access point renews the keys whenever it wants.
+   With it go the kernel's TLS, its trusted roots and the certificate
+   stores, which `certutil.exe` and the service share. Of Mbed TLS, what
+   checks driver signatures and does the handshake stays (done)
+4. Firewall rules and the network list, as a service, `mpssvc.exe`, which
+   hands the filter engine the filters in force (`novafw.h`); the engine
+   keeps the last ones while the service is away (done)
+5. Password checks, changes to accounts, and profiles, as `lsass.exe`,
+   which the desktop starts before the sign-in screen and watches, since
+   the services wait for the first sign-in. The kernel asks it
+   (`novalsa.h`) and only reads accounts itself, for the tokens it makes.
+   With it goes Argon2 (done)
+
+6. What nothing uses: the first executive (its object manager, process
+   manager, registry, security monitor, I/O manager, sections, loader,
+   VFS and initial ramdisk), which programs never reached since
+   `kernel/um/` took over their system calls (done)
 
 **Stage 3: the desktop.**
 
-1. The sign-in and UAC screens
+1. The sign-in and UAC screens: `logonui.exe`, which the desktop starts as
+   the system and watches. The kernel keeps when one is wanted, who has
+   the keyboard meanwhile and what an answer does (`novalogon.h`), and its
+   window is in a layer over the others (`novalayer.h`) (done)
 2. The shell: wallpaper, icons, dock, Start, tray, Alt+Tab
 3. The compositor and window frames, and then `kernel/gdi/`
 
@@ -234,3 +259,14 @@ Lines under `kernel/`, from
 | `ping`, `nslookup` and `ipconfig`, as programs | 183,014 | 182,816 |
 | `curl` and `wget`, as programs | 182,816 | 182,578 |
 | `netsh interface` and `netsh wlan`, into `netsh.exe` | 182,578 | 182,253 |
+| Settings, with the update page it got meanwhile | 182,311 | 178,715 |
+| The App Store | 178,715 | 175,434 |
+| The Terminal's own commands, as programs | 175,434 | 175,170 |
+| The Terminal | 175,170 | 173,283 |
+| (Services run as the system) | 173,283 | 173,311 |
+| The updater, as a service, and the kernel's HTTP client | 173,311 | 171,917 |
+| Wi-Fi sign-in, as a service | 171,917 | 159,276 |
+| The firewall's rules, as a service | 159,276 | 158,499 |
+| Passwords and account changes, into `lsass.exe` | 158,499 | 158,309 |
+| What nothing used | 158,309 | 142,603 |
+| The sign-in screen and UAC's prompt, as `logonui.exe` | 142,603 | 142,410 |

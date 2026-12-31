@@ -17,6 +17,7 @@
 #include "../ke/smp.h"
 #include "../ke/syscall.h"
 #include "../ke/probe.h"
+#include "../ke/timezone.h"
 #include "../ke/printf.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -2694,7 +2695,6 @@ static UINT64 sys_terminate_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     um_exit_process((UINT32)a2);
 }
 
-extern long long nova_time(long long *t);         /* ke/mbedtls_platform.c: RTC as Unix time */
 static UINT64 g_tsc0, g_tsc_hz;
 
 UINT64 um_now_100ns(void)
@@ -3569,7 +3569,7 @@ static UINT64 sys_watch_dir(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 
 void um_syscall_init(void)
 {
-    g_boot_time = ((UINT64)nova_time(NULL) + UINT64_C(11644473600)) * 10000000ULL;
+    g_boot_time = ((UINT64)TzUnixNow() + UINT64_C(11644473600)) * 10000000ULL;
     g_boot_ticks = sched_ticks();
     g_tsc0 = rdtsc();
     RamfsSetClock(um_now_100ns);

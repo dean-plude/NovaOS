@@ -226,8 +226,8 @@ static bool g_slice_end[MAX_CPUS];
  * it would starve.  A thread that waited starts a new slice.) */
 
 /* Threads above this priority are "foreground" (programs, the kernel's
- * service threads); the idle threads and csrss run only when none of those
- * is ready.  (Not the foreground process: sched_set_foreground.) */
+ * service threads); the idle threads run only when none of those is
+ * ready.  (Not the foreground process: sched_set_foreground.) */
 #define BACKGROUND_PRIO 4
 
 /* The next thread to run: the first in the queue (the highest priority) */
@@ -447,21 +447,6 @@ static Thread *steal(int floor)
         if (t) return t;
     }
     return NULL;
-}
-
-/* True when a foreground thread other than the caller is waiting to run
- * on this CPU */
-bool sched_foreground_ready(void)
-{
-    RunQueue *rq = my_rq();
-    IrqState irq = spin_lock_irqsave(&rq->lock);
-    bool any = false;
-    if (rq->head) {
-        Thread *c = rq->head;
-        do { if (c->priority > BACKGROUND_PRIO) { any = true; break; } c = c->next; } while (c != rq->head);
-    }
-    spin_unlock_irqrestore(&rq->lock, irq);
-    return any;
 }
 
 /* -----------------------------------------------------------------------
@@ -793,8 +778,7 @@ static void switch_locked(RunQueue *rq)
     }
     /* A thread whose slice is over gives way to the next thread of its
      * priority or a higher one, not to one of lower priority (boosted, it
-     * runs on, as on NT) — but still to a background one (csrss gets its
-     * turn, as it always did).  A yield gives way to any. */
+     * runs on, as on NT) — but still to a background one.  A yield gives way to any. */
     Thread *top = rq->head;
     bool keep = slice_end && prev->state == THREAD_RUNNING && !prev->idle && top &&
                 top->priority > BACKGROUND_PRIO && top->priority < prev->priority;
@@ -967,7 +951,6 @@ static KSpinLock tick_lock = KSPINLOCK_INIT;
 static bool wake_sleepers(RunQueue *rq, uint64_t *soonest);
 void DesktopWatchdog(uint64_t now);
 void UmTimerTick(uint64_t ticks);
-
 
 /* Each CPU's timer is one-shot (apic.c): armed for its next tick on the
  * global 10 ms grid, or for its earliest TSC-deadline sleeper if that
@@ -1347,20 +1330,6 @@ static bool wake_sleepers(RunQueue *rq, uint64_t *soonest)
     return preempt;
 }
 
-void sched_block(void)
-{
-    IrqState irq = irq_save();
-    /* Still on a sleep list from an earlier timed sleep (woken early):
-     * leave it, or that CPU's tick would find this thread waiting and
-     * queue it there while a sched_unblock queued it here as well */
-    leave_sleepers(current_thread);
-    RunQueue *rq = my_rq();
-    spin_lock(&rq->lock);
-    current_thread->state = THREAD_WAITING;
-    switch_locked(rq);
-    irq_restore(irq);
-}
-
 /* Whether @t, woken in its CPU's queue (locked), should preempt the thread
  * running there: one of higher priority does (a boosted one, usually: an
  * event set, a message posted), and so does one of the same priority woken
@@ -1500,12 +1469,9 @@ bool sched_thread_gone(const Thread *t)
     return t->state == THREAD_DEAD && t->off_cpu;
 }
 
-void (*sched_thread_free_hook)(Thread *t);
-
 void sched_free_thread(Thread *t)
 {
     if (!sched_thread_gone(t) || t == current_thread) return;
-    if (sched_thread_free_hook) sched_thread_free_hook(t);
     if (t->kernel_stack) kernel_free_pages(t->kernel_stack, t->stack_size / PAGE_SIZE);
     kfree(t);
 }
@@ -1513,30 +1479,7 @@ void sched_free_thread(Thread *t)
 /* -----------------------------------------------------------------------
  * sched_enqueue_thread — public API for PS to enqueue pre-built threads
  * ----------------------------------------------------------------------- */
-void sched_enqueue_thread(Thread *t)
-{
-    sched_start_thread(t);
-}
 
 /* -----------------------------------------------------------------------
  * sched_dump
  * ----------------------------------------------------------------------- */
-void sched_dump(void)
-{
-    kprintf("[SCHED] Current: '%s' TID=%lu  ticks=%lu\n",
-            current_thread->name, current_thread->tid, tick_count);
-    for (uint32_t c = 0; c < g_cpu_count; c++) {
-        RunQueue *rq = &g_rq[c];
-        IrqState irq = spin_lock_irqsave(&rq->lock);
-        Thread *t = rq->head;
-        if (t) {
-            kprintf("[SCHED] CPU %u ready queue (%zu):\n", c, rq->count);
-            do {
-                kprintf("  TID=%lu '%s' state=%d prio=%u base=%u\n",
-                        t->tid, t->name, t->state, t->priority, t->base_priority);
-                t = t->next;
-            } while (t != rq->head);
-        }
-        spin_unlock_irqrestore(&rq->lock, irq);
-    }
-}

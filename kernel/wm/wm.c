@@ -603,8 +603,6 @@ WND *WmFindApp(int app)
 #define SESSION_SLOTS 8
 static struct { UINT32 rid; int active; } g_sess_focus[SESSION_SLOTS];   /* the focus each had when put away */
 
-UINT32 WmSession(void) { return g_session; }
-
 void WmSetSession(UINT32 rid)
 {
     if (!rid) return;
@@ -657,13 +655,6 @@ void WmCloseSession(UINT32 rid)
         if (g_used[i] && w->session == rid && !w->presents) WmDestroyWindow(w);   /* (programs' windows: UmEndSession) */
     }
     for (int i = 0; i < SESSION_SLOTS; i++) if (g_sess_focus[i].rid == rid) g_sess_focus[i].rid = 0;
-}
-
-int WmWindowCount(void)
-{
-    int n = 0;
-    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (g_used[i]) n++;
-    return n;
 }
 
 void WmSetDesktop(WmLayerFn background, WmLayerFn overlay)

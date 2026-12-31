@@ -105,4 +105,3 @@ static inline __attribute__((always_inline)) PKPCR KiGetCurrentKpcr(void)
 }
 
 void *KiGetCurrentThread(void);
-void KiSetCurrentThread(void *Thread);

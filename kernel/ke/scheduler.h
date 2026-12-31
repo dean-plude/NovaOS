@@ -102,18 +102,8 @@ typedef struct Thread {
     uint64_t        mm_period;
 
     /* Page table root (CR3 physical address) for this thread's process.
-     * 0 = kernel thread (no CR3 switch needed).
-     * Set before the first user-mode entry in PsUserThreadEntry. */
+     * 0 = kernel thread (no CR3 switch needed). */
     uint64_t        cr3;
-
-    /* Future: pointer to owning KPROCESS */
-    void           *process;
-
-    /* The ETHREAD this thread runs as (kernel/ps): the ETHREAD it is
-     * embedded in (PsCreateSystemThread), one Ps made for it on first use
-     * (PsGetCurrentThread), or NULL before that.  Never cast a Thread to
-     * an ETHREAD: most are not embedded in one. */
-    void           *ethread;
 
     /* User-mode threads (kernel/um): owning process and the state the
      * scheduler swaps for them.  NULL/0 for kernel threads. */
@@ -158,9 +148,7 @@ typedef struct Thread {
  *   16  bulk work: saving drive C: (writeback), ACPI (batteries, thermal
  *       zones, buttons; AML can run long), Setup copying NovaOS to a disk.
  * Every one blocks or sleeps when it has nothing to do (they never spin),
- * and gives way to any thread when it waits for a device (sched_yield).
- * Kernel threads at 8 or below are only boot-time tests, and csrss's
- * stub, which never runs. */
+ * and gives way to any thread when it waits for a device (sched_yield). */
 #define PRIO_SERVICE       16
 #define PRIO_DESKTOP       17
 #define PRIO_DEVICE_IO     18
@@ -256,8 +244,6 @@ void sched_start_thread(Thread *t);
 void sched_exit_current(void) __attribute__((noreturn));
 bool sched_thread_gone(const Thread *t);
 void sched_free_thread(Thread *t);
-/* Called by sched_free_thread before @t goes (Ps drops its ETHREAD) */
-extern void (*sched_thread_free_hook)(Thread *t);
 
 /*
  * Yield the current thread's remaining time slice voluntarily.
@@ -268,7 +254,6 @@ void sched_yield(void);
  * yield would let one run a whole time slice) */
 bool sched_yield_goes_lower(void);
 /* True when a foreground thread (priority above 4) is waiting to run. */
-bool sched_foreground_ready(void);
 /* Sleep until the next timer tick (10 ms): for threads waiting on something. */
 void sched_sleep_tick(void);
 /* Sleep until *flag is set (by a waker that then calls sched_unblock) or
@@ -326,12 +311,6 @@ uint64_t sched_ticks(void);
 Thread *sched_current(void);
 
 /*
- * Block the current thread (move to WAITING state).
- * Used by synchronization primitives.
- */
-void sched_block(void);
-
-/*
  * Unblock a thread (move from WAITING to READY state).  It preempts the
  * thread running on its CPU at once (through IPI_WAKE) if it has a higher
  * priority — or the same, when a timer woke it (sched_unblock_timer: the
@@ -369,15 +348,3 @@ void sched_resched_pending(void);
  * some CPU, or a switch was asked of this one */
 bool sched_work_waiting(void);
 
-/*
- * Print scheduler state to the debug console (for diagnostics).
- */
-void sched_dump(void);
-
-/*
- * Add a pre-initialized Thread to the scheduler's ready queue.
- * Used by PsCreateSystemThread to enqueue ETHREAD-embedded threads
- * that were set up directly (bypassing sched_create_thread).
- * The Thread must be fully initialized (tid, stack, context, etc.).
- */
-void sched_enqueue_thread(Thread *t);

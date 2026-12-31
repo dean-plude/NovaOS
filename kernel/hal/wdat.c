@@ -257,8 +257,6 @@ bool WdatStart(UINT32 seconds)
     return true;
 }
 
-bool WdatRunning(void) { return g_running; }
-
 void WdatReload(void)
 {
     if (g_running) run(A_RESET, 0);

@@ -136,7 +136,6 @@ typedef struct NetOp {
  * (op->ip too when it is IPv4): @family 4 or 6 for only that family, 0
  * for either (IPv6 first when the interface has a global IPv6 address) */
 NetOp *NetResolveEx(const char *host, int family);
-NetOp *NetResolve(const char *host);                 /* (family 0) */
 /* Send one ICMP (or ICMPv6) echo request with @len bytes of @data (ttl 0:
  * the usual one); done on the answer, an error about it or @timeout_ms. */
 NetOp *NetPing(const NetIp *ip, const void *data, UINT32 len, int ttl, UINT32 timeout_ms);

@@ -378,8 +378,6 @@ UmRegion  *um_region_add(UmProcess *p, UINT64 base, UINT64 size, UINT32 protect,
 UmRegion  *um_region_find(UmProcess *p, UINT64 va);
 void       um_region_remove(UmProcess *p, UmRegion *r);
 bool       um_commit(UmProcess *p, UINT64 va, UINT64 size, UINT32 protect);
-bool       um_map_image_page(UmProcess *p, UINT64 va, const void *content, UINT32 protect);
-bool       um_is_guard(UmProcess *p, UINT64 va);            /* a PAGE_GUARD page */
 void       um_decommit(UmProcess *p, UINT64 va, UINT64 size);
 bool       um_is_committed(UmProcess *p, UINT64 va);
 UINT32     um_page_protect(UmProcess *p, UINT64 va);       /* PAGE_* now, 0 if not committed */
@@ -523,7 +521,6 @@ UINT32     um_pipe_create(const char *path, UINT32 access, UINT32 disposition, U
                           UINT32 type, UINT32 read_mode, UINT32 completion, UINT32 max_inst,
                           UINT32 in_quota, UINT32 out_quota, UmObject **out, bool *rd, bool *wr);
 UINT32     um_pipe_open(const char *path, UINT32 access, UINT32 options, UmObject **out, bool *rd, bool *wr);
-bool       um_pipe_anonymous(UmObject **rd_end, UmObject **wr_end);
 UINT32     um_pipe_device(const char *path, UINT32 options, UmObject **srv, UmObject **client);   /* a stream the kernel feeds */
 bool       um_pipe_feed(UmObject *srv, const void *data, UINT32 len, UINT32 max);
 void       um_pipe_device_flush(UmObject *client);
@@ -559,8 +556,6 @@ UINT32     um_pipe_fsctl(UmObject *o, UINT64 event, UINT64 iosb, UINT32 code,
 UINT32     um_pipe_query(UmObject *o, UINT32 cls, UINT8 *buf, UINT32 cap, UINT32 *len);
 UINT32     um_pipe_set_mode(UmObject *o, UINT32 read_mode, UINT32 completion);
 UINT32     um_pipe_cancel(UmObject *o, UINT64 iosb);
-bool       um_pipe_is_async(UmObject *o);
-UINT32     um_pipe_client_pid(UmObject *o);
 void       um_pipe_process_gone(UmProcess *p);
 
 /* um_afd.c: \Device\Afd helper handles (IOCTL_AFD_POLL, as wepoll uses) */
@@ -620,7 +615,6 @@ UmObject  *um_token_for_process(UmProcess *creator);   /* a new process's primar
 bool       um_token_elevated(UmObject *token);         /* the elevated (full administrator) token? */
 bool       um_elevate_process(UmProcess *p);           /* give @p the elevated token */
 UINT32     um_set_process_token(UmProcess *p, UINT64 buf, UINT64 len);   /* ProcessAccessToken */
-bool       um_pe_wants_admin(RamNode *f);              /* its manifest asks to run as administrator */
 enum { UM_EXEC_AS_INVOKER, UM_EXEC_HIGHEST, UM_EXEC_REQUIRE_ADMIN };
 int        um_pe_exec_level(RamNode *f);               /* its manifest's requestedExecutionLevel (UM_EXEC_*) */
 bool       um_token_split(UmObject *token);            /* an administrator's limited half (TokenElevationTypeLimited) */

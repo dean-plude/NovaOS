@@ -549,18 +549,6 @@ UINT32 um_pipe_open(const char *path, UINT32 access, UINT32 options, UmObject **
     return ST_SUCCESS;
 }
 
-/* A kernel-made anonymous pipe (the Terminal): read and write ends */
-bool um_pipe_anonymous(UmObject **rd_end, UmObject **wr_end)
-{
-    static UINT32 seq;
-    char path[64];
-    ksnprintf(path, sizeof(path), "\\Device\\NamedPipe\\kernel.anon.%u", __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED));
-    bool r, w;
-    if (um_pipe_create(path, 0x80000000u, 2, 0x20, 0, 0, 0, 1, 0, 0, rd_end, &r, &w)) return false;
-    if (um_pipe_open(path, 0x40000000u, 0x20, wr_end, &r, &w)) { um_ob_unref(*rd_end); return false; }
-    return true;
-}
-
 /* A device stream the kernel feeds (HID devices, um_hid.c): a message-type
  * pipe named @path whose server end (*@srv) only the kernel writes, and
  * its client end (*@client) for the caller, overlapped unless @options
@@ -912,7 +900,6 @@ UINT32 um_pipe_fsctl(UmObject *o, UINT64 event, UINT64 iosb, UINT32 code,
 /* -----------------------------------------------------------------------
  * Information, modes, cancelling
  * ----------------------------------------------------------------------- */
-bool um_pipe_is_async(UmObject *o) { return ((PipeEnd *)o)->async; }
 
 /* FilePipeInformation (23), FilePipeLocalInformation (24),
  * FileStandardInformation (5), FileNameInformation (9),
@@ -1017,8 +1004,6 @@ void um_pipe_process_gone(UmProcess *p)
     um_unlock(&g_pl);
     defer_run(&d);
 }
-
-UINT32 um_pipe_client_pid(UmObject *o) { return ((PipeEnd *)o)->pipe->client_pid; }
 
 /* The name of the pipe an end object belongs to ("" if @o is not a pipe end) */
 void um_pipe_end_name(UmObject *o, char *buf, int cap)

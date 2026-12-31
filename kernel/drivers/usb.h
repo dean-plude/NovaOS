@@ -70,7 +70,6 @@ UINT16 UsbDevProduct(const UsbDev *d);
 bool   UsbDevGone(const UsbDev *d);
 /* The device whose node in the Plug and Play tree is @node (a whole
  * device's node, not one of a composite device's functions), or NULL */
-UsbDev *UsbDevByPnp(UINT32 node);
 /* The device a node in the Plug and Play tree stands for: a whole
  * device's node (*@ifaces 0), or one of a composite device's functions
  * (*@ifaces its interfaces, bit n: interface n, as usbccgp.sys gives each
@@ -105,7 +104,6 @@ int UsbControl(UsbDev *d, UINT8 type, UINT8 req, UINT16 value, UINT16 index, UIN
  * alternate setting); @buf_bytes of DMA buffer come with it.  NULL on
  * failure. */
 UsbPipe *UsbOpenPipe(UsbDev *d, const UINT8 *ep_desc, UINT32 buf_bytes);
-UINT16   UsbPipeMaxPacket(const UsbPipe *p);
 
 /* Interrupt IN: keep one transfer of @len bytes queued; each completion
  * calls @cb (interrupts off: be quick, issue no transfers) and is queued

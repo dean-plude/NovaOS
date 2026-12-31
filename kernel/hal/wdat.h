@@ -21,9 +21,6 @@
  * is switched off, or an action it needs is missing. */
 bool WdatStart(UINT32 seconds);
 
-/* The watchdog is running */
-bool WdatRunning(void);
-
 /* Start the count again (nothing when it isn't running) */
 void WdatReload(void);
 

@@ -1,5 +1,4 @@
-/* time.h shim for Mbed TLS: only struct tm is used (gmtime_r is provided
- * by ke/mbedtls_platform.c via MBEDTLS_PLATFORM_GMTIME_R_ALT) */
+/* time.h shim for Mbed TLS: it only names the types */
 #pragma once
 typedef long long time_t;
 struct tm {

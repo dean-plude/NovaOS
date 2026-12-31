@@ -42,7 +42,7 @@ is from the objects' symbol tables.
 | Windows driver host | `kernel/nt/` | 31,410 | 400 KiB | Windows' own `.sys` files | stays |
 | Controllers: PCI, USB hosts, disks, network, display | `kernel/drivers/`, `kernel/hal/` | 24,000 | 310 KiB, and uACPI | everything | stays |
 | Processes, handles, registry, files, pipes, security | `kernel/um/` | 23,903 | 412 KiB | every program | stays |
-| Scheduler, memory, interrupts, loader, objects | `kernel/ke/`, `mm/`, `arch/`, `ldr/`, `ob/`, `ps/`, `io/`, `cm/`, `se/` | 21,654 | 157 KiB | everything | stays |
+| Scheduler, memory, interrupts, loader, objects | `kernel/ke/`, `mm/`, `arch/`, `ldr/`, `ob/`, `ps/`, `io/`, `cm/`, `se/` | 21,654 | 157 KiB | everything | stays, but for what nothing uses (gone) |
 
 ## What stays, and why
 
@@ -216,6 +216,11 @@ connection point and takes 14,769 lines out.
    the services wait for the first sign-in. The kernel asks it
    (`novalsa.h`) and only reads accounts itself, for the tokens it makes.
    With it goes Argon2 (done)
+
+6. What nothing uses: the first executive (its object manager, process
+   manager, registry, security monitor, I/O manager, sections, loader,
+   VFS and initial ramdisk), which programs never reached since
+   `kernel/um/` took over their system calls (done)
 
 **Stage 3: the desktop.**
 

@@ -317,8 +317,6 @@ uacpi_status uacpi_kernel_uninstall_interrupt_handler(uacpi_interrupt_handler h,
     return UACPI_STATUS_OK;
 }
 
-bool AmlSciIsInterrupt(void) { return g_sci_irq; }
-
 /* Work (GPE methods, Notify handlers): queued from the SCI handler, run
  * by the acpi thread */
 #define WORK_MAX 64

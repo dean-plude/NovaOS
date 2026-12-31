@@ -14,9 +14,7 @@
  *
  * Syscall numbers:
  *   Windows 10 1903 (build 18362) NT syscall numbers are used.
- *   The table is defined in syscall_table.h (generated from Windows
- *   ntdll.dll pdb symbols / reactos / j00ru's syscall table).
- *   Phase 2 implements a small subset sufficient for Phase 4 work.
+ *   The services are kernel/um's (um_install).
  *
  * Calling convention (Windows x64 ABI for syscalls):
  *   RAX = syscall number
@@ -36,29 +34,13 @@
  *
  * INT 0x2E convention:
  *   - IDT handler saves full frame (InterruptFrame)
- *   - Calls interrupt_dispatch() which calls KiInt2EDispatch()
- *   - Same C dispatch table as SYSCALL path
+ *   - Calls interrupt_dispatch()
+ *   - The same services as the SYSCALL path
  */
 
 #pragma once
 
 #include "../include/types.h"
-
-/* -----------------------------------------------------------------------
- * NTSTATUS codes used by syscall handlers
- * (duplicates of types.h but stated here for documentation)
- * ----------------------------------------------------------------------- */
-/* Already defined in types.h:
- *   STATUS_SUCCESS               0x00000000
- *   STATUS_UNSUCCESSFUL          0xC0000001
- *   STATUS_NOT_IMPLEMENTED       0xC0000002
- *   STATUS_INVALID_HANDLE        0xC0000008
- *   STATUS_INVALID_PARAMETER     0xC000000D
- *   STATUS_NO_MEMORY             0xC0000017
- *   STATUS_ACCESS_DENIED         0xC0000022
- *   STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034
- *   STATUS_NOT_FOUND             0xC0000225
- */
 
 /* -----------------------------------------------------------------------
  * NT Syscall numbers — Windows 10 1903 (x64)
@@ -302,97 +284,6 @@
 #define SYSCALL_MAX  0x0300   /* Win10 1903 numbers (0x000-0x1CF), NovaOS's own services (0x200-0x2FF) */
 
 /* -----------------------------------------------------------------------
- * NtQuerySystemInformation system information classes
- * ----------------------------------------------------------------------- */
-typedef enum _SYSTEM_INFORMATION_CLASS {
-    SystemBasicInformation           = 0,
-    SystemProcessorInformation       = 1,
-    SystemPerformanceInformation     = 2,
-    SystemTimeOfDayInformation       = 3,
-    SystemPathInformation            = 4,
-    SystemProcessInformation         = 5,
-    SystemCallCountInformation       = 6,
-    SystemDeviceInformation          = 7,
-    SystemProcessorPerformanceInformation = 8,
-    SystemFlagsInformation           = 9,
-    SystemCallTimeInformation        = 10,
-    SystemModuleInformation          = 11,
-    SystemKernelDebuggerInformation  = 35,
-    SystemCodeIntegrityInformation   = 103,
-} SYSTEM_INFORMATION_CLASS;
-
-typedef struct _SYSTEM_BASIC_INFORMATION {
-    UINT32  Reserved;
-    UINT32  TimerResolution;
-    UINT32  PageSize;
-    UINT32  NumberOfPhysicalPages;
-    UINT32  LowestPhysicalPageNumber;
-    UINT32  HighestPhysicalPageNumber;
-    UINT32  AllocationGranularity;
-    UINT64  MinimumUserModeAddress;
-    UINT64  MaximumUserModeAddress;
-    UINT64  ActiveProcessorsAffinityMask;
-    UINT8   NumberOfProcessors;
-} SYSTEM_BASIC_INFORMATION;
-
-/* NtQueryInformationProcess — ProcessInformationClass values */
-typedef enum _PROCESSINFOCLASS {
-    ProcessBasicInformation         = 0,
-    ProcessQuotaLimits              = 1,
-    ProcessIoCounters               = 2,
-    ProcessVmCounters               = 3,
-    ProcessTimes                    = 4,
-    ProcessBasePriority             = 5,
-    ProcessRaisePriority            = 6,
-    ProcessDebugPort                = 7,
-    ProcessExceptionPort            = 8,
-    ProcessAccessToken              = 9,
-    ProcessImageFileName            = 27,
-    ProcessBreakOnTermination       = 29,
-    ProcessSubsystemInformation     = 75,
-} PROCESSINFOCLASS;
-
-typedef struct _PROCESS_BASIC_INFORMATION {
-    NTSTATUS ExitStatus;
-    void    *PebBaseAddress;    /* PEB virtual address */
-    UINT64   AffinityMask;
-    INT32    BasePriority;
-    UINT64   UniqueProcessId;
-    UINT64   InheritedFromUniqueProcessId;
-} PROCESS_BASIC_INFORMATION;
-
-/* NtQueryInformationThread */
-typedef enum _THREADINFOCLASS {
-    ThreadBasicInformation          = 0,
-    ThreadTimes                     = 1,
-    ThreadPriority                  = 2,
-    ThreadBasePriority              = 3,
-    ThreadAffinityMask              = 4,
-    ThreadImpersonationToken        = 5,
-    ThreadDescriptorTableEntry      = 6,
-    ThreadEnableAlignmentFaultFixup = 7,
-    ThreadEventPair                 = 8,
-    ThreadQuerySetWin32StartAddress = 9,
-    ThreadZeroTlsCell               = 10,
-    ThreadPerformanceCount          = 11,
-    ThreadAmILastThread             = 12,
-    ThreadIdealProcessor            = 13,
-    ThreadPriorityBoost             = 14,
-    ThreadSetTlsArrayAddress        = 15,
-    ThreadIsIoPending               = 16,
-    ThreadHideFromDebugger          = 17,
-} THREADINFOCLASS;
-
-typedef struct _THREAD_BASIC_INFORMATION {
-    NTSTATUS ExitStatus;
-    void    *TebBaseAddress;
-    struct { UINT64 UniqueProcess; UINT64 UniqueThread; } ClientId;
-    UINT64   AffinityMask;
-    INT32    Priority;
-    INT32    BasePriority;
-} THREAD_BASIC_INFORMATION;
-
-/* -----------------------------------------------------------------------
  * Public API
  * ----------------------------------------------------------------------- */
 
@@ -426,8 +317,6 @@ UINT64 KiSystemCallDispatch(UINT64 num, UINT64 arg1, UINT64 arg2,
 /* A system service: the first four arguments; the rest are on the user
  * stack (sched_current()->user_rsp + 0x28 + 8*(n-5)). */
 typedef UINT64 (*SYSCALL_HANDLER)(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4);
-/* Install a handler; returns the one it replaces. */
-SYSCALL_HANDLER SyscallSetHandler(UINT32 num, SYSCALL_HANDLER h);
 
 /*
  * Syscall entry point (assembly, installed in MSR_LSTAR).

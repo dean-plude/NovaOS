@@ -26,7 +26,6 @@
 void DesktopInitialize(void);
 
 /* Render exactly one composited frame (wallpaper + windows + shell). */
-void DesktopRender(void);
 /* Where a program's tray icon is on the screen (UmTrayList's @slot; under
  * DesktopLock): false if it is not shown (hidden, or the tray is full) */
 bool DesktopTrayRect(int slot, GdiRect *r);

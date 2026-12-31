@@ -90,9 +90,3 @@ UINT64 HpetCounter(void)
     return *(volatile UINT32 *)(g_regs + HPET_COUNTER);
 }
 
-void HpetDelay(UINT64 us)
-{
-    UINT64 mask = g_wide ? ~0ull : 0xFFFFFFFFull;
-    UINT64 start = HpetCounter(), n = g_hz * us / 1000000;
-    while (((HpetCounter() - start) & mask) < n) pause_cpu();
-}

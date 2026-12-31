@@ -374,7 +374,6 @@ static pte_t *walk(UINT64 pml4, UINT64 va, bool create)
     return &t[(va >> 12) & 511];
 }
 
-
 static UINT64 pte_flags(UINT32 protect)
 {
     UINT64 f = PTE_PRESENT | PTE_USER;
@@ -476,19 +475,6 @@ static void img_put(PADDR f)
     spin_unlock_irqrestore(&g_img_lock, s);
     pmm_free_page(f);
     kfree(i);
-}
-
-/* The module page at @va (not committed yet) maps the shared frame with
- * @content, read-only (@protect must not be writable) */
-bool um_map_image_page(UmProcess *p, UINT64 va, const void *content, UINT32 protect)
-{
-    pte_t *e = walk(p->pml4, va, true);
-    if (!e || (*e & (PTE_PRESENT | PTE_LAZY))) return false;
-    PADDR f = img_get(content);
-    if (!f) return false;
-    *e = f | (pte_flags(protect) & ~PTE_WRITE) | PTE_IMAGE;     /* (not charged: see map_image_frame) */
-    __atomic_add_fetch(&p->pages, 1, __ATOMIC_RELAXED);
-    return true;
 }
 
 /* The same with the shared frame @f already found (img_get): the entry
@@ -831,12 +817,6 @@ UINT32 um_page_protect(UmProcess *p, UINT64 va)
     bool w = v & PTE_WRITE, x = !(v & (PTE_NX | PTE_DEP_EXEC));
     UINT32 prot = x ? (w ? 0x40 : 0x20) : (w ? 0x04 : 0x02);
     return prot | ((v & PTE_GUARD) ? 0x100 : 0);
-}
-
-bool um_is_guard(UmProcess *p, UINT64 va)
-{
-    pte_t *e = walk(p->pml4, va, false);
-    return e && (*e & PTE_GUARD);
 }
 
 static bool copy_pages(UmProcess *p, UINT64 va, void *buf, UINT64 n, bool to_user)
@@ -1694,8 +1674,6 @@ static bool installer_detected(RamNode *f)
         }
     return false;
 }
-
-bool um_pe_wants_admin(RamNode *f) { return um_pe_exec_level(f) != UM_EXEC_AS_INVOKER; }
 
 /* Find a DLL: a path as given, else the program's directory, then the
  * system folder (System32, or SysWOW64 for 32-bit programs) */

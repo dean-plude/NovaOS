@@ -366,8 +366,6 @@ NetOp *NetResolveEx(const char *host, int family)
     return op;
 }
 
-NetOp *NetResolve(const char *host) { return NetResolveEx(host, 0); }
-
 /* -----------------------------------------------------------------------
  * Ping (ICMP and ICMPv6 echo over raw PCBs)
  * ----------------------------------------------------------------------- */

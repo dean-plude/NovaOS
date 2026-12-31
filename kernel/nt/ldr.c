@@ -53,7 +53,7 @@
 #include "hidclass.h"
 #include "usbvideo.h"
 #include "bthport.h"
-#include "../ldr/ldr.h"
+#include "pe.h"
 #include "../ke/printf.h"
 #include "../fs/recovery.h"
 #include "../lib/string.h"

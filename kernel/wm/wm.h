@@ -181,14 +181,12 @@ bool WmRectUncovered(const WND *w, GdiRect r);
  * away.  A window belongs to the sign-in of the program that made it
  * (built-in apps: the screen's). */
 void WmSetSession(UINT32 rid);
-UINT32 WmSession(void);
 /* Sign-out: close the built-in apps' windows of @rid's sign-in (its
  * programs' go as they are ended, UmEndSession) */
 void WmCloseSession(UINT32 rid);
 
 /* Topmost window belonging to app `app`, or NULL (not one put away). */
 WND *WmFindApp(int app);
-int  WmWindowCount(void);
 /* Windows (minimized ones too), topmost first; returns how many (<= max). */
 int  WmListWindows(WND **out, int max);
 

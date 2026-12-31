@@ -93,7 +93,6 @@ static void glass(GdiRect r, int rad)
 
 static bool g_ready;
 
-
 static bool pt_in(GdiRect r, int x, int y)
 {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -2726,9 +2725,3 @@ void DesktopRun(void *arg)
     }
 }
 
-void DesktopRender(void)
-{
-    if (!g_ready) return;
-    update_clock();
-    WmComposite();
-}

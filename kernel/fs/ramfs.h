@@ -152,7 +152,6 @@ RamNode *RamfsMountDrive(char letter, const RamfsSource *src, void *vol, UINT64 
 bool     RamfsMountC(const RamfsSource *src, void *vol, UINT64 root_ref, const char *label, const char *fs,
                      UINT64 total_bytes);
 /* Drive C: is a volume on its disk (RamfsMountC) */
-bool     RamfsCOnDisk(void);
 /* The volume behind drive @letter went away (a USB stick was pulled): the
  * letter is free again.  Nodes still held from it stay valid but empty and
  * read nothing more.  Returns its volume pointer. */

@@ -233,12 +233,6 @@ set(KERNEL_C_SOURCES
     ke/waitq.c
     ke/probe.c
     ke/probe_test.c
-    ob/ob.c
-    ps/ps.c
-    ps/ps_test.c
-    cm/cm.c
-    se/se.c
-    io/io.c
     nt/ci.c
     nt/cng.c
     nt/ci_roots.c
@@ -277,13 +271,6 @@ set(KERNEL_C_SOURCES
     nt/win11.c
     nt/zw.c
     io/pnp.c
-    mm/vma.c
-    mm/section.c
-    ldr/ldr.c
-    ldr/user_stubs.c
-    ps/csrss.c
-    fs/vfs.c
-    fs/initrd.c
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c

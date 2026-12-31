@@ -1,40 +1,10 @@
 /*
  * main.c — KiSystemStartup: the C-level kernel entry point
  *
- * Initialization order:
- *
- *  Phase 1 — Boot & Foundation
- *   1. Serial port  — must be first; gives us debug output from the start
- *   2. Framebuffer  — early visual output
- *   3. PMM          — physical memory manager (reads the memory map)
- *   4. Paging       — takes ownership of page tables from bootloader;
- *                     enables NX; PHYSMAP must be live before this
- *   5. VMM          — kernel heap (depends on PMM + paging)
- *   6. GDT          — reload segments; set up TSS/IST stacks
- *   7. IDT          — exception/interrupt handlers
- *   8. APIC         — disable legacy PIC; enable APIC timer
- *   9. Scheduler    — create idle thread; ready for preemption
- *
- *  Phase 2 — NT Kernel Personality
- *  10. Object Manager  (ObInitialize)
- *  11. Security SRM    (SeInitialize + SeCreateSystemToken)
- *  12. Process Manager (PsInitialize)
- *  13. Registry        (CmInitialize)
- *  14. Syscall dispatcher (SyscallInitialize — INT 0x2E + SYSCALL MSR)
- *
- *  Phase 3 — I/O, Section Objects, PE Loader
- *  15. I/O Manager      (IoInitialize)
- *  16. Section Objects  (MmInitializeSections)
- *  17. PE32+ Loader     (LdrInitialize)
- *
- *  Phase 4 — File System
- *  18. VFS Layer        (VfsInitialize)
- *  19. InitRD driver    (InitrdMount)
- *
- *  Phase 5 — Process Isolation & User-Mode Foundation
- *  20. KPCR             (KiInitializeKpcr — GS base for per-CPU state)
- *
- *  Enable IRQs, create test threads, enter idle loop.
+ * The order: the serial port first (its log says how far a start got), the
+ * framebuffer, memory, this CPU's tables and timers, the scheduler; then
+ * devices and disks, drive C:, programs (kernel/um), the other CPUs, and
+ * the window system with the desktop.  Then this thread is CPU 0's idle one.
  */
 
 #include "../fs/persist.h"
@@ -59,19 +29,8 @@
 #include "smp.h"
 #include "../lib/string.h"
 #include "syscall.h"
-#include "../ob/ob.h"
-#include "../ps/ps.h"
-#include "../cm/cm.h"
-#include "../se/se.h"
-#include "../io/io.h"
 #include "../io/pnp.h"
-#include "../mm/vma.h"
-#include "../mm/section.h"
-#include "../ldr/ldr.h"
-#include "../ldr/user_stubs.h"
 #include "probe.h"
-#include "../fs/vfs.h"
-#include "../fs/initrd.h"
 #include "../fs/update.h"
 #include "../fs/recovery.h"
 #include "../fs/reset.h"
@@ -92,7 +51,6 @@
 #include "../net/wfp.h"
 #include "../um/um.h"
 #include "version.h"
-#include "../ps/csrss.h"
 #include "../gdi/gdi.h"
 #include "../wm/wm.h"
 #include "../wm/desktop.h"
@@ -120,9 +78,6 @@ static void print_banner(void)
     kprintf("\n");
 }
 
-/* -----------------------------------------------------------------------
- * Demo threads — smoke tests
- * ----------------------------------------------------------------------- */
 /* The keyboard and mouse polls (PS/2 and USB HID), once per 10 ms tick.
  * They used to run in the timer interrupt, but their port and MMIO reads
  * can block for milliseconds under emulation (QEMU serializes device
@@ -140,73 +95,6 @@ static void device_poll_thread(void *arg)
         ps2_poll();
         UsbPoll();
     }
-}
-
-static void thread_a(void *arg)
-{
-    (void)arg;
-    for (int i = 0; i < 5; i++) {
-        kprintf("[Thread A] iteration %d (TID=%lu)\n",
-                i, sched_current()->tid);
-        sched_yield();
-    }
-    kprintf("[Thread A] done\n");
-}
-
-static void thread_b(void *arg)
-{
-    (void)arg;
-    for (int i = 0; i < 5; i++) {
-        kprintf("[Thread B] iteration %d (TID=%lu)\n",
-                i, sched_current()->tid);
-        sched_yield();
-    }
-    kprintf("[Thread B] done\n");
-}
-
-static void memory_test_thread(void *arg)
-{
-    (void)arg;
-    kprintf("[MemTest] Testing kernel heap...\n");
-
-    void *ptrs[16];
-    static const size_t sizes[] = { 8, 16, 32, 64, 128, 256, 512, 1024,
-                                    2048, 4096, 8192, 16384,
-                                    32, 64, 128, 256 };
-    for (int i = 0; i < 16; i++) {
-        ptrs[i] = kmalloc(sizes[i]);
-        if (ptrs[i]) {
-            __builtin_memset(ptrs[i], (int)(0xAA + i), sizes[i]);
-        } else {
-            kprintf("[MemTest] FAIL: kmalloc(%zu) returned NULL\n", sizes[i]);
-        }
-    }
-
-    bool ok = true;
-    for (int i = 0; i < 16; i++) {
-        if (!ptrs[i]) continue;
-        uint8_t *p = ptrs[i];
-        for (size_t j = 0; j < sizes[i]; j++) {
-            if (p[j] != (uint8_t)(0xAA + i)) {
-                kprintf("[MemTest] FAIL: corruption at ptrs[%d][%zu]\n", i, j);
-                ok = false;
-                break;
-            }
-        }
-    }
-
-    for (int i = 0; i < 16; i++) {
-        if (ptrs[i]) kfree(ptrs[i]);
-    }
-
-    if (ok) kprintf("[MemTest] All allocations OK\n");
-
-    uint64_t total, free_pages, used;
-    pmm_stats(&total, &free_pages, &used);
-    kprintf("[MemTest] PMM: %lu MiB total, %lu MiB free, %lu MiB used\n",
-            (total * PAGE_SIZE) >> 20,
-            (free_pages * PAGE_SIZE) >> 20,
-            (used  * PAGE_SIZE) >> 20);
 }
 
 /* -----------------------------------------------------------------------
@@ -289,92 +177,10 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
     bkl_acquire_boot();                   /* boot runs under the big kernel lock */
 
     /* ------------------------------------------------------------------
-     * STEP 10: Object Manager
+     * STEP 10: System calls (int 0x2E and SYSCALL)
      * ------------------------------------------------------------------ */
-    kprintf("=== Phase 2: Object Manager ===\n");
-    ObInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 11: Security Reference Monitor
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 2: Security Reference Monitor ===\n");
-    SeInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 12: Process Manager
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 2: Process Manager ===\n");
-    PsInitialize();
-
-    {
-        PTOKEN system_token = NULL;
-        if (NT_SUCCESS(SeCreateSystemToken(&system_token))) {
-            PsInitialSystemProcess->Token = system_token;
-            kprintf("[PS] System token assigned\n");
-        }
-    }
-
-    /* ------------------------------------------------------------------
-     * STEP 13: Configuration Manager (Registry)
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 2: Configuration Manager ===\n");
-    CmInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 14: Syscall dispatcher (INT 0x2E + SYSCALL MSR)
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 2: Syscall Dispatcher ===\n");
+    kprintf("=== System calls ===\n");
     SyscallInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 15: I/O Manager
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 3: I/O Manager ===\n");
-    IoInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 16: Section object subsystem
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 3: Section Objects ===\n");
-    MmInitializeSections();
-
-    /* ------------------------------------------------------------------
-     * STEP 17: PE32+ Loader
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 3: PE Loader ===\n");
-    LdrInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 17b (Phase 6): User-mode SYSCALL stub pages
-     * Allocate one physical page per stub DLL and emit x86-64 SYSCALL
-     * thunk machine code.  Must run after PMM is up and before any
-     * user-mode process is created (so LdrMapUserStubPages has pages).
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 6: User-mode SYSCALL stubs ===\n");
-    LdrInitUserStubs();
-
-    /* ------------------------------------------------------------------
-     * STEP 18 (Phase 4): Virtual File System
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 4: VFS ===\n");
-    VfsInitialize();
-
-    /* ------------------------------------------------------------------
-     * STEP 19 (Phase 4): InitRD — mount the in-memory initial ramdisk
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 4: InitRD ===\n");
-    if (info->initrd_size > 0) {
-        void *initrd_virt = (void *)(PHYSMAP_BASE + info->initrd_base);
-        InitrdMount(initrd_virt, info->initrd_size);
-    } else {
-        kprintf("[INITRD] No initial ramdisk provided\n");
-    }
-
-    /* ------------------------------------------------------------------
-     * STEP 20b (Phase 6): CSRSS — Client/Server Runtime SubSystem
-     * ------------------------------------------------------------------ */
-    kprintf("=== Phase 6: CSRSS bootstrap ===\n");
-    CsrInitialize();
 
     /* Seed KPCR.KernelRsp with the idle thread's kernel stack top.
      * The scheduler updates this on every context switch. */
@@ -387,22 +193,11 @@ void __attribute__((noreturn)) KiSystemStartup(const BootInfo *info_phys)
         }
     }
 
-    /* ------------------------------------------------------------------
-     * STEP 21: Create test threads, then enable IRQs
-     * ------------------------------------------------------------------ */
     /* Validate user-pointer probing against a temporary user mapping */
     KiProbeSelfTest();
-    PsSelfTest();                         /* runs once threads do */
-
-    kprintf("=== Creating test threads ===\n");
-    sched_create_thread("thread_a",  thread_a,           NULL, 8);
-    sched_create_thread("thread_b",  thread_b,           NULL, 8);
-    sched_create_thread("mem_test",  memory_test_thread, NULL, 6);
-
-    sched_dump();
 
     /* ------------------------------------------------------------------
-     * STEP 22 (Phase 7): GUI — GDI software renderer, window manager,
+     * STEP 11: Devices, programs and the GUI — GDI software renderer, window manager,
      * and the desktop shell.  Once the desktop is painted we silence
      * framebuffer logging so kernel/thread output (which still flows to
      * the serial console) cannot overwrite the rendered UI.

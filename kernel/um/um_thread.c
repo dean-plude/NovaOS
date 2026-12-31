@@ -359,19 +359,6 @@ static bool get_timeout(UINT64 ptr, INT64 *out)
     return true;
 }
 
-/* New object + handle stored at @handle_ptr */
-static UINT64 new_handle(UmProcess *p, UmObject *o, UINT64 handle_ptr)
-{
-    UINT64 h = um_handle_new_object(p, o);
-    um_ob_unref(o);                                  /* the handle holds it now */
-    if (!h) return ST_TOO_MANY_HANDLES;
-    if (!put_handle(handle_ptr, h)) {
-        um_close_handle(h);
-        return ST_ACCESS_VIOLATION;
-    }
-    return ST_SUCCESS;
-}
-
 /* The same for a handle opened or created asking for @access: the handle
  * remembers what it was granted, so a duplicate asking for more is
  * checked against the object's descriptor (sys_duplicate_object), as on

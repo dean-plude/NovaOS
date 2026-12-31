@@ -58,11 +58,9 @@ const char *DisplayDriverName(void);
 const char *DisplayAdapterName(void);
 
 /* The modes the adapter can show, largest first; 32 bits per pixel. */
-int  DisplayModeCount(void);
 bool DisplayModeAt(int i, DisplayMode *out);
 bool DisplayModeSupported(int w, int h);
 DisplayMode DisplayCurrentMode(void);
-DisplayMode DisplayBootMode(void);
 
 /* The mode the user chose (Settings, or ChangeDisplaySettings with
  * CDS_UPDATEREGISTRY): what a temporary mode change returns to.  Starts

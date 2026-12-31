@@ -141,31 +141,46 @@ ISR_NOERR i
 ; (reversed from InterruptFrame since we push low-to-high)
 ; -----------------------------------------------------------------------
 isr_common:
+    ; Save all GPRs (in order that builds InterruptFrame in reverse); the
+    ; GS work below then has registers to spare.  The frame offsets:
+    ; [rsp+15*8] vector, +8 error code, +16 rip, +24 cs.
+    PUSH_GPRS
+
     ; From ring 3 (saved CS has RPL 3): GS holds the TEB; switch it to the
-    ; KPCR (kpcr.h).  From ring 0 GS already is the KPCR -- unless the
-    ; interrupt landed between a SWAPGS and the IRETQ/SYSRET after it,
-    ; which must never happen (interrupts are off there): check, and report
-    ; where it happened instead of running on with a program's GS.
-    test    qword [rsp+24], 3
+    ; KPCR (kpcr.h).  From ring 0 GS usually is the KPCR already.  But an
+    ; NMI, a machine check, a debug trap or a double fault (the IST
+    ; vectors) can land anywhere: on the first instruction of another entry
+    ; stub, before its SWAPGS, or between the SWAPGS and the IRETQ/SYSRET
+    ; of a return to ring 3.  Those decide from the GS base itself (a
+    ; kernel address: the KPCR), swap if it is a program's, and swap back
+    ; on the way out (a "paranoid" entry; EBX, which the C call keeps,
+    ; remembers it).  Any other interrupt from ring 0 with a program's GS
+    ; means the SWAPGS pairing is broken: report it and stop.
+    xor     ebx, ebx
+    test    qword [rsp+15*8+24], 3
     jz      .from_kernel
     swapgs
     jmp     .gs_ready
 .from_kernel:
-    push    rax
-    push    rcx
-    push    rdx
     mov     ecx, MSR_GS_BASE
     rdmsr
     test    edx, edx                ; a kernel address: bit 63 set
-    pop     rdx
-    pop     rcx
-    pop     rax
     js      .gs_ready
-    swapgs
-    PUSH_GPRS
+    swapgs                          ; (the KPCR, for either path below)
+    mov     rax, [rsp+15*8]         ; vector
+    cmp     eax, 2                  ; NMI
+    je      .gs_paranoid
+    cmp     eax, 18                 ; #MC
+    je      .gs_paranoid
+    cmp     eax, 1                  ; #DB
+    je      .gs_paranoid
+    cmp     eax, 8                  ; #DF
+    je      .gs_paranoid
     mov     rdi, rsp
     xor     esi, esi
     call    gs_mismatch             ; does not return
+.gs_paranoid:
+    mov     ebx, 1                  ; give the program's GS back before the IRETQ
 .gs_ready:
 
     ; SMAP: run the handler with RFLAGS.AC clear, so it cannot touch a
@@ -176,10 +191,7 @@ isr_common:
     db      0x0F, 0x01, 0xCA        ; clac
 .ac_clear:
 
-    ; Save all GPRs (in order that builds InterruptFrame in reverse)
-    PUSH_GPRS
-
-    ; RSP now points to the bottom of InterruptFrame (r15 field).
+    ; RSP points to the bottom of InterruptFrame (r15 field).
     ; Pass pointer to frame as first argument (RDI per System V ABI).
     mov     rdi, rsp
 
@@ -203,6 +215,13 @@ isr_common:
     mov     esi, 1
     call    gs_mismatch
 .gs_checked:
+
+    ; A paranoid entry swapped GS in: the interrupted code had a program's
+    ; GS (it was about to swap, or had just swapped back): give it back
+    test    ebx, ebx
+    jz      .no_swap_back
+    swapgs
+.no_swap_back:
 
     ; Restore GPRs
     pop     r15

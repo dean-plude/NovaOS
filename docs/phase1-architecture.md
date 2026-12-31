@@ -224,6 +224,13 @@ All 256 vectors have interrupt gates (interrupts off on entry).
 | 0xF1 | IPI: TLB shootdown |
 | 0xFF | APIC spurious interrupt |
 
+The IST vectors (#DB, NMI, #DF, #MC) can arrive on any instruction,
+including the first one of another entry stub (before its `swapgs`) or
+the last ones of a return to user mode (after it). So `isr_common` decides
+their GS from the GS base itself: a program's is swapped for the KPCR on
+entry and given back before the `iretq`. Any other interrupt that finds a
+program's GS while coming from ring 0 stops with `GS MISMATCH`.
+
 Most of NovaOS's own drivers poll from the device-poll thread or their own
 threads rather than taking interrupts.
 

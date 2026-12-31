@@ -21090,6 +21090,9 @@ their system calls; only two boot self-tests did. They left.
 - A new network's question (may this PC be discoverable?) still waits after
   the cable was pulled or the address renewed: before, the network then
   counted as known and the question was lost.
+- A driver always gets the whole of what follows its device's name
+  (`\\.\WdmTest\sub`): the kernel read it from a stack buffer that was gone
+  already, so an interrupt at that moment changed it (as `wdmtest` saw).
 
 ## Services run as the system
 

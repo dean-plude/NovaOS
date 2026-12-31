@@ -3278,6 +3278,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             case 3: WmShowWindow(w, true); WmSetActive(w); WmSnap(w, WM_SNAP_MAX); break;
             case 4: WmShowWindow(w, true); WmSnap(w, WM_SNAP_RESTORE); if (!w->no_activate) WmSetActive(w); break;
             case 5: WmShowWindow(w, true); break;
+            case 6: WmLower(w); break;          /* SetWindowPos(HWND_BOTTOM) */
             }
             rv = 1;
             break;

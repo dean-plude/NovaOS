@@ -148,7 +148,7 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     only, on the O flag). A loopback interface carries 127.0.0.1 and ::1, and
     `localhost` resolves to both without DNS.
   - An HTTP/1.1 client and Mbed TLS with the Mozilla root store in the
-    kernel, which the App Store and updates download with.
+    kernel, which updates download with.
   - Winsock (`ws2_32`, and `wsock32` with Winsock 1.1's ordinals): IPv6 and
     dual-stack sockets, `getaddrinfo`, socket options that reach the stack
     and read back (`TCP_NODELAY`, timeouts, `SO_LINGER`, `SO_REUSEADDR`,
@@ -200,9 +200,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     Update) and, on the live media, Install NovaOS.
     File Explorer (`explorer.exe`), Calendar (`calendar.exe`), Notepad
     (`notepad.exe`), Photos (`photos.exe`), the first-boot setup
-    (`welcome.exe`), Settings (`novasettings.exe`) and Install NovaOS
-    (`novasetup.exe`) are programs of their own on `novaui.dll`; the
-    others follow them out of the kernel
+    (`welcome.exe`), Settings (`novasettings.exe`), the App Store
+    (`novastore.exe`) and Install NovaOS (`novasetup.exe`) are programs of
+    their own on `novaui.dll`; the Terminal follows them out of the kernel
     ([design/small-kernel.md](design/small-kernel.md)).
   - Settings (`novasettings.exe`, `userland/programs/novasettings.c`): one
     table of pages (each with its name, icon, Windows' `ms-settings:`

@@ -120,18 +120,6 @@ bool NetworkPromptOpen(void);
 /* Photos: view a picture or icon (every image of an .ico); NULL shows the
  * pictures in C:\Pictures */
 void PlaceholderOpen(AppId id);
-/* App Store: a catalog of open-source Windows programs to download and run */
-void StoreOpen(void);
-/* Get or install the App Store program called @name, as its button would;
- * returns what the Store says (the outcome is logged as "[STORE] ...") */
-const char *StoreInstall(const char *name);
-const char *StoreClose(void);
-const char *StoreUpdate(const char *name);   /* "store update [NAME]" */
-const char *StoreRemove(const char *name);   /* "store remove NAME" */
-const char *StoreRefresh(void);
-/* Open the App Store on its Updates page (the apps with a newer version;
- * NovaOS's own updates are Settings' NovaOS Update page) */
-void StoreShowUpdates(void);
 /* "Welcome to NovaOS", the first-boot setup (welcome.exe): the user's name,
  * time zone, keyboard layout and display resolution.  WelcomeNeeded: an installed system that
  * has not been through it yet; "/firstboot" opens it for that (it cannot be

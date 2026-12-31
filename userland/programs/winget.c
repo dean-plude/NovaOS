@@ -18,7 +18,7 @@
  * same manifests:
  *
  *   novaos   the App Store's catalog (C:\Windows\AppStore\catalog.json, read
- *            with the App Store's own parser, kernel/apps/store_catalog.h),
+ *            and installed with the App Store's own code, programs/appstore/),
  *            installed the App Store's way: downloads in C:\Downloads,
  *            archives unpacked by 7-Zip into C:\Programs\<dest>; what a
  *            program "requires" (Mesa 3D, DXVK, .NET...) installed first
@@ -47,36 +47,7 @@
 #include <stdint.h>
 #include <wchar.h>
 #include "../common/hash.c"
-
-/* -----------------------------------------------------------------------
- * The App Store's catalog parser, built for user mode
- * ----------------------------------------------------------------------- */
-typedef unsigned GdiColor;
-#define GDI_C(r, g, b) ((GdiColor)((r) << 16 | (g) << 8 | (b)))
-#define RAMFS_PATH_MAX 256
-static void *kzalloc(size_t n) { return calloc(1, n); }
-static void kfree(void *p) { free(p); }
-/* The kernel's URL check (net/http.c): a scheme, a host, a port */
-static bool NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port, char *path, int path_cap, bool *https)
-{
-    const char *p = url;
-    *https = !strncmp(p, "https://", 8);
-    *port = *https ? 443 : 80;
-    if (*https) p += 8; else if (!strncmp(p, "http://", 7)) p += 7; else return false;
-    int n = 0;
-    while (*p && *p != '/' && *p != ':' && *p != '?' && *p != '#') { if (n >= host_cap - 1) return false; host[n++] = *p++; }
-    host[n] = 0;
-    if (!n) return false;
-    if (*p == ':') {
-        unsigned v = 0;
-        for (p++; *p >= '0' && *p <= '9'; p++) v = v * 10 + (unsigned)(*p - '0');
-        if (!v || v > 65535) return false;
-        *port = (UINT16)v;
-    }
-    snprintf(path, (size_t)path_cap, "%s%s", *p == '/' ? "" : "/", p);
-    return true;
-}
-#include "../../kernel/apps/store_catalog.h"
+#include "appstore/install.h"            /* the App Store's catalog, and how its programs are installed */
 
 /* -----------------------------------------------------------------------
  * Exit codes (winget's own: APPINSTALLER_CLI_ERROR_*)
@@ -101,7 +72,6 @@ static bool NetParseUrl(const char *url, char *host, int host_cap, UINT16 *port,
 #define KEY_SOURCES  KEY_ROOT "\\Sources"
 #define COMMUNITY_API "https://api.github.com/repos/microsoft/winget-pkgs/contents/"
 #define COMMUNITY_RAW "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/"
-#define SEVEN_ZIP "C:\\Programs\\7-Zip\\7z.exe"
 
 static int ieq(const char *a, const char *b) { return !_stricmp(a, b); }
 
@@ -1045,41 +1015,6 @@ static void table(Col *cols, int ncols, const char *(*row)(int r, int c), int nr
 /* -----------------------------------------------------------------------
  * Files and processes
  * ----------------------------------------------------------------------- */
-static bool exists(const char *path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
-static bool is_dir(const char *path)
-{
-    DWORD a = GetFileAttributesA(path);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-static void make_dirs(const char *path)
-{
-    char p[MAX_PATH];
-    scopy(p, sizeof(p), path);
-    for (char *s = p + 3; *s; s++)
-        if (*s == '\\') { *s = 0; CreateDirectoryA(p, NULL); *s = '\\'; }
-    CreateDirectoryA(p, NULL);
-}
-
-static bool delete_tree(const char *path)
-{
-    if (!is_dir(path)) return DeleteFileA(path) || !exists(path);
-    char pat[MAX_PATH];
-    snprintf(pat, sizeof(pat), "%s\\*", path);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
-            char sub[MAX_PATH];
-            snprintf(sub, sizeof(sub), "%s\\%s", path, fd.cFileName);
-            delete_tree(sub);
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-    return RemoveDirectoryA(path) || !exists(path);
-}
-
 /* Run @cmd (in @dir) and wait for it; its exit code, or -1 if it did not start */
 static long run(const char *app, const char *cmd, const char *dir)
 {
@@ -1118,53 +1053,6 @@ static void hex(const uint8_t *d, int n, char *out)
 /* -----------------------------------------------------------------------
  * What winget installed: HKLM\SOFTWARE\NovaOS\WinGet\Packages\<id>
  * ----------------------------------------------------------------------- */
-typedef struct {
-    char id[130], name[130], publisher[130], version[64], source[64], type[16];
-    char location[MAX_PATH], arp[300], command[64];
-} Record;
-
-static bool record_read(const char *id, Record *r)
-{
-    char key[200];
-    snprintf(key, sizeof(key), KEY_PACKAGES "\\%s", id);
-    memset(r, 0, sizeof(*r));
-    if (!reg_get(HKEY_LOCAL_MACHINE, key, "Version", r->version, sizeof(r->version))) return false;
-    scopy(r->id, sizeof(r->id), id);
-    reg_get(HKEY_LOCAL_MACHINE, key, "Name", r->name, sizeof(r->name));
-    reg_get(HKEY_LOCAL_MACHINE, key, "Publisher", r->publisher, sizeof(r->publisher));
-    reg_get(HKEY_LOCAL_MACHINE, key, "Source", r->source, sizeof(r->source));
-    reg_get(HKEY_LOCAL_MACHINE, key, "InstallerType", r->type, sizeof(r->type));
-    reg_get(HKEY_LOCAL_MACHINE, key, "InstallLocation", r->location, sizeof(r->location));
-    reg_get(HKEY_LOCAL_MACHINE, key, "UninstallKey", r->arp, sizeof(r->arp));
-    reg_get(HKEY_LOCAL_MACHINE, key, "Command", r->command, sizeof(r->command));
-    return true;
-}
-
-static void record_write(const Record *r)
-{
-    char key[200];
-    snprintf(key, sizeof(key), KEY_PACKAGES "\\%s", r->id);
-    HKEY k;
-    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) != ERROR_SUCCESS) return;
-    reg_set(k, "Name", r->name);
-    reg_set(k, "Publisher", r->publisher);
-    reg_set(k, "Version", r->version);
-    reg_set(k, "Source", r->source);
-    reg_set(k, "InstallerType", r->type);
-    reg_set(k, "InstallLocation", r->location);
-    reg_set(k, "UninstallKey", r->arp);
-    reg_set(k, "Command", r->command);
-    RegCloseKey(k);
-}
-
-static void record_delete(const char *id)
-{
-    char key[200];
-    snprintf(key, sizeof(key), KEY_PACKAGES "\\%s", id);
-    RegDeleteTreeA(HKEY_LOCAL_MACHINE, key);
-    RegDeleteKeyA(HKEY_LOCAL_MACHINE, key);
-}
-
 static int records(Record **out)
 {
     HKEY k;
@@ -1228,155 +1116,28 @@ static bool arp_find(const Arp *list, int n, const char *key)
 }
 
 /* -----------------------------------------------------------------------
- * The App Store's install paths (kernel/apps/store.c), in user mode
+ * Unpacking (the rest of the App Store's ways is in appstore/install.c)
  * ----------------------------------------------------------------------- */
-/* C:\Programs\<exe> with '*' and '**' components (store.c's walk) */
-static bool walk(const char *base, const char *p, char *found_path, int depth)
+/* 7-Zip's command-line program with @cmd; its exit code */
+static long seven_zip(const char *cmd)
 {
-    while (*p == '\\') p++;
-    if (!*p) { scopy(found_path, MAX_PATH, base); return exists(base); }
-    char comp[MAX_PATH];
-    int len = 0;
-    while (p[len] && p[len] != '\\' && len < MAX_PATH - 1) { comp[len] = p[len]; len++; }
-    comp[len] = 0;
-    const char *rest = p + len;
-    char sub[MAX_PATH];
-    if (!strcmp(comp, "**") || (len && comp[len - 1] == '*')) {
-        if (!strcmp(comp, "**") && walk(base, rest, found_path, depth)) return true;
-        if (depth >= 6) return false;
-        char pat[MAX_PATH];
-        snprintf(pat, sizeof(pat), "%s\\*", base);
-        WIN32_FIND_DATAA fd;
-        HANDLE h = FindFirstFileA(pat, &fd);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        bool ok = false;
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
-            if (strcmp(comp, "**") && _strnicmp(fd.cFileName, comp, (size_t)len - 1)) continue;
-            snprintf(sub, sizeof(sub), "%s\\%s", base, fd.cFileName);
-            ok = walk(sub, !strcmp(comp, "**") ? p : rest, found_path, depth + 1);
-        } while (!ok && FindNextFileA(h, &fd));
-        FindClose(h);
-        return ok;
-    }
-    snprintf(sub, sizeof(sub), "%s\\%s", base, comp);
-    return walk(sub, rest, found_path, depth);
+    if (exists(STORE_7ZIP)) return run(STORE_7ZIP, cmd, NULL);
+    printf("7-Zip is needed to unpack this package: winget install 7zip.7zip -s novaos\n");
+    return -2;
 }
 
-static bool store_installed(const StoreApp *a, char *exe)
+static long unzip(const char *file, const char *dest)
 {
-    char tmp[MAX_PATH];
-    if (!exe) exe = tmp;
-    if (a->exe) return walk(a->exe[0] == '\\' ? "C:" : "C:\\Programs", a->exe, exe, 0) && !is_dir(exe);
-    if (a->kind == KIND_PORTABLE) {
-        snprintf(exe, MAX_PATH, "C:\\Downloads\\%s", a->file);
-        return exists(exe);
-    }
-    return false;
-}
-
-static bool ends_with(const char *s, const char *ext)
-{
-    size_t n = strlen(s), e = strlen(ext);
-    return n >= e && !_stricmp(s + n - e, ext);
-}
-
-/* 7-Zip unpacks @file into @dest (with @files only, if given) */
-static long unzip(const char *file, const char *dest, const char *files)
-{
-    if (!exists(SEVEN_ZIP)) {
-        printf("7-Zip is needed to unpack this package: winget install 7zip.7zip -s novaos\n");
-        return -2;
-    }
     char cmd[2048];
-    snprintf(cmd, sizeof(cmd), "7z x \"%s\" \"-o%s\" -y%s%s", file, dest, files ? " " : "", files ? files : "");
-    return run(SEVEN_ZIP, cmd, NULL);
+    snprintf(cmd, sizeof(cmd), "7z x \"%s\" \"-o%s\" -y", file, dest);
+    return seven_zip(cmd);
 }
 
-/* An unpacked program's "path" folder in the system Path (store.c's
- * add_to_path), or out of it again when the program is uninstalled */
-#define ENV_KEY L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
-static void system_path(const StoreApp *a, bool add)
+/* system_path, telling the user */
+static void store_path(const StoreApp *a, bool add)
 {
-    if (!a->path || a->kind != KIND_ARCHIVE) return;
-    WCHAR old[1024], out[1024], dir[MAX_PATH];
-    char d[MAX_PATH];
-    snprintf(d, sizeof(d), "C:\\Programs\\%s", a->path);
-    int dn = MultiByteToWideChar(CP_UTF8, 0, d, -1, dir, MAX_PATH) - 1;
-    if (dn <= 0) return;
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ENV_KEY, 0, KEY_READ | KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
-    DWORD type = REG_EXPAND_SZ, len = sizeof(old) - sizeof(WCHAR);
-    LSTATUS st = RegQueryValueExW(k, L"Path", NULL, &type, (BYTE *)old, &len);
-    if (st == ERROR_FILE_NOT_FOUND) { len = 0; type = REG_EXPAND_SZ; }
-    else if (st != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) { RegCloseKey(k); return; }
-    int n = (int)(len / sizeof(WCHAR)), o = 0;
-    while (n > 0 && !old[n - 1]) n--;
-    bool found = false;
-    for (int i = 0; i <= n;) {                              /* each entry: kept, or the one to remove */
-        int j = i;
-        while (j < n && old[j] != L';') j++;
-        int e = j;
-        if (e > i && old[e - 1] == L'\\') e--;
-        bool same = e - i == dn && !_wcsnicmp(old + i, dir, (size_t)dn);
-        found |= same;
-        if (j > i && !(same && !add)) {
-            if (o) out[o++] = L';';
-            memcpy(out + o, old + i, (size_t)(j - i) * sizeof(WCHAR));
-            o += j - i;
-        }
-        i = j + 1;
-    }
-    bool change = add ? !found : found;
-    if (add && change) {
-        if (o + 1 + dn > 1000) change = false;              /* (what a new process's environment takes of it) */
-        else {
-            if (o) out[o++] = L';';
-            memcpy(out + o, dir, (size_t)dn * sizeof(WCHAR));
-            o += dn;
-        }
-    }
-    if (change) {
-        out[o++] = 0;
-        RegSetValueExW(k, L"Path", 0, type, (const BYTE *)out, (DWORD)o * sizeof(WCHAR));
-        printf("%s %s %s the system Path\n", add ? "Added" : "Removed", d, add ? "to" : "from");
-    }
-    RegCloseKey(k);
-}
-
-/* An archive of system files unpacked: into System32 and SysWOW64 (store.c's move_system_files) */
-static void move_system_files(const StoreApp *a)
-{
-    char list[512];
-    scopy(list, sizeof(list), a->system);
-    for (char *f = list, *next; f && *f; f = next) {
-        next = strchr(f, ' ');
-        if (next) *next++ = 0;
-        char *as = strchr(f, '>');
-        if (as) *as++ = 0;
-        char path[MAX_PATH], to[MAX_PATH];
-        snprintf(path, sizeof(path), "C:\\Programs\\%s\\%s", a->dest, f);
-        const char *leaf = strrchr(f, '\\');
-        bool x86 = !strncmp(f, "x86\\", 4) || !strncmp(f, "x32\\", 4) || strstr(f, "\\x86\\") || strstr(f, "\\x32\\");
-        const char *sys = x86 ? "C:\\Windows\\SysWOW64" : "C:\\Windows\\System32";
-        if (!leaf || is_dir(path)) continue;
-        const char *name = as ? as : leaf + 1;
-        snprintf(to, sizeof(to), "%s\\%s", sys, name);
-        if (!MoveFileExA(path, to, MOVEFILE_REPLACE_EXISTING)) continue;
-        if (strstr(name, "_icd.") && ends_with(name, ".json")) {
-            HKEY k;
-            if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, x86 ? "SOFTWARE\\WOW6432Node\\Khronos\\Vulkan\\Drivers"
-                                                        : "SOFTWARE\\Khronos\\Vulkan\\Drivers",
-                                0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) == ERROR_SUCCESS) {
-                DWORD zero = 0;
-                RegSetValueExA(k, to, 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
-                RegCloseKey(k);
-            }
-        }
-    }
-    char top[MAX_PATH];
-    snprintf(top, sizeof(top), "C:\\Programs\\%s", a->dest);
-    delete_tree(top);                              /* (what is left: the emptied folders) */
+    if (system_path(a, add) == 1)
+        printf("%s C:\\Programs\\%s %s the system Path\n", add ? "Added" : "Removed", a->path, add ? "to" : "from");
 }
 
 /* -----------------------------------------------------------------------
@@ -1428,26 +1189,14 @@ static int install_store(Package *p, Record *r)
     if (a->kind == KIND_ARCHIVE) {
         char dest[MAX_PATH];
         snprintf(dest, sizeof(dest), "C:\\Programs\\%s", a->dest);
-        if (ends_with(file, ".tar.gz") || ends_with(file, ".tgz") || ends_with(file, ".tar.zst") || ends_with(file, ".tzst")) {
-            code = unzip(file, "C:\\Downloads", NULL);          /* 7-Zip takes one layer at a time */
-            char tar[MAX_PATH];
-            scopy(tar, sizeof(tar), file);
-            size_t n = strlen(tar);
-            if (ends_with(tar, ".tgz")) strcpy(tar + n - 2, "ar");
-            else if (ends_with(tar, ".tzst")) strcpy(tar + n - 4, "ar");
-            else if (ends_with(tar, ".zst")) tar[n - 4] = 0;
-            else tar[n - 3] = 0;
-            if (code == 0) code = unzip(tar, dest, NULL);
+        char cmd[2048], tar[MAX_PATH];
+        store_unpack_command(a, file, cmd, sizeof(cmd), tar);
+        code = seven_zip(cmd);
+        if (tar[0]) {                                       /* 7-Zip takes one layer at a time */
+            char none[MAX_PATH];
+            store_unpack_command(a, tar, cmd, sizeof(cmd), none);
+            if (code == 0) code = seven_zip(cmd);
             DeleteFileA(tar);
-        } else {
-            char files[512] = "";
-            size_t k = 0;
-            for (const char *c = a->system; c && *c && k < sizeof(files) - 1; ) {   /* the files, less any ">name" */
-                if (*c == '>') { while (*c && *c != ' ') c++; continue; }
-                files[k++] = *c++;
-            }
-            files[k] = 0;
-            code = unzip(file, dest, files[0] ? files : NULL);
         }
         if (code == -2) return (int)E_INSTALL_FAILED;
         if (a->system && code == 0) move_system_files(a);
@@ -1456,7 +1205,7 @@ static int install_store(Package *p, Record *r)
             printf("Installation failed: 7-Zip stopped with code %ld\n", code);
             return (int)E_INSTALL_FAILED;
         }
-        system_path(a, true);
+        store_path(a, true);
     } else if (a->kind == KIND_SETUP) {
         if (ends_with(file, ".msi")) {
             char cmd[1200];
@@ -1549,7 +1298,7 @@ static int install_manifest(Package *p, Record *r)
         if (r->location[0] && is_dir(r->location)) delete_tree(r->location);          /* (an upgrade) */
         make_dirs(dest);
         if (ieq(in->type, "zip")) {
-            code = unzip(file, dest, NULL);
+            code = unzip(file, dest);
             if (code != 0) { printf("Could not unpack the package (7-Zip: %ld)\n", code); return (int)E_INSTALL_FAILED; }
             snprintf(target, sizeof(target), "%s\\%s", dest, in->nested_files[0]);
             for (char *c = target; *c; c++) if (*c == '/') *c = '\\';
@@ -1570,7 +1319,7 @@ static int install_manifest(Package *p, Record *r)
         if (ieq(in->type, "zip")) {
             char unpacked[MAX_PATH];
             snprintf(unpacked, sizeof(unpacked), "%s\\unpacked", dir);
-            code = unzip(file, unpacked, NULL);
+            code = unzip(file, unpacked);
             if (code != 0) { printf("Could not unpack the package (7-Zip: %ld)\n", code); return (int)E_INSTALL_FAILED; }
             snprintf(run_file, sizeof(run_file), "%s\\%s", unpacked, in->nested_files[0]);
             for (char *c = run_file; *c; c++) if (*c == '/') *c = '\\';
@@ -1744,7 +1493,7 @@ static bool dep_installed(const StoreApp *a) { return store_installed(a, NULL); 
 static int install_dependencies(const Package *p)
 {
     int sevenzip = -1, need[STORE_QUEUE_MAX];
-    if (!exists(SEVEN_ZIP))
+    if (!exists(STORE_7ZIP))
         for (int i = 0; i < g_cat->count; i++)
             if (!_stricmp(g_cat->apps[i].name, "7-Zip")) sevenzip = i;
     int n = store_requirements(g_cat, p->store, dep_installed, sevenzip, need, STORE_QUEUE_MAX);
@@ -2137,7 +1886,7 @@ static int cmd_uninstall(Args *a)
         if (ap->kind == KIND_ARCHIVE && !ap->system) {
             snprintf(path, sizeof(path), "C:\\Programs\\%s", ap->dest);
             if (!delete_tree(path)) { printf("Could not delete %s\n", path); return (int)E_UNINSTALL_FAILED; }
-            system_path(ap, false);
+            store_path(ap, false);
         } else if (ap->kind == KIND_PORTABLE) {
             snprintf(path, sizeof(path), "C:\\Downloads\\%s", ap->file);
             DeleteFileA(path);
@@ -2169,16 +1918,6 @@ static int cmd_uninstall(Args *a)
 }
 
 /* Save a validated catalog as @path, through a temporary file */
-static bool save_store_catalog(const char *path, const Buf *b)
-{
-    char tmp[MAX_PATH];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE *o = fopen(tmp, "wb");
-    bool ok = o && fwrite(b->data, 1, b->len, o) == b->len;
-    if (o) fclose(o);
-    return ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
-}
-
 /* The App Store's catalog, refreshed as the Store's Refresh does: from the
  * default channel the nightly run's catalog-2.json, else catalog.json */
 static int refresh_store_catalog(void)
@@ -2189,7 +1928,7 @@ static int refresh_store_catalog(void)
         Buf n = {0};
         DWORD st = http(STORE_CATALOG2_URL, NULL, &n, NULL, NULL, false);
         StoreCatalog *c = st == 200 && n.data ? store_catalog_parse(n.data, (UINT32)n.len) : NULL;
-        bool ok = c && c->schema == 2 && save_store_catalog("C:" STORE_CATALOG2_PATH, &n);
+        bool ok = c && c->schema == 2 && save_file("C:" STORE_CATALOG2_PATH, n.data, n.len);
         free(c); free(n.data);
         if (ok) { printf("  novaos: Done\n"); return 0; }
     }
@@ -2210,7 +1949,7 @@ static int refresh_store_catalog(void)
         return 1;
     }
     free(c);
-    bool ok = save_store_catalog("C:" STORE_CATALOG_PATH, &b);
+    bool ok = save_file("C:" STORE_CATALOG_PATH, b.data, b.len);
     if (ok) DeleteFileA("C:" STORE_CATALOG2_PATH);      /* (the list now in use, as the App Store does) */
     free(b.data);
     printf("  novaos: %s\n", ok ? "Done" : "could not save the catalog");

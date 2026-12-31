@@ -1,10 +1,20 @@
 /* Bounded JSON catalog reader. A candidate owns its decoded strings and is
  * published only after the entire document and every install path validate. */
 #pragma once
-/* The includer defines GdiColor and GDI_C (the kernel: gdi.h); winget.exe
- * (userland/programs/winget.c) reads the same catalog with this parser.
- *
- * What the downloaded file is, and how it is installed */
+/* The App Store (userland/programs/novastore.c) and winget.exe (winget.c)
+ * read the same catalog with this parser.  An includer that draws has
+ * GdiColor and GDI_C from novaui.h.  uint32_t and bool are C's own, so it
+ * goes with windows.h and without. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef GDI_C
+typedef unsigned GdiColor;
+#define GDI_C(r, g, b) ((GdiColor)((r) << 16 | (g) << 8 | (b)))
+#endif
+
+/* What the downloaded file is, and how it is installed */
 enum {
     KIND_SETUP,        /* a 64-bit installer (.exe) or a Windows Installer package (.msi) */
     KIND_PORTABLE,     /* the 64-bit program itself: Run it from Downloads */
@@ -243,11 +253,26 @@ static bool sc_text(const char *s, size_t limit)
     for (; *s; s++) if ((unsigned char)*s < 32 || (unsigned char)*s == 127) return false;
     return true;
 }
+/* An https address: a host (an IPv6 one in brackets) and maybe a port */
 static bool sc_url(const char *url)
 {
-    char host[128], path[512]; UINT16 port; bool https;
-    return sc_text(url, 500) && !strchr(url, ' ') && !strncmp(url, "https://", 8) &&
-           NetParseUrl(url, host, sizeof(host), &port, path, sizeof(path), &https) && https;
+    if (!sc_text(url, 500) || strchr(url, ' ') || strncmp(url, "https://", 8)) return false;
+    const char *p = url + 8, *host = p;
+    size_t n;
+    if (*p == '[') {
+        p = strchr(p, ']');
+        if (!p) return false;
+        n = (size_t)(p++ - host - 1);
+    } else {
+        p += strcspn(p, "/:?#");
+        n = (size_t)(p - host);
+    }
+    if (!n || n > 127) return false;
+    if (*p != ':') return true;
+    unsigned v = 0;
+    if (*++p < '0' || *p > '9') return false;
+    for (; *p >= '0' && *p <= '9'; p++) if ((v = v * 10 + (unsigned)(*p - '0')) > 65535) return false;
+    return v != 0;
 }
 static bool sc_path(const char *s, bool single, bool absolute)
 {
@@ -268,7 +293,7 @@ static bool sc_system(const char *s, const char *dest)
     if (!s) return true;
     if (!sc_text(s, 480) || !dest) return false;
     while (*s) {
-        char token[RAMFS_PATH_MAX]; int n = 0;
+        char token[256]; int n = 0;
         while (*s && *s != ' ') { if (n == (int)sizeof(token) - 1) return false; token[n++] = *s++; }
         token[n] = 0;
         if (*s) s++;
@@ -475,10 +500,10 @@ static bool sc_requires(StoreCatalog *c)
     for (int i = 0; i < c->count; i++) if (sc_cycle(c, i, state)) return false;
     return true;
 }
-static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
+static StoreCatalog *store_catalog_parse(const char *data, uint32_t len)
 {
     if (!data || !len || len > STORE_JSON_MAX || memchr(data, 0, len)) return NULL;
-    StoreCatalog *c = kzalloc(sizeof(*c) + len + 1); if (!c) return NULL;
+    StoreCatalog *c = calloc(1, sizeof(*c) + len + 1); if (!c) return NULL;
     memcpy(c->text, data, len);
     StoreJson j = { c->text, c->text + len }; unsigned seen = 0, version = 0;
     if (!sj_take(&j, '{')) goto bad;
@@ -517,7 +542,7 @@ static StoreCatalog *store_catalog_parse(const char *data, UINT32 len)
     if ((seen & 3) != 3 || j.p != j.end || (c->schema == 1 && len > STORE_V1_JSON_MAX) || !sc_requires(c)) goto bad;
     return c;
 bad:
-    kfree(c); return NULL;
+    free(c); return NULL;
 }
 
 /* The programs to install before catalog entry @i, each after what it needs
@@ -605,10 +630,10 @@ static bool sb_badge(StoreJson *j, StoreBadge *b)
     else return false;
     return true;
 }
-static StoreBadges *store_badges_parse(const char *data, UINT32 len)
+static StoreBadges *store_badges_parse(const char *data, uint32_t len)
 {
     if (!data || !len || len > STORE_BADGES_MAX || memchr(data, 0, len)) return NULL;
-    StoreBadges *c = kzalloc(sizeof(*c) + len + 1); if (!c) return NULL;
+    StoreBadges *c = calloc(1, sizeof(*c) + len + 1); if (!c) return NULL;
     memcpy(c->text, data, len);
     StoreJson j = { c->text, c->text + len }; unsigned seen = 0, version = 0;
     if (!sj_take(&j, '{')) goto bad;
@@ -642,7 +667,7 @@ static StoreBadges *store_badges_parse(const char *data, UINT32 len)
     if (seen != 15 || j.p != j.end) goto bad;
     return c;
 bad:
-    kfree(c); return NULL;
+    free(c); return NULL;
 }
 /* A schema 2 catalog's badges: each program the nightly run tested, with
  * its result, rating and pictures (pointing into @c, so they go with it);
@@ -650,7 +675,7 @@ bad:
 static StoreBadges *store_badges_of(const StoreCatalog *c)
 {
     if (!c || c->schema != 2 || !c->date || !c->commit) return NULL;
-    StoreBadges *b = kzalloc(sizeof(*b));
+    StoreBadges *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
     b->date = c->date; b->commit = c->commit;
     for (int i = 0; i < c->count; i++) {

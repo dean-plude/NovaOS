@@ -314,7 +314,6 @@ set(KERNEL_C_SOURCES
     apps/glyphs.c
     apps/netprompt.c
     apps/iconset.c
-    apps/store.c
     lib/string.c
 )
 

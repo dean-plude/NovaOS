@@ -923,7 +923,8 @@ void wnd_set_pos(Wnd *w, HWND after, int x, int y, int cx, int cy, UINT flags)
         if ((sized || (flags & SWP_FRAMECHANGED)) && W_quiet(p.hwnd)) wnd_size_limits(w);
         if (flags & SWP_SHOWWINDOW) ShowWindow(w->h, (flags & SWP_NOACTIVATE) ? SW_SHOWNA : SW_SHOW);
         if (flags & SWP_HIDEWINDOW) ShowWindow(w->h, SW_HIDE);
-        if (!(flags & SWP_NOZORDER) && !(flags & SWP_NOACTIVATE) && w->kid && (w->style & WS_VISIBLE))
+        if (!(flags & SWP_NOZORDER) && after == HWND_BOTTOM && w->kid) NtNovaGuiCtl(w->kid, CTL_SHOW, 6, NULL);
+        else if (!(flags & SWP_NOZORDER) && !(flags & SWP_NOACTIVATE) && w->kid && (w->style & WS_VISIBLE))
             NtNovaGuiCtl(w->kid, CTL_ACTIVATE, 0, NULL);
         if (flags & SWP_FRAMECHANGED) invalidate_nc(w);
     } else if (moved || sized || (flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) {

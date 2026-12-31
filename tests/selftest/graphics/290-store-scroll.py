@@ -10,7 +10,7 @@ import re, time
 
 VIEW = re.compile(r'\[STORE\] view: Home: scrolled (\d+) of (\d+) px, page (\d+); '
                   r'bar:([a-z ]*); list (\d+),(\d+) (\d+)x(\d+)')
-ROW_H = 84                                       # kernel/apps/store.c
+ROW_H = 84                                       # userland/programs/novastore.c
 state = {'why': 'the App Store was not driven'}
 
 

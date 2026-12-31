@@ -251,6 +251,11 @@ WND *WmOpen(const char *title, int cw, int ch, unsigned bg)
 }
 
 void WmShow(WND *w) { ShowWindow(nui_hwnd(w), SW_SHOW); }
+void WmShowBehind(WND *w)
+{
+    ShowWindow(nui_hwnd(w), SW_SHOWNOACTIVATE);
+    SetWindowPos(nui_hwnd(w), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
 
 void WmCenter(WND *w)
 {

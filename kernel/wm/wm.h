@@ -164,6 +164,7 @@ WND *WmActiveWindow(void);
 void WmDump(void);
 
 void WmMinimize(WND *w);
+void  WmLower(WND *w);                    /* below every other window */
 /* The close button / Alt+F4: asks on_close_request, or closes */
 void WmRequestClose(WND *w);
 void WmToggleMaximize(WND *w);

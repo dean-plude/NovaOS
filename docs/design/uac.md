@@ -102,9 +102,14 @@ could not register (HKCR is HKLM's `SOFTWARE\Classes` here, with no
 per-user merge yet); `advapi32`'s service queries read the state without
 asking to write.
 
-Who runs elevated without the person asking: the App Store's installers
-and its 7-Zip unpacking (`UmSpawnElevated`, as Windows' Store installs as
-the system).  An `.msi` opened from File Explorer asks first (Windows'
+Who runs elevated without the person asking: the App Store and
+Settings, which the desktop starts with an administrator's own full token
+(`UmSpawnDetachedFull`), and so the App Store's installers and its 7-Zip
+unpacking; the Terminal's `store` command, which starts
+`System32\store.exe` the same way.  A standard user's App Store runs as
+that user: it looks and downloads, and to install, update or remove it
+starts itself again through UAC's prompt.  What the App Store opens is
+started by the desktop, with the user's ordinary rights.  An `.msi` opened from File Explorer asks first (Windows'
 installer service elevates a per-machine install the same way), and so
 does `msiexec.exe` typed in the Terminal: its manifest asks for
 administrator, since every NovaOS install is per-machine (`ALLUSERS=1`)

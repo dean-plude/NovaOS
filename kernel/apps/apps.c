@@ -71,6 +71,7 @@ static const struct { AppId id; const char *exe; Start start; } g_system_apps[] 
     { APP_SETUP,    "novasetup.exe", UmSpawnDetachedOwn },  /* userland/programs/novasetup.c (writes disks) */
     { APP_WELCOME,  "welcome.exe",  UmSpawnDetachedOwn },   /* userland/programs/welcome.c (names the account) */
     { APP_SETTINGS, "novasettings.exe", UmSpawnDetachedFull },   /* userland/programs/novasettings.c (changes what an administrator may) */
+    { APP_STORE,    "novastore.exe", UmSpawnDetachedFull },      /* userland/programs/novastore.c (installs as an administrator) */
     { APP_TASKMGR,  "taskmgr.exe",  UmSpawnDetached },      /* userland/programs/taskmgr.c */
 };
 #define N_SYSTEM_APPS (sizeof(g_system_apps) / sizeof(g_system_apps[0]))
@@ -142,7 +143,6 @@ void AppLaunch(AppId id)
     case APP_TERMINAL: TerminalOpen(); break;
     case APP_NETSURF:  netsurf_launch(); break;
     case APP_FIREFOX:  firefox_launch(); break;
-    case APP_STORE:    StoreOpen(); break;
     default:           PlaceholderOpen(id); break;
     }
 }

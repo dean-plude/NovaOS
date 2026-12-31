@@ -19,8 +19,10 @@ name: Nightly app corpus
     - tests/reference/**
     - tools/appcorpus.py
     - tools/download_cache.py
-    - kernel/apps/store.c
-    - kernel/apps/store_catalog.h
+    - userland/programs/novastore/**
+    - userland/programs/appstore/**
+    - userland/programs/novastore.c
+    - userland/programs/store.c
     - tools/bundle_firefox.py
     - tools/bundle_mesa.py
     - tools/build_vkd3d_proton.py

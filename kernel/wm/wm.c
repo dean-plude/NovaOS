@@ -334,6 +334,12 @@ static void raise_owned(const WND *w, int depth)
     }
 }
 
+void WmLower(WND *w)
+{
+    for (int i = 0; i < WM_MAX_WINDOWS; i++) if (g_used[i] && g_windows[i].z <= w->z && &g_windows[i] != w) w->z = g_windows[i].z - 1;
+    mark_dirty();
+}
+
 static WND *by_id(int id)
 {
     for (int i = 0; i < WM_MAX_WINDOWS; i++) if (g_used[i] && g_windows[i].id == id) return &g_windows[i];

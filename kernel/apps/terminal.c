@@ -1439,7 +1439,8 @@ static void proc_output(Term *t, const char *s, int n)
     t->scroll = 0;
 }
 
-static bool start_program(Term *t, RamNode *exe, const char *cmdline)
+static bool start_program_as(Term *t, RamNode *exe, const char *cmdline,
+                             UmSpawnJob *(*start)(RamNode *, const char *, RamNode *, UmConsole *))
 {
     Job *j = &t->job;
     memset(j, 0, sizeof(*j));
@@ -1448,7 +1449,7 @@ static bool start_program(Term *t, RamNode *exe, const char *cmdline)
     UmConsoleSetSize(j->con, term_cols(t), term_rows(t));
     /* mapped on a worker thread, so a large program does not hold up the
      * desktop; term_tick picks the process up */
-    j->starting = t->sudo ? UmSpawnStartElevated(exe, cmdline, t->cwd, j->con) : UmSpawnStart(exe, cmdline, t->cwd, j->con);
+    j->starting = (t->sudo ? UmSpawnStartElevated : start)(exe, cmdline, t->cwd, j->con);
     if (!j->starting) {
         terr(t, "Not enough memory.");
         job_end(t);
@@ -1456,6 +1457,11 @@ static bool start_program(Term *t, RamNode *exe, const char *cmdline)
     }
     j->kind = JOB_PROC;
     return true;
+}
+
+static bool start_program(Term *t, RamNode *exe, const char *cmdline)
+{
+    return start_program_as(t, exe, cmdline, UmSpawnStart);
 }
 
 static void proc_finish(Term *t)
@@ -1690,22 +1696,10 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
     else if (is(c, "sysinfo") || is(c, "neofetch")) cmd_sysinfo(t);
     else if (is(c, "dmesg"))                    cmd_dmesg(t);
     else if (is(c, "start") || is(c, "open"))   cmd_start(t, argc, argv);
-    else if (is(c, "store")) {
-        if (argc == 2 && is(argv[1], "close")) tprint(t, StoreClose());
-        else if (argc == 2 && is(argv[1], "open")) { StoreOpen(); tprint(t, "Opened the App Store."); }
-        else if (argc == 2 && is(argv[1], "refresh")) tprint(t, StoreRefresh());
-        else if (argc == 2 && is(argv[1], "updates")) { StoreShowUpdates(); tprint(t, "Opened the App Store's app updates."); }
-        else if (argc == 2 && is(argv[1], "update")) tprint(t, StoreUpdate(""));
-        else if (argc < 3 || (!is(argv[1], "install") && !is(argv[1], "update") && !is(argv[1], "remove")))
-            terr(t, "Usage: store install|update|remove <program name> | store update | store open | store refresh | store updates | store close");
-        else {
-            char name[64];
-            int n = 0;
-            name[0] = '\0';
-            for (int i = 2; i < argc && n < (int)sizeof(name) - 1; i++)   /* "store install Mesa 3D" */
-                n += ksnprintf(name + n, sizeof(name) - n, i > 2 ? " %s" : "%s", argv[i]);
-            tprint(t, is(argv[1], "install") ? StoreInstall(name) : is(argv[1], "update") ? StoreUpdate(name) : StoreRemove(name));
-        }
+    else if (is(c, "store")) {                   /* store.exe, with the rights the desktop gives the App Store itself */
+        RamNode *exe = RamfsResolve(NULL, "\\Windows\\System32\\store.exe");
+        if (exe) start_program_as(t, exe, original, UmSpawnStartFull);
+        else terr(t, "store.exe is missing.");
     }
     else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
     else if (is(c, "cls") || is(c, "clear"))    t->count = 0;

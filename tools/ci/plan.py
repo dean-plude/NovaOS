@@ -18,9 +18,10 @@ def docs_only(paths):
 # What the nightly app corpus depends on.  On a pull request nightly.yml
 # starts only when one of these changed (its paths filter lists the same
 # entries: tests/tools/test_ci_rebuild.py checks that they agree).
-CORPUS_DIRS = ('userland/store/', 'tests/appcorpus/', 'tests/reference/')
-CORPUS_FILES = {'tools/appcorpus.py', 'tools/download_cache.py', 'kernel/apps/store.c',
-                'kernel/apps/store_catalog.h', 'tools/bundle_firefox.py', 'tools/bundle_mesa.py',
+CORPUS_DIRS = ('userland/store/', 'tests/appcorpus/', 'tests/reference/', 'userland/programs/novastore/',
+               'userland/programs/appstore/')
+CORPUS_FILES = {'tools/appcorpus.py', 'tools/download_cache.py', 'userland/programs/novastore.c',
+                'userland/programs/store.c', 'tools/bundle_firefox.py', 'tools/bundle_mesa.py',
                 'tools/build_vkd3d_proton.py', '.github/workflows/nightly.yml'}
 
 

@@ -1,4 +1,4 @@
-# The App Store downloading as from a real site (kernel/apps/store.c) against
+# The App Store downloading as from a real site (userland/programs/novastore.c) against
 # tools/h2server.js: its certificate trusted (certutil), the catalog taken
 # from https://10.0.2.2:18443/store/catalog.json, and "Store Download Test"
 # fetched: a redirect to a signed address of ~1,000 characters, as GitHub's

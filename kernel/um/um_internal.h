@@ -498,12 +498,9 @@ typedef struct {
     const UINT8    *runtime;            /* STARTUPINFO's lpReserved2 bytes (the C runtime's), or NULL */
     UINT32          runtime_len;
     bool            suspended;          /* CREATE_SUSPENDED: the first thread waits for NtResumeThread */
-    bool            elevated;           /* as administrator, nobody asked (UmSpawnElevated) */
 } UmSpawnOpts;
-UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                       const UmSpawnOpts *o, char *err, int err_cap);
-/* um_spawn_ex in two steps: map the images (with @yield, the desktop lock
- * is let go meanwhile; see um.c), then finish under the caller's locks */
+/* Start a program in two steps: map the images (with @yield, the desktop
+ * lock is let go meanwhile; see um.c), then finish under the caller's locks */
 /* @elevate: UM_ELEVATE_MANIFEST as the program's manifest asks, UM_ELEVATE_ASK
  * UAC's prompt as for requireAdministrator, UM_ELEVATE_SILENT as administrator without asking,
  * UM_ELEVATE_OWN that for an administrator's sign-in and the prompt for a standard user's,

@@ -47,26 +47,21 @@ RamNode   *UmFindProgram(RamNode *cwd, const char *name);
 
 /* Start @exe with command line @cmdline (UTF-8/ASCII), current directory
  * @cwd, standard handles on @con (NULL: output is discarded and input is
- * at end of file).  NULL with @err set on failure. */
-UmProcess *UmSpawn(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                   char *err, int err_cap);
-/* UmSpawn as administrator without asking: the App Store's installers and
- * unpacking (Windows' Store installs as the system) */
-UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                           char *err, int err_cap);
-/* UmSpawn without waiting (from the desktop thread, under the desktop
- * lock): the program is mapped on a worker thread.  Poll with UmSpawnPoll
- * until it returns true (then *proc is the process, or NULL with @err set;
- * the job is gone); UmSpawnAbandon gives up on it (the process is ended
- * if it started).  NULL if out of memory. */
+ * at end of file), without waiting (from the desktop thread, under the
+ * desktop lock): the program is mapped on a worker thread.  Poll with
+ * UmSpawnPoll until it returns true (then *proc is the process, or NULL
+ * with @err set; the job is gone); UmSpawnAbandon gives up on it (the
+ * process is ended if it started).  NULL if out of memory. */
 typedef struct UmSpawnJob UmSpawnJob;
 UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
 /* ... run as administrator once UAC's prompt agrees (the Terminal's sudo,
  * as Windows 11's sudo runs a command in the same window) */
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
+/* ... with an administrator's own full token, unasked; a standard user's as it is */
+UmSpawnJob *UmSpawnStartFull(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con);
 bool        UmSpawnPoll(UmSpawnJob *j, UmProcess **proc, char *err, int err_cap);
 void        UmSpawnAbandon(UmSpawnJob *j);
-/* Start a program to run on its own (UmSpawn + UmDetach) without waiting
+/* Start a program to run on its own (UmSpawnStart, then UmDetach) without waiting
  * for it to load; a failure is logged.  False if out of memory. */
 bool        UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as administrator once UAC's prompt agrees (an .msi opened from the desktop) */
@@ -74,7 +69,7 @@ bool        UmSpawnDetachedElevated(RamNode *exe, const char *cmdline, RamNode *
 /* ... one of the desktop's own (Welcome, Install NovaOS): as administrator
  * without asking when one is signed in; a standard user is asked */
 bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
-/* ... Settings: the same, but a standard user's runs as that user, unasked */
+/* ... Settings, the App Store: the same, but a standard user's runs as that user, unasked */
 bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as a service: in no account's sign-in, so a sign-out leaves it running */
 bool        UmSpawnService(RamNode *exe, const char *cmdline, RamNode *cwd);

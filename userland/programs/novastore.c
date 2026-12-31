@@ -1,13 +1,17 @@
 /*
- * store.c — App Store: a catalog of open-source Windows programs that
+ * novastore.exe — App Store: a catalog of open-source Windows programs that
  * NovaOS downloads to C:\Downloads and runs unmodified.
  *
+ *   novastore                      the window (a second start brings it forward)
+ *   novastore /quiet               the window behind the active one (store.exe)
+ *   novastore /do install NAME     the window, then NAME's button (also: update,
+ *                                  remove), as an administrator's
+ *
  * The catalog is read from JSON (name, publisher, download URL, and where the
- * installed program ends up).  "Get" fetches the installer over HTTP(S)
- * with the same asynchronous network operations the Terminal's wget
- * uses, following redirects to signed download URLs and trying again
- * (from the catalog's address) after a failure that may pass: a timeout,
- * a dropped connection, a 5xx or 429 answer.  "Install" runs the
+ * installed program ends up).  "Get" fetches the installer over HTTPS
+ * (novastore/sys.c), following redirects to signed download URLs and trying
+ * again (from the catalog's address) after a failure that may pass: a
+ * timeout, a dropped connection, a 5xx or 429 answer.  "Install" runs the
  * downloaded installer; "Open" starts the program once its executable
  * exists under C:\Programs.
  *
@@ -21,28 +25,27 @@
  * page scrolls with the built-in apps' scroll bar (UiScroll, as File
  * Explorer's).  The Updates page lists the installed apps the catalog has
  * a newer version of (each row's Update); NovaOS itself updates from
- * Settings' NovaOS Update page (userland/programs/novasettings/update.c).
+ * Settings' NovaOS Update page (novasettings/update.c).
  *
  * Runtimes (Mesa 3D, DXVK, .NET...) have no page of their own: a program's
  * "requires" names them, and Get or Install first fetches and installs
  * what is missing, one after another (the queue), then does its own part.
+ *
+ * The desktop starts an administrator's App Store with the administrator's
+ * own token, so it installs without asking.  A standard user's looks and
+ * downloads; to install, update or remove it starts itself again as
+ * administrator (UAC asks for one's password).  What it opens runs with
+ * the user's ordinary rights: the desktop starts it (UiOpen).  store.exe
+ * passes the Terminal's "store ..." commands on to the window (command()).
  */
 
-#include "apps.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-#include "../ke/printf.h"
-#include "../ke/scheduler.h"
-#include "../net/net.h"
-#include "../um/um.h"
-#include "../fs/fsec.h"
-#include "../wm/desktop.h"
-#include "../gdi/png.h"
-
-/* -----------------------------------------------------------------------
- * Catalog
- * ----------------------------------------------------------------------- */
-#include "store_catalog.h"
+#include <novaui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "appstore/install.h"
+#include "novastore/sys.h"
+#include "novastore/ask.h"
 
 /* The sidebar's pages, in its order */
 enum { PG_HOME, PG_GAMES, PG_GRAPHICS, PG_MEDIA, PG_OFFICE, PG_INTERNET, PG_DEVELOPER, PG_UTILITIES,
@@ -65,10 +68,19 @@ static bool g_badges_own;                  /* they come from the schema 2 catalo
 #define g_catalog (g_store_catalog->apps)
 #define N_APPS (g_store_catalog ? g_store_catalog->count : 0)
 
+/* What this PC has of each program, as last looked (look(): asking the
+ * file system for every row at every paint would be slow) */
+typedef struct {
+    bool installed;                /* its program is there (StoreApp.exe) */
+    bool downloaded;               /* its file is in C:\Downloads */
+    char have[64];                 /* the version on record, or "" */
+} There;
+static There g_there[STORE_MAX_APPS];
+
 /* -----------------------------------------------------------------------
  * State
  * ----------------------------------------------------------------------- */
-enum { DL_NONE, DL_RESOLVE, DL_FETCH, DL_FAILED, DL_RETRY };
+enum { DL_NONE, DL_FETCH, DL_RETRY };
 
 #define DL_ATTEMPTS 3              /* tries per download before "Failed" */
 
@@ -92,26 +104,25 @@ typedef struct {
     UiScroll bar;                  /* the page's scroll bar: pixels down */
     int     logged[8];             /* the view last logged (log_view) */
     Hit     down;                  /* what the mouse button went down on */
+    char    todo[128];             /* /do: the command for the first tick */
+    bool    closing;               /* "store close": at the next tick */
+    int     looked;                /* the next program to look at again (look_on) */
     /* the one download in flight */
     int     dl;                    /* catalog index, or -1 */
-    int     phase;
-    NetOp  *op;
-    UINT32  shown;                 /* bytes shown in the progress text */
+    int     phase;                 /* DL_* */
+    void   *op;                    /* its fetch */
+    unsigned long long got, shown; /* bytes here, and in the progress text */
     int     attempt;               /* 1..DL_ATTEMPTS */
-    UINT64  retry_at;              /* DL_RETRY: when (ticks) */
-    char    host[128], path[NET_URL_MAX], loc[NET_URL_MAX];
-    UINT16  port;
-    bool    https;
-    int     redirects;
+    UINT64  retry_at;              /* DL_RETRY: when (UiTicks) */
     char    msg[STORE_MAX_APPS][72];       /* per-app status line */
     bool    bad[STORE_MAX_APPS];           /* the status line reports a failure */
     /* 7-Zip unpacking an archive */
-    UmProcess *unpack;
+    void   *unpack;
     int     unpack_i;              /* catalog index, or -1 */
-    char    tar[RAMFS_PATH_MAX];   /* a .tar.gz's .tar: unpacked next, then deleted */
+    char    tar[STORE_PATH];       /* a .tar.gz's .tar: unpacked next, then deleted */
     bool    tar_layer;             /* 7-Zip is taking the .gz layer off */
     /* installers the Store started, until they end (setup_tick) */
-    UmProcess *setup[STORE_MAX_APPS];
+    void   *setup[STORE_MAX_APPS];
     /* the queue: what a program needs, installed one by one before the
      * program itself is fetched (or installed, after Install) */
     int     q[STORE_QUEUE_MAX];    /* catalog indices, the program last */
@@ -121,19 +132,14 @@ typedef struct {
     /* My apps: Update fetches the catalog's newer version and installs it
      * over the old one; Remove runs winget uninstall */
     bool    updating[STORE_MAX_APPS];
-    UmProcess *remover;            /* winget.exe removing remove_i */
+    void   *remover;               /* winget.exe removing remove_i */
     int     remove_i;
-    NetOp  *catalog_op;
-    int     catalog_phase, catalog_redirects;
-    char    catalog_host[128], catalog_path[512], catalog_msg[96];
-    UINT16  catalog_port;
-    int     catalog_stage;         /* CAT_*: what the refresh is fetching */
+    void   *catalog_op;            /* the refresh's fetch */
+    int     catalog_stage;         /* CAT_*: what it is fetching */
+    char    catalog_msg[96];
     /* the badges' pictures (media_next): one fetch at a time */
-    NetOp  *media_op;
-    int     media_phase, media_redirects;
+    void   *media_op;
     int     media_i, media_kind;   /* the badge and which picture (0 icon, 1 screenshot) */
-    char    media_host[128], media_path[512];
-    UINT16  media_port;
     bool    media_want;            /* look for a picture to fetch at the next tick */
     bool    media_pruned;          /* pictures no badge names were deleted */
     UINT8   media_failed[STORE_MAX_APPS];  /* bit 1 << kind: that fetch failed; not again until new badges */
@@ -148,12 +154,40 @@ static bool setup_running(const Store *s);
 #define BTN_H    30
 #define TILE     48
 
-static WND *g_store;               /* the one Store window */
+/* Ask this PC about program @i again; true: something changed */
+static bool look(int i)
+{
+    const StoreApp *a = &g_catalog[i];
+    There now = { 0 }, *was = &g_there[i];
+    char path[STORE_PATH], id[130];
+    Record r;
+    now.installed = store_program(a, path);
+    snprintf(path, sizeof(path), "C:\\Downloads\\%s", a->file);
+    now.downloaded = exists(path) && !is_dir(path);
+    store_app_id(a, id, sizeof(id));
+    if ((now.installed || now.downloaded) && record_read(id, &r)) snprintf(now.have, sizeof(now.have), "%s", r.version);
+    if (now.installed == was->installed && now.downloaded == was->downloaded && !strcmp(now.have, was->have)) return false;
+    *was = now;
+    return true;
+}
+static void look_all(void) { for (int i = 0; i < N_APPS; i++) look(i); }
+/* Each tick a few more, so that what other programs install or delete
+ * shows within a few seconds */
+static bool look_on(Store *s)
+{
+    bool changed = false;
+    for (int k = 0; k < 4 && k < N_APPS; k++) {
+        if (s->looked >= N_APPS) s->looked = 0;
+        if (look(s->looked++)) changed = true;
+    }
+    return changed;
+}
+static const There *there(const StoreApp *a) { return &g_there[a - g_catalog]; }
 
 /* -----------------------------------------------------------------------
  * Pictures: each badge's icon and screenshot, fetched from beside the
- * badges once (their names carry their content's hash) into
- * C:\Windows\AppStore\Media and decoded when first drawn
+ * badges once (their names carry their content's hash) into the App
+ * Store's folder's Media and decoded when first drawn
  * ----------------------------------------------------------------------- */
 static GdiIcon *g_pic[STORE_MAX_APPS][2];   /* by badge index: icon, screenshot */
 static UINT8 g_pic_tried[STORE_MAX_APPS];   /* bit 1 << kind: decoded (or found missing) */
@@ -166,20 +200,11 @@ static void pics_forget(void)
     memset(g_pic_tried, 0, sizeof(g_pic_tried));
 }
 static const char *pic_path(const StoreBadge *b, int kind) { return kind ? b->shot : b->icon; }
-/* The cached file's name: the path with '/' as '-' ("icons-krita.0a1b2c3d4e.png") */
+/* The cached file's name: the path with '/' as '-' ("Media\icons-krita.0a1b2c3d4e.png") */
 static void pic_name(const char *path, char *out, size_t cap)
 {
-    size_t n = 0;
-    for (; path[n] && n + 1 < cap; n++) out[n] = path[n] == '/' ? '-' : path[n];
-    out[n] = 0;
-}
-static RamNode *pic_file(const char *path)
-{
-    char name[128];
-    pic_name(path, name, sizeof(name));
-    RamNode *dir = RamfsResolve(NULL, STORE_MEDIA_DIR);
-    RamNode *f = dir && dir->dir ? RamfsFind(dir, name) : NULL;
-    return f && !f->dir ? f : NULL;
+    snprintf(out, cap, "Media\\%s", path);
+    for (; *out; out++) if (*out == '/') *out = '-';
 }
 /* @a's icon (kind 0) or screenshot (1), or NULL: the letter tile and colour stay */
 static GdiIcon *app_pic(const StoreApp *a, int kind)
@@ -189,9 +214,13 @@ static GdiIcon *app_pic(const StoreApp *a, int kind)
     if (!path) return NULL;
     int i = (int)(b - g_store_badges->badges);
     if (!(g_pic_tried[i] & (1u << kind))) {
+        char name[136];
+        unsigned len;
         g_pic_tried[i] |= (UINT8)(1u << kind);
-        RamNode *f = pic_file(path);
-        if (f && f->size <= STORE_MEDIA_MAX && RamfsLoad(f)) g_pic[i][kind] = IconFromPng(f->data, f->size);
+        pic_name(path, name, sizeof(name));
+        char *png = SysLoad(name, STORE_MEDIA_MAX, &len);
+        if (png) g_pic[i][kind] = IconFromPng(png, len);
+        free(png);
     }
     return g_pic[i][kind];
 }
@@ -199,23 +228,33 @@ static GdiIcon *app_pic(const StoreApp *a, int kind)
 /* New badges: their pictures are looked for (and fetched) afresh */
 static void media_reset(Store *s)
 {
+    FetchEnd(s->media_op);                  /* (of the badges before) */
+    s->media_op = NULL;
     pics_forget();
-    if (!s) return;
     memset(s->media_failed, 0, sizeof(s->media_failed));
     s->media_pruned = false;
     s->media_want = true;
 }
 
+/* -----------------------------------------------------------------------
+ * The catalog
+ * ----------------------------------------------------------------------- */
+static void log_badges(const char *date, const char *commit)
+{
+    UiLog("[STORE] Badges: %d nightly results of %s (%s)\n", g_store_badges->count, date, commit);
+}
+
 /* The badges the last refresh saved: the App Store shows them offline too */
 static void badges_load(void)
 {
-    RamNode *f = RamfsResolve(NULL, STORE_BADGES_PATH);
-    if (!f || f->dir || f->size > STORE_BADGES_MAX || !RamfsLoad(f)) return;
-    StoreBadges *b = store_badges_parse(f->data, f->size);
-    if (!b) { kprintf("[STORE] Badges: %s is invalid\n", STORE_BADGES_PATH); return; }
-    kfree(g_store_badges); g_store_badges = b; g_badges_own = false;
-    pics_forget();
-    kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
+    unsigned len;
+    char *f = SysLoad("badges.json", STORE_BADGES_MAX, &len);
+    if (!f) return;
+    StoreBadges *b = store_badges_parse(f, len);
+    free(f);
+    if (!b) { UiLog("[STORE] Badges: badges.json is invalid\n"); return; }
+    free(g_store_badges); g_store_badges = b; g_badges_own = false;
+    log_badges(b->date, b->commit);
 }
 
 /* Show catalog @c: a schema 2 catalog carries its own badges; with a schema
@@ -224,35 +263,36 @@ static void badges_load(void)
 static void catalog_use(Store *s, StoreCatalog *c)
 {
     if (c->schema == 2) {
-        kfree(g_store_badges);
+        free(g_store_badges);
         g_store_badges = store_badges_of(c); g_badges_own = g_store_badges != NULL;
         media_reset(s);
-        if (g_store_badges)
-            kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", g_store_badges->count, c->date, c->commit);
+        if (g_store_badges) log_badges(c->date, c->commit);
     } else if (g_badges_own || !g_store_badges) {
-        if (g_badges_own) { kfree(g_store_badges); g_store_badges = NULL; g_badges_own = false; }
+        if (g_badges_own) { free(g_store_badges); g_store_badges = NULL; g_badges_own = false; }
         badges_load();
         media_reset(s);
     }
-    kfree(g_store_catalog); g_store_catalog = c;
+    free(g_store_catalog); g_store_catalog = c;
+    memset(g_there, 0, sizeof(g_there));
+    look_all();
 }
 
 /* Read the independently persisted catalog: the nightly run's (schema 2),
- * else the last list refreshed, else the image's copy, an offline fallback.
- * UI callbacks hold the file-system lock. */
+ * else the last list refreshed, else the image's copy, an offline fallback */
 static bool catalog_load(Store *s)
 {
-    const char *paths[] = { STORE_CATALOG2_PATH, STORE_CATALOG_PATH, STORE_DEFAULT_PATH };
-    static const char *msgs[] = { "Using nightly catalog", "Using saved catalog", "Using offline catalog" };
+    static const char *const names[] = { "catalog-2.json", "catalog.json", "default-catalog.json" };
+    static const char *const msgs[] = { "Using nightly catalog", "Using saved catalog", "Using offline catalog" };
     for (int i = 0; i < 3; i++) {
-        RamNode *f = RamfsResolve(NULL, paths[i]);
-        if (!f || f->dir || f->size > STORE_JSON_MAX || !RamfsLoad(f)) continue;
-        StoreCatalog *c = store_catalog_parse(f->data, f->size);
+        unsigned len;
+        char *f = SysLoad(names[i], STORE_JSON_MAX, &len);
+        StoreCatalog *c = f ? store_catalog_parse(f, len) : NULL;
+        free(f);
         if (!c) continue;
-        if (!g_badges_own) { kfree(g_store_badges); g_store_badges = NULL; }  /* (read afresh) */
+        if (!g_badges_own) { free(g_store_badges); g_store_badges = NULL; }  /* (read afresh) */
         catalog_use(s, c);
         strcpy(s->catalog_msg, msgs[i]);
-        kprintf("[STORE] Catalog: loaded %d apps from %s\n", N_APPS, paths[i]);
+        UiLog("[STORE] Catalog: loaded %d apps from %s\n", N_APPS, names[i]);
         return true;
     }
     strcpy(s->catalog_msg, "No valid catalog; refresh");
@@ -261,138 +301,89 @@ static bool catalog_load(Store *s)
 
 static void catalog_end(Store *s, const char *msg)
 {
-    if (s->catalog_op) NetRelease(s->catalog_op);
-    s->catalog_op = NULL; s->catalog_phase = DL_NONE;
-    strncpy(s->catalog_msg, msg, sizeof(s->catalog_msg) - 1);
-    s->catalog_msg[sizeof(s->catalog_msg) - 1] = 0;
-    kprintf("[STORE] Catalog: %s\n", s->catalog_msg);
-}
-static bool catalog_target(Store *s, const char *url)
-{
-    bool https;
-    return sc_text(url, 500) && !strchr(url, ' ') && !strncmp(url, "https://", 8) &&
-           NetParseUrl(url, s->catalog_host, sizeof(s->catalog_host), &s->catalog_port,
-                       s->catalog_path, sizeof(s->catalog_path), &https) && https;
-}
-static void catalog_fail(Store *s, const char *msg);
-static void catalog_resolve(Store *s)
-{
-    s->catalog_phase = DL_RESOLVE;
-    s->catalog_op = NetResolve(s->catalog_host);
-    if (!s->catalog_op) catalog_fail(s, "Catalog: network busy");
-}
-/* Start the refresh's step @stage from @url */
-static void catalog_step(Store *s, int stage, const char *url)
-{
-    if (s->catalog_op) NetRelease(s->catalog_op);
+    FetchEnd(s->catalog_op);
     s->catalog_op = NULL;
-    s->catalog_stage = stage; s->catalog_redirects = 0;
-    if (!catalog_target(s, url)) { catalog_fail(s, "Catalog URL must use HTTPS"); return; }
-    catalog_resolve(s);
+    snprintf(s->catalog_msg, sizeof(s->catalog_msg), "%s", msg);
+    UiLog("[STORE] Catalog: %s\n", s->catalog_msg);
 }
 /* A failed step: without the nightly catalog the list comes from the
  * channel; during the badges fetch the new list is already in use */
+static void catalog_step(Store *s, int stage, const char *url);
 static void catalog_fail(Store *s, const char *msg)
 {
     if (s->catalog_stage == CAT_NIGHTLY) {
-        kprintf("[STORE] Catalog: no nightly catalog; trying %s\n", STORE_CHANNEL);
+        UiLog("[STORE] Catalog: no nightly catalog; trying %s\n", STORE_CHANNEL);
         catalog_step(s, CAT_LIST, STORE_CHANNEL);
         return;
     }
     catalog_end(s, s->catalog_stage == CAT_BADGES ? "Catalog updated; badges kept" : msg);
 }
+/* Start the refresh's step @stage from @url */
+static void catalog_step(Store *s, int stage, const char *url)
+{
+    FetchEnd(s->catalog_op);
+    s->catalog_stage = stage;
+    s->catalog_op = FetchStart(url, NULL, stage == CAT_BADGES ? STORE_BADGES_MAX : STORE_JSON_MAX);
+    if (!s->catalog_op) catalog_fail(s, "Out of memory; keeping catalog");
+}
 static void catalog_refresh(Store *s)
 {
     if (s->catalog_op) return;
     if (s->dl >= 0 || s->unpack || s->qn || setup_running(s)) { catalog_end(s, "Finish the app operation first"); return; }
-    if (!NetAvailable()) { catalog_end(s, "Offline; keeping catalog"); return; }
-    char url[512]; strcpy(url, STORE_CATALOG2_URL);
+    if (!SysOnline()) { catalog_end(s, "Offline; keeping catalog"); return; }
+    const char *url = STORE_CATALOG2_URL;
     int stage = CAT_NIGHTLY;
-    RamNode *f = RamfsResolve(NULL, STORE_CHANNEL_PATH);
-    if (f) {                       /* a channel of one's own: its list, as it is */
+    unsigned n;
+    char *own = SysLoad("catalog-url.txt", 511, &n);
+    if (own) {                     /* a channel of one's own: its list, as it is */
         stage = CAT_LIST;
-        if (f->dir || !f->size || f->size >= sizeof(url) || !RamfsLoad(f) || memchr(f->data, 0, f->size)) {
-            catalog_end(s, "Invalid catalog URL file"); return;
-        }
-        memcpy(url, f->data, f->size); url[f->size] = 0;
-        size_t n = f->size;
-        while (n && (url[n-1] == '\n' || url[n-1] == '\r' || url[n-1] == ' ')) url[--n] = 0;
-    }
-    if (!catalog_target(s, url)) { catalog_end(s, "Catalog URL must use HTTPS"); return; }
+        while (n && (own[n - 1] == '\n' || own[n - 1] == '\r' || own[n - 1] == ' ')) own[--n] = 0;
+        url = own;
+    } else if (SysHas("catalog-url.txt")) { catalog_end(s, "Invalid catalog URL file"); return; }
     s->down.kind = HIT_NONE;
-    strcpy(s->catalog_msg, "Refreshing catalog...");
-    catalog_step(s, stage, url);
-}
-/* Cache a validated response with a same-directory rename. Failed writes or
- * malformed downloads cannot replace the last usable catalog. */
-static bool catalog_save(const char *name, const char *body, UINT32 len)
-{
-    RamNode *windows = RamfsResolve(NULL, "\\Windows");
-    RamNode *dir = windows ? RamfsCreate(windows, "AppStore", true) : NULL;
-    if (!dir) return false;
-    char tmpname[32]; strcpy(tmpname, name); strcat(tmpname, ".tmp");
-    RamNode *tmp = RamfsCreate(dir, tmpname, false);
-    if (!tmp) return false;
-    if (!RamfsWrite(tmp, body, len) || !RamfsRename(tmp, dir, name, true)) {
-        RamfsDelete(tmp); return false;
+    if (!sc_url(url)) catalog_end(s, "Catalog URL must use HTTPS");
+    else {
+        strcpy(s->catalog_msg, "Refreshing catalog...");
+        catalog_step(s, stage, url);
     }
-    return true;
+    free(own);
 }
+/* Failed writes or malformed downloads cannot replace the last usable catalog. */
 static bool catalog_tick(Store *s)
 {
-    NetOp *op = s->catalog_op;
-    if (!op) return false;
-    UINT32 max = s->catalog_stage == CAT_BADGES ? STORE_BADGES_MAX : STORE_JSON_MAX;
-    if (s->catalog_phase == DL_FETCH && op->len > max + 65536u) {
-        catalog_fail(s, "Catalog too large; kept old list"); return true;
-    }
-    if (op->state == NET_PENDING) return false;
-    if (op->state == NET_FAILED) { catalog_fail(s, "Refresh failed; keeping catalog"); return true; }
-    if (s->catalog_phase == DL_RESOLVE) {
-        NetIp ip = op->addr; NetRelease(op);
-        s->catalog_op = NetHttpGetAddr(&ip, s->catalog_port, s->catalog_host, s->catalog_path, true);
-        s->catalog_phase = DL_FETCH;
-        if (!s->catalog_op) catalog_fail(s, "Catalog: network busy");
+    Fetch f;
+    if (!s->catalog_op) return false;
+    FetchLook(s->catalog_op, &f);
+    if (f.state == FETCH_BUSY) return false;
+    if (f.state == FETCH_FAILED || f.status != 200) {
+        UiLog("[STORE] Catalog: %s: %s\n", f.host, f.state == FETCH_FAILED ? f.error : "no such file");
+        catalog_fail(s, "Refresh failed; keeping catalog");
         return true;
     }
-    const char *body; UINT32 len; char location[512];
-    int status = NetHttpParse(op, &body, &len, location, sizeof(location));
-    if (status >= 300 && status < 400 && location[0] && s->catalog_redirects++ < 8) {
-        bool valid;
-        if (location[0] == '/' && location[1] != '/' && sc_text(location, 500) && !strchr(location, ' ')) {
-            strcpy(s->catalog_path, location); valid = true;
-        } else valid = catalog_target(s, location);
-        if (!valid) { catalog_fail(s, "Invalid catalog redirect"); return true; }
-        NetRelease(op); s->catalog_op = NULL; catalog_resolve(s); return true;
-    }
-    if (status != 200) { catalog_fail(s, "Refresh failed; keeping catalog"); return true; }
     if (s->catalog_stage == CAT_BADGES) {
-        StoreBadges *b = store_badges_parse(body, len);
-        if (!b || !catalog_save("badges.json", body, len)) { kfree(b); catalog_fail(s, NULL); return true; }
-        kfree(g_store_badges); g_store_badges = b; g_badges_own = false;
+        StoreBadges *b = store_badges_parse(f.data, f.len);
+        if (!b || !SysSave("badges.json", f.data, f.len)) { free(b); catalog_fail(s, NULL); return true; }
+        free(g_store_badges); g_store_badges = b; g_badges_own = false;
         media_reset(s);
         catalog_end(s, "Catalog and badges updated");
-        kprintf("[STORE] Badges: %d nightly results of %s (%s)\n", b->count, b->date, b->commit);
+        log_badges(b->date, b->commit);
         return true;
     }
     bool nightly = s->catalog_stage == CAT_NIGHTLY;
-    StoreCatalog *c = store_catalog_parse(body, len);
-    if (c && nightly && c->schema != 2) { kfree(c); c = NULL; }
+    StoreCatalog *c = store_catalog_parse(f.data, f.len);
+    if (c && nightly && c->schema != 2) { free(c); c = NULL; }
     if (!c) { catalog_fail(s, "Invalid JSON; keeping catalog"); return true; }
-    if (!catalog_save(nightly ? "catalog-2.json" : "catalog.json", body, len)) {
-        kfree(c); catalog_fail(s, "Could not save; keeping catalog"); return true;
+    if (!SysSave(nightly ? "catalog-2.json" : "catalog.json", f.data, f.len)) {
+        free(c); catalog_fail(s, "Could not save; keeping catalog"); return true;
     }
-    if (!nightly) {                /* the list now shown replaces the nightly one on disk too */
-        RamNode *old = RamfsResolve(NULL, STORE_CATALOG2_PATH);
-        if (old && !old->dir) RamfsDelete(old);
-    }
+    if (!nightly) SysDrop("catalog-2.json");       /* the list now shown replaces the nightly one on disk too */
     catalog_use(s, c);
     memset(s->msg, 0, sizeof(s->msg)); memset(s->bad, 0, sizeof(s->bad));
     s->down.kind = HIT_NONE; s->detail = -1; UiScrollTo(&s->bar, 0); memset(s->logged, 0xFF, sizeof(s->logged));
-    kprintf("[STORE] Catalog: now %d apps (schema %d)\n", N_APPS, c->schema);
+    UiLog("[STORE] Catalog: now %d apps (schema %d)\n", N_APPS, c->schema);
     if (c->schema == 2) {          /* its own badges came with it */
         char m[96];
-        if (c->date) ksnprintf(m, sizeof(m), "Catalog and badges updated (nightly tests of %s)", c->date);
+        if (c->date) snprintf(m, sizeof(m), "Catalog and badges updated (nightly tests of %s)", c->date);
         else strcpy(m, "Catalog updated");
         catalog_end(s, m);
         return true;
@@ -403,299 +394,176 @@ static bool catalog_tick(Store *s)
     return true;
 }
 
-/* Delete the cached pictures no badge names any more (older nights') */
-static void media_prune(void)
+/* Does a badge name the cached picture @name? */
+static bool media_named(const char *name)
 {
-    RamNode *dir = RamfsResolve(NULL, STORE_MEDIA_DIR);
-    if (!dir || !dir->dir || !g_store_badges) return;
-    for (RamNode *f = dir->child, *next; f; f = next) {
-        next = f->next;
-        bool named = false;
-        for (int i = 0; i < g_store_badges->count && !named; i++)
-            for (int k = 0; k < 2 && !named; k++) {
-                const char *p = pic_path(&g_store_badges->badges[i], k);
-                char name[128];
-                if (p) { pic_name(p, name, sizeof(name)); named = !strcmp(name, f->name); }
-            }
-        if (!named && !f->dir) RamfsDelete(f);
-    }
+    for (int i = 0; i < g_store_badges->count; i++)
+        for (int k = 0; k < 2; k++) {
+            const char *p = pic_path(&g_store_badges->badges[i], k);
+            char file[136];
+            if (!p) continue;
+            pic_name(p, file, sizeof(file));
+            if (!strcmp(file + strlen("Media\\"), name)) return true;
+        }
+    return false;
 }
 /* Start fetching the next picture this PC lacks: the open app page's
  * screenshot first, then every icon, then every screenshot */
 static void media_next(Store *s)
 {
-    if (s->media_op || !g_store_badges || !NetAvailable()) return;
+    if (s->media_op || !g_store_badges || !SysOnline()) return;
     int want_i = -1, want_k = 0;
     const StoreBadge *open = s->detail >= 0 && s->detail < N_APPS ? store_badge(g_store_badges, g_catalog[s->detail].name) : NULL;
     for (int pass = 0; pass < 3 && want_i < 0; pass++)
         for (int i = 0; i < g_store_badges->count && want_i < 0; i++) {
             const StoreBadge *b = &g_store_badges->badges[i];
             int k = pass ? pass - 1 : 1;
+            char name[136];
             if (!pass && b != open) continue;
-            const char *p = pic_path(b, k);
-            if (p && !(s->media_failed[i] & (1u << k)) && !pic_file(p)) { want_i = i; want_k = k; }
+            if (!pic_path(b, k) || (s->media_failed[i] & (1u << k))) continue;
+            pic_name(pic_path(b, k), name, sizeof(name));
+            if (!SysHas(name)) { want_i = i; want_k = k; }
         }
     if (want_i < 0) {
-        if (!s->media_pruned) { s->media_pruned = true; media_prune(); }
+        if (!s->media_pruned) { s->media_pruned = true; SysPrune("Media", media_named); }   /* (older nights') */
         return;
     }
     char url[sizeof(STORE_MEDIA_BASE) + 128];
-    bool https;
-    ksnprintf(url, sizeof(url), "%s%s", STORE_MEDIA_BASE, pic_path(&g_store_badges->badges[want_i], want_k));
-    s->media_i = want_i; s->media_kind = want_k; s->media_redirects = 0;
-    if (!NetParseUrl(url, s->media_host, sizeof(s->media_host), &s->media_port, s->media_path,
-                     sizeof(s->media_path), &https) || !https) {
-        s->media_failed[want_i] |= (UINT8)(1u << want_k); s->media_want = true; return;
-    }
-    s->media_phase = DL_RESOLVE;
-    s->media_op = NetResolve(s->media_host);
-}
-/* Keep a fetched picture: written beside, then renamed over */
-static bool media_save(const char *path, const char *body, UINT32 len)
-{
-    RamNode *windows = RamfsResolve(NULL, "\\Windows");
-    RamNode *store = windows ? RamfsCreate(windows, "AppStore", true) : NULL;
-    RamNode *dir = store ? RamfsCreate(store, "Media", true) : NULL;
-    if (!dir) return false;
-    char name[128], tmpname[136];
-    pic_name(path, name, sizeof(name));
-    ksnprintf(tmpname, sizeof(tmpname), "%s.tmp", name);
-    RamNode *tmp = RamfsCreate(dir, tmpname, false);
-    if (!tmp) return false;
-    if (!RamfsWrite(tmp, body, len) || !RamfsRename(tmp, dir, name, true)) { RamfsDelete(tmp); return false; }
-    return true;
+    snprintf(url, sizeof(url), "%s%s", STORE_MEDIA_BASE, pic_path(&g_store_badges->badges[want_i], want_k));
+    s->media_i = want_i; s->media_kind = want_k;
+    s->media_op = FetchStart(url, NULL, STORE_MEDIA_MAX);
 }
 /* The picture fetch's next step; true when the window should be painted again */
 static bool media_tick(Store *s)
 {
-    NetOp *op = s->media_op;
-    if (!op) {
+    Fetch f;
+    if (!s->media_op) {
         if (s->media_want) { s->media_want = false; media_next(s); }
         return false;
     }
-    if (op->state == NET_PENDING && !(s->media_phase == DL_FETCH && op->len > STORE_MEDIA_MAX + 65536u)) return false;
-    bool ok = false, again = false;
-    if (op->state == NET_DONE && s->media_phase == DL_RESOLVE) {
-        NetIp ip = op->addr; NetRelease(op);
-        s->media_op = NetHttpGetAddr(&ip, s->media_port, s->media_host, s->media_path, true);
-        s->media_phase = DL_FETCH;
-        if (s->media_op) return false;
-        op = NULL;                                     /* (network busy: this picture fails) */
-    } else if (op->state == NET_DONE) {
-        const char *body; UINT32 len; char location[512]; bool https;
-        int status = NetHttpParse(op, &body, &len, location, sizeof(location));
-        if (status >= 300 && status < 400 && location[0] && s->media_redirects++ < 4 &&
-            NetParseUrl(location, s->media_host, sizeof(s->media_host), &s->media_port, s->media_path,
-                        sizeof(s->media_path), &https) && https) again = true;
-        else if (status == 200 && len <= STORE_MEDIA_MAX && PngIsPng(body, len))
-            ok = media_save(pic_path(&g_store_badges->badges[s->media_i], s->media_kind), body, len);
+    FetchLook(s->media_op, &f);
+    if (f.state == FETCH_BUSY) return false;
+    bool ok = false;
+    if (s->media_i < g_store_badges->count) {
+        const char *path = pic_path(&g_store_badges->badges[s->media_i], s->media_kind);
+        char name[136];
+        if (path && f.state == FETCH_DONE && f.status == 200 && f.len > 8 && !memcmp(f.data, "\x89PNG\r\n\x1a\n", 8)) {
+            pic_name(path, name, sizeof(name));
+            ok = SysSave(name, f.data, f.len);
+        }
+        if (ok) {
+            g_pic_tried[s->media_i] &= (UINT8)~(1u << s->media_kind);   /* decode it at the next paint */
+            UiLog("[STORE] Picture: %s\n", path);
+        } else s->media_failed[s->media_i] |= (UINT8)(1u << s->media_kind);
     }
-    if (op) NetRelease(op);
+    FetchEnd(s->media_op);
     s->media_op = NULL;
-    if (again) { s->media_phase = DL_RESOLVE; s->media_op = NetResolve(s->media_host); if (s->media_op) return false; }
-    if (ok) {
-        g_pic_tried[s->media_i] &= (UINT8)~(1u << s->media_kind);   /* decode it at the next paint */
-        kprintf("[STORE] Picture: %s\n", pic_path(&g_store_badges->badges[s->media_i], s->media_kind));
-    } else s->media_failed[s->media_i] |= (UINT8)(1u << s->media_kind);
     s->media_want = true;
     return ok;
 }
 
-/* Walk the '\'-separated @path from @n; a component ending in '*' matches
- * the first folder with that prefix, and a "**" component any folders */
-static RamNode *walk(RamNode *n, const char *p, int depth)
+static void download_path(const StoreApp *a, char path[STORE_PATH])
 {
-    while (*p == '\\') p++;
-    if (!n) return NULL;
-    if (!*p) return n;
-    char comp[RAMFS_NAME_MAX];
-    int len = 0;
-    while (p[len] && p[len] != '\\' && len < (int)sizeof(comp) - 1) { comp[len] = p[len]; len++; }
-    comp[len] = '\0';
-    const char *rest = p + len;
-    if (!strcmp(comp, "**")) {
-        RamNode *r = walk(n, rest, depth);                /* no folder at all */
-        for (RamNode *c = n->child; !r && c && depth < 6; c = c->next)
-            if (c->dir) r = walk(c, p, depth + 1);        /* or one more, then again */
-        return r;
-    }
-    if (len && comp[len - 1] == '*') {
-        comp[--len] = '\0';
-        for (RamNode *c = n->child; c; c = c->next)
-            if (c->dir && !strncmp(c->name, comp, (size_t)len)) {
-                RamNode *r = walk(c, rest, depth);
-                if (r) return r;
-            }
-        return NULL;
-    }
-    return walk(RamfsFind(n, comp), rest, depth);
+    snprintf(path, STORE_PATH, "C:\\Downloads\\%s", a->file);
 }
 
-/* The installed program's file (see StoreApp.exe) */
-static RamNode *installed_exe(const StoreApp *a)
-{
-    if (!a->exe) return NULL;
-    RamNode *n = walk(a->exe[0] == '\\' ? RamfsRoot() : RamfsResolve(NULL, "\\Programs"), a->exe, 0);
-    return n && !n->dir ? n : NULL;
-}
-
-static RamNode *downloaded_file(const StoreApp *a)
-{
-    char path[RAMFS_PATH_MAX];
-    ksnprintf(path, sizeof(path), "\\Downloads\\%s", a->file);
-    RamNode *n = RamfsResolve(NULL, path);
-    return n && !n->dir ? n : NULL;
-}
-
-/* -----------------------------------------------------------------------
- * What is installed, and which version: the record winget.exe keeps too
- * (HKLM\SOFTWARE\NovaOS\WinGet\Packages\<id>, store_catalog.h), so that
- * "winget list" and "winget upgrade" see what the Store installed and the
- * Store sees what winget installed
- * ----------------------------------------------------------------------- */
-static void app_key(const StoreApp *a, char *out, int cap)
-{
-    char id[130];
-    store_app_id(a, id, sizeof(id));
-    ksnprintf(out, (size_t)cap, "Machine\\" STORE_PACKAGES_KEY "\\%s", id);
-}
-/* The version installed, as last recorded; false if none is */
-static bool installed_version(const StoreApp *a, char *out, int cap)
-{
-    char key[200];
-    app_key(a, key, sizeof(key));
-    return um_registry_get_sz(key, "Version", out, cap) && out[0];
-}
 /* @a was installed (or updated) from the catalog: its record, as winget's
  * own install writes it */
 static void record_install(const StoreApp *a)
 {
-    char key[200], loc[RAMFS_PATH_MAX] = "";
-    app_key(a, key, sizeof(key));
-    if (a->kind == KIND_ARCHIVE) ksnprintf(loc, sizeof(loc), a->system ? "C:\\Windows\\System32" : "C:\\Programs\\%s", a->dest);
-    else if (a->kind == KIND_PORTABLE) ksnprintf(loc, sizeof(loc), "C:\\Downloads\\%s", a->file);
-    um_registry_set_sz(key, "Name", a->name);
-    um_registry_set_sz(key, "Publisher", a->publisher);
-    um_registry_set_sz(key, "Version", a->version ? a->version : "Unknown");
-    um_registry_set_sz(key, "Source", "novaos");
-    um_registry_set_sz(key, "InstallerType", a->kind == KIND_ARCHIVE ? "archive" : a->kind == KIND_PORTABLE ? "portable" : "setup");
-    um_registry_set_sz(key, "InstallLocation", loc);
+    Record r;
+    store_record(a, &r);
+    record_write(&r);
 }
 
 static void set_msg(Store *s, int i, const char *m)
 {
+    bool installed = !strncmp(m, "Installed", 9);          /* (an update too) */
     s->bad[i] = !strncmp(m, "Failed", 6) || !strncmp(m, "Could not", 9);
-    if (!strncmp(m, "Installed", 9)) {             /* (an update too) */
-        record_install(&g_catalog[i]);
-        s->updating[i] = false;
-    } else if (s->bad[i]) s->updating[i] = false;
-    if (s->bad[i] || !strncmp(m, "Installed", 9) || !strncmp(m, "Downloaded", 10) || !strcmp(m, "Removed"))   /* the outcome, for the serial log */
-        kprintf("[STORE] %s: %s\n", g_catalog[i].name, m);
-    strncpy(s->msg[i], m, sizeof(s->msg[i]) - 1);
-    s->msg[i][sizeof(s->msg[i]) - 1] = '\0';
+    if (installed) record_install(&g_catalog[i]);
+    if (installed || s->bad[i]) s->updating[i] = false;
+    if (s->bad[i] || installed || !strncmp(m, "Downloaded", 10) || !strcmp(m, "Removed"))   /* the outcome, for the serial log */
+        UiLog("[STORE] %s: %s\n", g_catalog[i].name, m);
+    snprintf(s->msg[i], sizeof(s->msg[i]), "%s", m);
+    look(i);
+}
+static void failed_msg(Store *s, int i, const char *m)
+{
+    set_msg(s, i, m);
+    s->bad[i] = true;
+}
+
+/* What only an administrator may do (install, update, remove) asked of an
+ * App Store without those rights: it starts again as administrator with
+ * the same to do, and this one makes room.  True: that is the case */
+static bool needs_admin(Store *s, int i, const char *verb)
+{
+    char args[160];
+    if (SysIsAdmin()) return false;
+    snprintf(args, sizeof(args), "/do %s %s", verb, g_catalog[i].name);
+    if (SysAgainAsAdmin(args)) s->closing = true;
+    else failed_msg(s, i, "Could not do that: it needs an administrator");
+    return true;
 }
 
 /* -----------------------------------------------------------------------
  * Downloading
  * ----------------------------------------------------------------------- */
-static void dl_fail(Store *s, const char *why)
+static void dl_stop(Store *s)
 {
-    char m[72];
-    kprintf("[STORE] Download of %s from %s (attempt %d of %d) failed: %s\n",
-            g_catalog[s->dl].name, s->host, s->attempt, DL_ATTEMPTS, why);
-    ksnprintf(m, sizeof(m), "Failed: %s", why);
-    set_msg(s, s->dl, m);
-    if (s->op) NetRelease(s->op);
+    FetchEnd(s->op);
     s->op = NULL;
     s->phase = DL_NONE;
     s->dl = -1;
 }
 
+static void dl_fail(Store *s, const char *host, const char *why)
+{
+    char m[72];
+    int i = s->dl;
+    UiLog("[STORE] Download of %s from %s (attempt %d of %d) failed: %s\n",
+          g_catalog[i].name, host, s->attempt, DL_ATTEMPTS, why);
+    snprintf(m, sizeof(m), "Failed: %s", why);
+    dl_stop(s);
+    set_msg(s, i, m);
+}
+
 /* A failure that may pass (the network or the server, not the file):
  * start over from the catalog's address a little later, up to
  * DL_ATTEMPTS times, else fail with @why */
-static void dl_retry(Store *s, const char *why)
+static void dl_retry(Store *s, const char *host, const char *why)
 {
-    if (s->attempt >= DL_ATTEMPTS) { dl_fail(s, why); return; }
-    kprintf("[STORE] Download of %s from %s (attempt %d of %d) failed: %s; trying again\n",
-            g_catalog[s->dl].name, s->host, s->attempt, DL_ATTEMPTS, why);
-    if (s->op) NetRelease(s->op);
+    if (s->attempt >= DL_ATTEMPTS) { dl_fail(s, host, why); return; }
+    UiLog("[STORE] Download of %s from %s (attempt %d of %d) failed: %s; trying again\n",
+          g_catalog[s->dl].name, host, s->attempt, DL_ATTEMPTS, why);
+    FetchEnd(s->op);
     s->op = NULL;
     s->phase = DL_RETRY;
-    s->retry_at = sched_ticks() + (UINT64)s->attempt * 300;     /* 3 s, then 6 s */
+    s->retry_at = UiTicks() + (UINT64)s->attempt * 300;     /* 3 s, then 6 s */
     s->attempt++;
     char m[72];
-    ksnprintf(m, sizeof(m), "%s; trying again (%d of %d)...", why, s->attempt, DL_ATTEMPTS);
+    snprintf(m, sizeof(m), "%s; trying again (%d of %d)...", why, s->attempt, DL_ATTEMPTS);
     set_msg(s, s->dl, m);
 }
 
-/* Is a failed network operation's @error worth another try?  Not when
- * the certificate is wrong or the file can't be held. */
-static bool dl_transient(const char *error)
-{
-    static const char *const never[] = { "ertificate", "too large", "Out of memory", "too long", "not available" };
-    for (unsigned i = 0; i < sizeof(never) / sizeof(never[0]); i++)
-        if (strstr(error, never[i])) return false;
-    return true;
-}
-
-static bool dl_target(Store *s, const char *url)
-{
-    return NetParseUrl(url, s->host, sizeof(s->host), &s->port, s->path, sizeof(s->path), &s->https);
-}
-
-static void dl_resolve(Store *s)
-{
-    s->op = NetResolve(s->host);
-    s->phase = DL_RESOLVE;
-    if (!s->op) dl_fail(s, "the network is busy");
-}
-
-/* (Re)start the download at the catalog's address */
+/* Fetch the catalog's address for the download in hand */
 static void dl_begin(Store *s)
 {
-    s->redirects = 0;
-    s->shown = 0;
-    set_msg(s, s->dl, s->attempt > 1 ? "Connecting again..." : "Connecting...");
-    if (!dl_target(s, g_catalog[s->dl].url)) { dl_fail(s, "bad download address"); return; }
-    dl_resolve(s);
-}
-
-/* Follow a redirect to @loc: an absolute URL, "//host/path" (this
- * scheme), "/path" (this server) or a path relative to this one */
-static bool dl_redirect(Store *s, const char *loc)
-{
-    static char url[NET_URL_MAX + 8];               /* (the window thread's) */
-    if (loc[0] == '/' && loc[1] == '/') {
-        ksnprintf(url, sizeof(url), "%s:%s", s->https ? "https" : "http", loc);
-        return strlen(url) < NET_URL_MAX && dl_target(s, url);
-    }
-    if (strstr(loc, "://")) return dl_target(s, loc);
-    if (loc[0] == '/') {
-        if (strlen(loc) >= sizeof(s->path)) return false;
-        strcpy(s->path, loc);
-        return true;
-    }
-    char *q = strchr(s->path, '?');                 /* the path's own folder */
-    if (q) *q = '\0';
-    char *slash = strrchr(s->path, '/');
-    size_t keep = slash ? (size_t)(slash - s->path) + 1 : 0;
-    if (keep + strlen(loc) >= sizeof(s->path)) return false;
-    strcpy(s->path + keep, loc);
-    return true;
+    char path[STORE_PATH];
+    download_path(&g_catalog[s->dl], path);
+    make_dirs("C:\\Downloads");
+    s->got = s->shown = 0;
+    s->phase = DL_FETCH;
+    s->op = FetchStart(g_catalog[s->dl].url, path, 0);
+    if (!s->op) { dl_fail(s, "this PC", "out of memory"); return; }
+    set_msg(s, s->dl, "Downloading...");
 }
 
 static void dl_start(Store *s, int i)
 {
     if (s->catalog_op) { set_msg(s, i, "Wait for catalog refresh"); return; }
     if (s->dl >= 0) { set_msg(s, i, "Another download is in progress"); return; }
-    if (!NetAvailable()) { set_msg(s, i, "Failed: no network connection"); return; }
-    if ((UINT64)g_catalog[i].size_mb * 1024 * 1024 > NET_HTTP_MAX) {
-        char m[64];
-        ksnprintf(m, sizeof(m), "Too large for this build (limit %u MB)", (unsigned)(NET_HTTP_MAX >> 20));
-        set_msg(s, i, m);
-        return;
-    }
+    if (!SysOnline()) { set_msg(s, i, "Failed: no network connection"); return; }
     s->dl = i;
     s->attempt = 1;
     dl_begin(s);
@@ -703,159 +571,97 @@ static void dl_start(Store *s, int i)
 
 static void dl_cancel(Store *s)
 {
-    if (s->dl < 0) return;
-    set_msg(s, s->dl, "");
-    s->updating[s->dl] = false;
-    if (s->op) NetRelease(s->op);
-    s->op = NULL;
-    s->phase = DL_NONE;
-    s->dl = -1;
-}
-
-static void run_file(Store *s, int i, RamNode *f);
-static void dl_done(Store *s)
-{
-    const StoreApp *a = &g_catalog[s->dl];
-    const char *body;
-    UINT32 blen;
-    char *loc = s->loc;
-    int status = NetHttpParse(s->op, &body, &blen, loc, sizeof(s->loc));
-    if (!status) { dl_retry(s, "unreadable response"); return; }
-
-    if (status >= 300 && status < 400 && loc[0]) {
-        if (s->redirects >= 8) { dl_fail(s, "too many redirects"); return; }
-        NetRelease(s->op);
-        s->op = NULL;
-        s->redirects++;
-        if (strlen(loc) >= sizeof(s->loc) - 1) { dl_fail(s, "redirect address too long"); return; }
-        if (!dl_redirect(s, loc)) { dl_fail(s, "bad redirect"); return; }
-        dl_resolve(s);
-        return;
-    }
-    if (status != 200) {
-        char m[48];
-        ksnprintf(m, sizeof(m), "%s replied %d", s->host, status);
-        if (status == 408 || status == 429 || status >= 500) dl_retry(s, m);
-        else dl_fail(s, m);
-        return;
-    }
-    RamNode *dir = RamfsResolve(NULL, "\\Downloads");
-    if (!dir) dir = RamfsCreate(RamfsResolve(NULL, "\\"), "Downloads", true);
-    RamNode *f = dir ? RamfsFind(dir, a->file) : NULL;
-    if (!f && dir) f = RamfsCreate(dir, a->file, false);
-    if (f && !f->dir && !RamfsFits(f, blen)) { dl_fail(s, "not enough space on drive C:"); return; }
-    if (!f || f->dir || !RamfsWrite(f, body, blen)) { dl_fail(s, "could not save the file"); return; }
-    char sz[24], m[64];
-    AppFormatSize(blen, sz, sizeof(sz));
-    ksnprintf(m, sizeof(m), "Downloaded %s to C:\\Downloads", sz);
-    set_msg(s, s->dl, m);
-    AppNoteRecentFile(f);
-    NetRelease(s->op);
-    s->op = NULL;
-    s->phase = DL_NONE;
     int i = s->dl;
-    s->dl = -1;
-    if (s->updating[i]) {                           /* an update: installed over the old version at once */
-        if (a->kind == KIND_PORTABLE) set_msg(s, i, "Installed");
-        else run_file(s, i, f);
-    }
+    if (i < 0) return;
+    dl_stop(s);
+    s->updating[i] = false;
+    set_msg(s, i, "");
 }
 
+static void run_file(Store *s, int i);
 static bool unpack_tick(Store *s);
 static bool setup_tick(Store *s);
 static bool remove_tick(Store *s);
 static bool queue_tick(Store *s);
+
+static void dl_done(Store *s, const Fetch *f)
+{
+    int i = s->dl;
+    const StoreApp *a = &g_catalog[i];
+    char sz[24], m[72];
+    if (f->status != 200) {
+        snprintf(m, sizeof(m), "%.40s replied %d", f->host, f->status);
+        if (f->status == 408 || f->status == 429 || f->status >= 500) dl_retry(s, f->host, m);
+        else dl_fail(s, f->host, m);
+        return;
+    }
+    AppFormatSize(f->got, sz, sizeof(sz));
+    snprintf(m, sizeof(m), "Downloaded %s to C:\\Downloads", sz);
+    dl_stop(s);
+    set_msg(s, i, m);
+    if (s->updating[i]) {                           /* an update: installed over the old version at once */
+        if (a->kind == KIND_PORTABLE) set_msg(s, i, "Installed");
+        else run_file(s, i);
+    }
+}
 
 /* The download in flight and 7-Zip's unpacking: true if a row changed */
 static bool dl_tick(Store *s)
 {
     bool changed = unpack_tick(s);
     if (setup_tick(s)) changed = true;
-    if (s->dl >= 0 && s->phase == DL_RETRY) {
-        if (sched_ticks() < s->retry_at) return changed;
+    if (s->dl < 0) return changed;
+    if (s->phase == DL_RETRY) {
+        if (UiTicks() < s->retry_at) return changed;
         dl_begin(s);
         return true;
     }
-    if (s->dl < 0 || !s->op) return changed;
-    NetOp *op = s->op;
-    if (s->phase == DL_RESOLVE) {
-        if (op->state == NET_PENDING) return false;
-        if (op->state == NET_FAILED) {
-            char m[72];
-            ksnprintf(m, sizeof(m), "could not find %s (%s)", s->host, op->error[0] ? op->error : "no answer");
-            dl_retry(s, m);
-            return true;
-        }
-        NetIp ip = op->addr;
-        NetRelease(op);
-        s->op = NetHttpGetAddr(&ip, s->port, s->host, s->path, s->https);
-        s->phase = DL_FETCH;
-        if (!s->op) { dl_fail(s, "the network is busy"); return true; }
-        set_msg(s, s->dl, "Downloading...");
+    Fetch f;
+    FetchLook(s->op, &f);
+    s->got = f.got;
+    if (f.state == FETCH_DONE) { dl_done(s, &f); return true; }
+    if (f.state == FETCH_FAILED) {
+        char why[72];
+        if (strstr(f.error, "name server")) snprintf(why, sizeof(why), "could not find %.50s", f.host);
+        else snprintf(why, sizeof(why), "%.71s", f.error);
+        (f.again ? dl_retry : dl_fail)(s, f.host, why);
         return true;
     }
-    if (s->phase == DL_FETCH) {
-        if (op->state == NET_PENDING) {
-            /* progress: the bytes received so far, refreshed every 64 KB */
-            if (op->len - s->shown < 64 * 1024) return false;
-            s->shown = op->len;
-            char sz[24], m[64];
-            AppFormatSize(op->len, sz, sizeof(sz));
-            ksnprintf(m, sizeof(m), "Downloading... %s", sz);
-            set_msg(s, s->dl, m);
-            return true;
-        }
-        if (op->state == NET_FAILED) {
-            char why[sizeof(op->error)];                /* (op goes before the message is made) */
-            strcpy(why, op->error[0] ? op->error : "connection lost");
-            if (dl_transient(why)) dl_retry(s, why); else dl_fail(s, why);
-        } else dl_done(s);
-        return true;
-    }
-    return false;
-}
-
-static bool store_tick(WND *w)
-{
-    Store *s = w->user;
-    if (!s) return false;
-    bool moved = UiScrollTick(&s->bar);       /* a held arrow or trough repeats */
-    bool catalog = catalog_tick(s);
-    bool removed = remove_tick(s);
-    bool download = dl_tick(s);
-    if (queue_tick(s)) download = true;
-    bool media = media_tick(s);
-    return catalog || download || media || moved || removed;
+    if (f.got - s->shown < 64 * 1024) return changed;   /* progress: refreshed every 64 KB */
+    s->shown = f.got;
+    char sz[24], m[64];
+    AppFormatSize(f.got, sz, sizeof(sz));
+    snprintf(m, sizeof(m), "Downloading... %s", sz);
+    set_msg(s, s->dl, m);
+    return true;
 }
 
 /* -----------------------------------------------------------------------
  * Running
  * ----------------------------------------------------------------------- */
-static void failed_msg(Store *s, int i, const char *m)
-{
-    set_msg(s, i, m);
-    s->bad[i] = true;
-}
-
 /* The machine a PE file is built for (0x8664 x64, 0x14C x86), 0 if not a PE */
-static UINT16 pe_machine(RamNode *f)
+static UINT16 pe_machine(const char *path)
 {
-    if (!RamfsLoad(f)) return 0;
-    const UINT8 *d = (const UINT8 *)f->data;
-    if (!d || f->size < 0x40 || d[0] != 'M' || d[1] != 'Z') return 0;
+    static UINT8 d[64 * 1024];                      /* (the headers are at its start) */
+    int n = UiFileRead(path, d, sizeof(d), NULL);
+    if (n < 0x40 || d[0] != 'M' || d[1] != 'Z') return 0;
     UINT32 pe = (UINT32)(d[0x3C] | d[0x3D] << 8 | d[0x3E] << 16 | (UINT32)d[0x3F] << 24);
-    if (pe > f->size - 6 || memcmp(d + pe, "PE\0\0", 4)) return 0;
+    if (pe > (UINT32)n - 6 || memcmp(d + pe, "PE\0\0", 4)) return 0;
     return (UINT16)(d[pe + 4] | d[pe + 5] << 8);
+}
+static bool runs_here(const char *path)
+{
+    UINT16 m = pe_machine(path);                    /* 64-bit, or 32-bit (WoW64) */
+    return m == 0x8664 || m == 0x14C;
 }
 
 /* Start a downloaded installer; setup_tick() reports how it ended */
-static void spawn(Store *s, int i, RamNode *exe, const char *cmdline, RamNode *cwd)
+static void spawn(Store *s, int i, const char *exe, const char *cmdline)
 {
-    char err[160];
-    UmProcess *p = UmSpawnElevated(exe, cmdline, cwd, NULL, err, sizeof(err));
+    char why[80], m[96];
+    void *p = SysStart(exe, cmdline, "C:\\Downloads", false, why, sizeof(why));
     if (!p) {
-        char m[96];
-        ksnprintf(m, sizeof(m), "Could not start: %s", err);
+        snprintf(m, sizeof(m), "Could not start: %s", why);
         failed_msg(s, i, m);
         return;
     }
@@ -879,224 +685,86 @@ static bool setup_tick(Store *s)
 {
     bool changed = false;
     for (int i = 0; i < N_APPS && i < STORE_MAX_APPS; i++) {
-        UINT32 status = 0;
-        char why[96] = "";
-        if (!s->setup[i] || !UmHasExited(s->setup[i], &status, why, sizeof(why))) continue;
-        UmRelease(s->setup[i]);
+        unsigned status = 0;
+        char why[96], m[96], exe[STORE_PATH];
+        if (!s->setup[i] || !SysEnded(s->setup[i], &status, why, sizeof(why))) continue;
         s->setup[i] = NULL;
         changed = true;
         const StoreApp *a = &g_catalog[i];
-        char m[96];
-        if (a->exe ? installed_exe(a) != NULL : (status == 0 || status == 3010 || status == 1641)) {
+        if (a->exe ? store_program(a, exe) : (status == 0 || status == 3010 || status == 1641)) {
             set_msg(s, i, "Installed");
         } else if (why[0]) {
-            ksnprintf(m, sizeof(m), "Could not install: setup %s", why);
+            snprintf(m, sizeof(m), "Could not install: setup %s", why);
             failed_msg(s, i, m);
         } else if (status) {
-            ksnprintf(m, sizeof(m), "Could not install: setup stopped with code %u", (unsigned)status);
+            snprintf(m, sizeof(m), "Could not install: setup stopped with code %u", status);
             failed_msg(s, i, m);
         } else {
-            kprintf("[STORE] %s: Setup closed without installing it\n", a->name);
+            UiLog("[STORE] %s: Setup closed without installing it\n", a->name);
             set_msg(s, i, "Setup closed without installing it");
         }
     }
     return changed;
 }
 
-static bool ends_with(const char *name, const char *ext)
-{
-    int n = (int)strlen(name), e = (int)strlen(ext);
-    if (n < e) return false;
-    for (int i = 0; i < e; i++)
-        if ((name[n - e + i] | 0x20) != (ext[i] | 0x20)) return false;
-    return true;
-}
-
 /* Unpack an archive (or a 7-Zip self-extracting installer) into
  * C:\Programs\<dest> with 7-Zip's command-line program */
-static void unpack(Store *s, int i, RamNode *f)
+static void unpack(Store *s, int i, const char *file)
 {
-    const StoreApp *a = &g_catalog[i];
     if (s->unpack) { set_msg(s, i, "Another download is being unpacked"); return; }
-    RamNode *z = RamfsResolve(NULL, "\\Programs\\7-Zip\\7z.exe");
-    if (!z) { failed_msg(s, i, "Could not unpack: get 7-Zip first (Utilities)"); return; }
-    char path[RAMFS_PATH_MAX], cmd[2 * RAMFS_PATH_MAX + 640], err[160];
-    RamfsPath(f, path, sizeof(path));
-    s->tar_layer = ends_with(f->name, ".tar.gz") || ends_with(f->name, ".tgz") ||
-                   ends_with(f->name, ".tar.zst") || ends_with(f->name, ".tzst");
-    if (s->tar_layer) {
-        /* 7-Zip takes one layer at a time: the .tar beside the download first */
-        char dir[RAMFS_PATH_MAX];
-        RamfsPath(f->parent, dir, sizeof(dir));
-        ksnprintf(cmd, sizeof(cmd), "7z x \"%s\" \"-o%s\" -y", path, dir);
-        ksnprintf(s->tar, sizeof(s->tar), "%s\\%s", dir + 2, f->name);
-        int n = (int)strlen(s->tar);                        /* x.tar.gz, x.tar.zst -> x.tar; x.tgz, x.tzst -> x.tar */
-        if (ends_with(s->tar, ".tgz")) strcpy(s->tar + n - 2, "ar");
-        else if (ends_with(s->tar, ".tzst")) strcpy(s->tar + n - 4, "ar");
-        else if (ends_with(s->tar, ".zst")) s->tar[n - 4] = '\0';
-        else s->tar[n - 3] = '\0';
-    } else {
-        int n = ksnprintf(cmd, sizeof(cmd), "7z x \"%s\" \"-oC:\\Programs\\%s\" -y", path, a->dest);
-        for (const char *c = a->system; c && *c && n < (int)sizeof(cmd) - 2; ) {   /* the files, less any ">name" */
-            if (*c == '>') { while (*c && *c != ' ') c++; continue; }
-            if (c == a->system) cmd[n++] = ' ';
-            cmd[n++] = *c++;
-        }
-        cmd[n] = '\0';
-    }
-    UmProcess *p = UmSpawnElevated(z, cmd, f->parent, NULL, err, sizeof(err));
-    if (!p) {
-        char m[96];
-        ksnprintf(m, sizeof(m), "Could not start 7-Zip: %s", err);
+    if (!exists(STORE_7ZIP)) { failed_msg(s, i, "Could not unpack: get 7-Zip first (Utilities)"); return; }
+    char cmd[1200], why[80], m[96], tar[STORE_PATH];
+    store_unpack_command(&g_catalog[i], file, cmd, sizeof(cmd), tar);
+    s->tar_layer = tar[0] != 0;                             /* 7-Zip takes one layer at a time */
+    if (s->tar_layer) strcpy(s->tar, tar);
+    s->unpack = SysStart(STORE_7ZIP, cmd, "C:\\Downloads", true, why, sizeof(why));
+    if (!s->unpack) {
+        snprintf(m, sizeof(m), "Could not start 7-Zip: %s", why);
         failed_msg(s, i, m);
         return;
     }
-    s->unpack = p;
     s->unpack_i = i;
     set_msg(s, i, "Unpacking with 7-Zip...");
 }
 
-/* An archive of system files unpacked: move them into System32 (x64\...)
- * and SysWOW64 (x86\..., Win32\...), replacing older copies, as an
- * installer would */
-static void move_system_files(const StoreApp *a)
+static void drop_tar(Store *s)
 {
-    char list[512];
-    strncpy(list, a->system, sizeof(list) - 1);
-    list[sizeof(list) - 1] = '\0';
-    for (char *f = list, *next; f && *f; f = next) {
-        next = strchr(f, ' ');
-        if (next) *next++ = '\0';
-        char *as = strchr(f, '>');                          /* "path>name": installed as name */
-        if (as) *as++ = '\0';
-        char path[RAMFS_PATH_MAX];
-        ksnprintf(path, sizeof(path), "\\Programs\\%s\\%s", a->dest, f);
-        RamNode *n = RamfsResolve(NULL, path);
-        const char *leaf = strrchr(f, '\\');
-        bool x86 = !strncmp(f, "x86\\", 4) || !strncmp(f, "x32\\", 4) || strstr(f, "\\x86\\") || strstr(f, "\\x32\\")
-                || strstr(f, "\\Win32\\");                  /* (OpenAL Soft's bin\Win32) */
-        const char *sys = x86 ? "\\Windows\\SysWOW64" : "\\Windows\\System32";
-        RamNode *dir = RamfsResolve(NULL, sys);
-        if (!n || n->dir || !leaf || !dir) continue;
-        const char *name = as ? as : leaf + 1;
-        if (!RamfsRename(n, dir, name, true)) {
-            kprintf("[STORE] Could not move %s into the system folder\n", path);
-            continue;
-        }
-        if (strstr(name, "_icd.") && ends_with(name, ".json")) {   /* a Vulkan driver, as its installer registers it */
-            char reg[RAMFS_PATH_MAX];
-            ksnprintf(reg, sizeof(reg), "C:%s\\%s", sys, name);
-            um_registry_set_dword(x86 ? "Machine\\SOFTWARE\\WOW6432Node\\Khronos\\Vulkan\\Drivers"   /* 32-bit loaders' view */
-                                      : "Machine\\SOFTWARE\\Khronos\\Vulkan\\Drivers", reg, 0);
-        }
-    }
-    RamNode *top = RamfsResolve(NULL, "\\Programs");
-    RamNode *d = top ? RamfsFind(top, a->dest) : NULL;     /* the emptied folders */
-    for (RamNode *c = d ? d->child : NULL, *nx; c; c = nx) {
-        nx = c->next;
-        for (RamNode *g = c->dir ? c->child : NULL, *gn; g; g = gn) {
-            gn = g->next;
-            if (g->dir && !g->child) RamfsDelete(g);
-        }
-        if (c->dir && !c->child) RamfsDelete(c);
-    }
-    if (d && !d->child) RamfsDelete(d);
-}
-
-/* The program's "path" folder added to the system Path, as Git for
- * Windows' own installer adds Git\cmd: programs started from now on find
- * it by name.  Kept when it is there already (in any case, with or
- * without a closing backslash) */
-#define ENV_KEY "Machine\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
-#define PATH_MAX_CHARS 1000                                 /* (what a new process's environment takes of it) */
-static UINT16 wfold(UINT16 c) { return c >= 'A' && c <= 'Z' ? (UINT16)(c + 32) : c; }
-static void add_to_path(const StoreApp *a)
-{
-    if (!a->path) return;
-    UINT16 old[1024], dir[RAMFS_PATH_MAX];
-    UINT32 type = 2;                                        /* REG_EXPAND_SZ, as Windows keeps it */
-    int len = um_registry_get_value(ENV_KEY, "Path", &type, old, (int)sizeof(old) - 2);
-    if (len > (int)sizeof(old) - 2 || (len >= 0 && type != 1 && type != 2)) {
-        kprintf("[STORE] Left the system Path as it is: it is not a short text\n");
-        return;
-    }
-    if (len < 0) { len = 0; type = 2; }
-    int n = len / 2;
-    while (n > 0 && !old[n - 1]) n--;                       /* (its closing NUL) */
-    char d[RAMFS_PATH_MAX];
-    ksnprintf(d, sizeof(d), "C:\\Programs\\%s", a->path);
-    int dn = 0;
-    for (; d[dn]; dn++) dir[dn] = (UINT8)d[dn];
-    for (int i = 0; i <= n;) {                              /* there already? */
-        int j = i;
-        while (j < n && old[j] != ';') j++;
-        int e = j;
-        if (e > i && old[e - 1] == '\\') e--;
-        bool same = e - i == dn;
-        for (int k = 0; same && k < dn; k++) same = wfold(old[i + k]) == wfold(dir[k]);
-        if (same) return;
-        i = j + 1;
-    }
-    bool sep = n > 0 && old[n - 1] != ';';
-    if (n + sep + dn > PATH_MAX_CHARS) {
-        kprintf("[STORE] The system Path is too long to add %s\n", d);
-        return;
-    }
-    if (sep) old[n++] = ';';
-    for (int k = 0; k < dn; k++) old[n++] = dir[k];
-    old[n++] = 0;
-    um_registry_set_value(ENV_KEY, "Path", type, old, (UINT32)n * 2);
-    kprintf("[STORE] Added %s to the system Path\n", d);
+    if (s->tar[0]) delete_tree(s->tar);
+    s->tar[0] = 0;
+    s->tar_layer = false;
 }
 
 /* A running unpack finished: did it produce the program? */
 static bool unpack_tick(Store *s)
 {
-    if (!s->unpack) return false;
-    UINT32 status = 0;
-    char why[96] = "";
-    if (!UmHasExited(s->unpack, &status, why, sizeof(why))) return false;
-    UmRelease(s->unpack);
+    unsigned status = 0;
+    char why[96], m[96], path[STORE_PATH];
+    if (!s->unpack || !SysEnded(s->unpack, &status, why, sizeof(why))) return false;
     s->unpack = NULL;
     int i = s->unpack_i;
     s->unpack_i = -1;
     const StoreApp *a = &g_catalog[i];
-    if (s->tar_layer) {                                     /* the .gz layer is off: now the .tar */
-        RamNode *t = status == 0 ? RamfsResolve(NULL, s->tar) : NULL;
-        if (t && !t->dir) {
-            unpack(s, i, t);
-            if (s->unpack) return true;
-            RamfsDelete(t);
-            s->tar[0] = '\0';
-            return true;                                    /* unpack() said why */
-        }
-    } else if (s->tar[0]) {
-        RamNode *t = RamfsResolve(NULL, s->tar);
-        if (t && !t->dir) RamfsDelete(t);
+    if (s->tar_layer && status == 0 && exists(s->tar)) {    /* the .gz layer is off: now the .tar */
+        unpack(s, i, s->tar);
+        if (!s->unpack) drop_tar(s);                        /* (unpack() said why) */
+        return true;
     }
-    s->tar_layer = false;
-    s->tar[0] = '\0';
+    drop_tar(s);
     if (a->system && status == 0) move_system_files(a);
     /* 7-Zip's exit codes: 0 done, 1 warnings, 2 and up a file it could not
      * write (Firefox's xul.dll with memory short: the program is there but
      * cut off) */
-    if (status <= 1 && (installed_exe(a) || (!a->exe && status == 0))) {
-        char m[96];
-        if (a->system) ksnprintf(m, sizeof(m), "Installed in C:\\Windows\\System32");
-        else           ksnprintf(m, sizeof(m), "Installed in C:\\Programs\\%s", a->dest);
-        /* An unpacked (portable) program keeps its settings beside it, as
-         * ShareX's Portable file says to: its folder is the user's to write,
-         * as its own installer's users-modify would make it (UAC) */
-        char dir[RAMFS_PATH_MAX];
-        ksnprintf(dir, sizeof(dir), "\\Programs\\%s", a->dest);
-        RamNode *d = a->system ? NULL : RamfsResolve(NULL, dir);
-        if (d && d->dir) FsecShareFolder(d);
-        add_to_path(a);
+    if (status <= 1 && (store_program(a, path) || (!a->exe && status == 0))) {
+        snprintf(m, sizeof(m), a->system ? "Installed in C:\\Windows\\System32" : "Installed in C:\\Programs\\%s", a->dest);
+        snprintf(path, sizeof(path), "C:\\Programs\\%s", a->dest);
+        if (!a->system) share_folder(path);
+        int put = system_path(a, true);
+        if (put > 0) UiLog("[STORE] Added C:\\Programs\\%s to the system Path\n", a->path);
+        else if (put < 0) UiLog("[STORE] Left the system Path as it is: no room for C:\\Programs\\%s\n", a->path);
         set_msg(s, i, m);
     } else {
-        char m[96];
-        if (why[0]) ksnprintf(m, sizeof(m), "Could not unpack: 7-Zip %s", why);
-        else        ksnprintf(m, sizeof(m), "Could not unpack: 7-Zip stopped with code %u", (unsigned)status);
+        if (why[0]) snprintf(m, sizeof(m), "Could not unpack: 7-Zip %s", why);
+        else        snprintf(m, sizeof(m), "Could not unpack: 7-Zip stopped with code %u", status);
         failed_msg(s, i, m);
     }
     return true;
@@ -1104,37 +772,38 @@ static bool unpack_tick(Store *s)
 
 /* Install a downloaded file: 64-bit installers run, .msi packages go to
  * Windows Installer, archives are unpacked */
-static void run_file(Store *s, int i, RamNode *f)
+static void run_file(Store *s, int i)
 {
-    if (!f) return;
+    char path[STORE_PATH], cmd[STORE_PATH + 32];
     const StoreApp *a = &g_catalog[i];
-    if (a->kind == KIND_ARCHIVE) { unpack(s, i, f); return; }
-    if (ends_with(f->name, ".msi")) {
+    download_path(a, path);
+    if (needs_admin(s, i, "install")) return;
+    if (!exists(path)) { failed_msg(s, i, "Could not install: the download is gone"); return; }
+    if (a->kind == KIND_ARCHIVE) { unpack(s, i, path); return; }
+    if (ends_with(path, ".msi")) {
         /* (followed to its end as a setup is, so a package without a
          * program file, a runtime such as Wine Mono, is known installed) */
-        RamNode *msiexec = RamfsResolve(NULL, "\\Windows\\System32\\msiexec.exe");
-        if (!msiexec) { failed_msg(s, i, "Could not start: Windows Installer is missing"); return; }
-        char path[RAMFS_PATH_MAX], cmd[RAMFS_PATH_MAX + 32];
-        RamfsPath(f, path, sizeof(path));
-        ksnprintf(cmd, sizeof(cmd), "msiexec /i \"%s\"", path);
-        spawn(s, i, msiexec, cmd, f->parent);
+        snprintf(cmd, sizeof(cmd), "msiexec /i \"%s\"", path);
+        spawn(s, i, "C:\\Windows\\System32\\msiexec.exe", cmd);
         return;
     }
-    UINT16 m = pe_machine(f);                   /* 64-bit, or 32-bit (WoW64) */
-    if (m != 0x8664 && m != 0x14C) { failed_msg(s, i, "Could not install: this download is not a Windows program"); return; }
-    spawn(s, i, f, f->name, f->parent);
+    if (!runs_here(path)) { failed_msg(s, i, "Could not install: this download is not a Windows program"); return; }
+    snprintf(cmd, sizeof(cmd), "\"%s\"", path);
+    spawn(s, i, path, cmd);
 }
 
 /* -----------------------------------------------------------------------
  * The queue: what a program requires, first
  * ----------------------------------------------------------------------- */
-static bool req_installed(const StoreApp *a) { return installed_exe(a) != NULL; }
+static bool installed(int i) { look(i); return g_there[i].installed; }      /* as it is now */
+static bool downloaded(int i) { look(i); return g_there[i].downloaded; }
+static bool req_installed(const StoreApp *a) { return installed((int)(a - g_catalog)); }
 
 /* 7-Zip's catalog entry when 7-Zip is missing (the Store unpacks archives
  * with it), else -1 */
 static int sevenzip_needed(void)
 {
-    if (RamfsResolve(NULL, "\\Programs\\7-Zip\\7z.exe")) return -1;
+    if (exists(STORE_7ZIP)) return -1;
     for (int i = 0; i < N_APPS; i++)
         if (sc_equal(g_catalog[i].name, "7-Zip")) return i;
     return -1;
@@ -1146,7 +815,7 @@ static int q_app(const Store *s) { return s->qn ? s->q[s->qn - 1] : -1; }
 static void queue_msg(Store *s)
 {
     char m[72];
-    ksnprintf(m, sizeof(m), "Getting %s first (%d of %d)...", g_catalog[s->q[s->qpos]].name, s->qpos + 1, s->qn - 1);
+    snprintf(m, sizeof(m), "Getting %.40s first (%d of %d)...", g_catalog[s->q[s->qpos]].name, s->qpos + 1, s->qn - 1);
     set_msg(s, q_app(s), m);
 }
 
@@ -1157,13 +826,10 @@ static void queue_fail(Store *s, int k)
 {
     int app = q_app(s);
     char m[72];
-    ksnprintf(m, sizeof(m), "Could not get %s, which it needs", g_catalog[k].name);
+    snprintf(m, sizeof(m), "Could not get %.40s, which it needs", g_catalog[k].name);
     queue_clear(s);
     failed_msg(s, app, m);
 }
-
-static void run_file(Store *s, int i, RamNode *f);
-static void dl_start(Store *s, int i);
 
 /* Start the queue's next step: fetch or install the next thing the program
  * needs, or once they are all there, the program's own step */
@@ -1171,13 +837,12 @@ static void queue_step(Store *s)
 {
     while (s->qpos < s->qn - 1) {
         int k = s->q[s->qpos];
-        if (installed_exe(&g_catalog[k])) { s->qpos++; continue; }
+        if (installed(k)) { s->qpos++; continue; }
         queue_msg(s);
-        RamNode *f = downloaded_file(&g_catalog[k]);
-        if (f) {
-            run_file(s, k, f);
+        if (downloaded(k)) {
+            run_file(s, k);
             if (s->unpack_i == k || s->setup[k]) { s->q_wait = true; return; }
-            if (installed_exe(&g_catalog[k])) { s->qpos++; continue; }
+            if (installed(k)) { s->qpos++; continue; }
             queue_fail(s, k);
             return;
         }
@@ -1189,7 +854,7 @@ static void queue_step(Store *s)
     bool install = s->q_install;
     queue_clear(s);
     set_msg(s, app, "");
-    if (install) run_file(s, app, downloaded_file(&g_catalog[app]));
+    if (install) run_file(s, app);
     else dl_start(s, app);
 }
 
@@ -1201,11 +866,11 @@ static bool queue_tick(Store *s)
     if (s->q_wait) {                                    /* being installed */
         if (s->unpack_i == k || s->setup[k]) return false;
         s->q_wait = false;
-        if (!installed_exe(&g_catalog[k])) { queue_fail(s, k); return true; }
+        if (!installed(k)) { queue_fail(s, k); return true; }
         s->qpos++;
     } else {                                            /* being fetched */
         if (s->dl == k) return false;
-        if (!downloaded_file(&g_catalog[k]) || s->bad[k]) { queue_fail(s, k); return true; }
+        if (!downloaded(k) || s->bad[k]) { queue_fail(s, k); return true; }
     }
     queue_step(s);
     return true;
@@ -1219,9 +884,10 @@ static bool queue_start(Store *s, int i, bool install)
     int n = store_requirements(g_store_catalog, i, req_installed, sevenzip_needed(), need, STORE_QUEUE_MAX - 1);
     if (!n) return false;
     if (s->dl >= 0 || s->unpack || s->qn) { set_msg(s, i, "Another download is in progress"); return true; }
-    if (!NetAvailable()) {
+    if (needs_admin(s, i, "install")) return true;      /* (what it needs is installed on the way) */
+    if (!SysOnline()) {
         for (int k = 0; k < n; k++)
-            if (!downloaded_file(&g_catalog[need[k]])) { set_msg(s, i, "Failed: no network connection"); return true; }
+            if (!downloaded(need[k])) { set_msg(s, i, "Failed: no network connection"); return true; }
     }
     memcpy(s->q, need, sizeof(int) * (size_t)n);
     s->q[n] = i;
@@ -1229,7 +895,7 @@ static bool queue_start(Store *s, int i, bool install)
     s->qpos = 0;
     s->q_install = install;
     s->q_wait = false;
-    kprintf("[STORE] %s: needs %d more first\n", g_catalog[i].name, n);
+    UiLog("[STORE] %s: needs %d more first\n", g_catalog[i].name, n);
     queue_step(s);
     return true;
 }
@@ -1238,36 +904,34 @@ static bool queue_start(Store *s, int i, bool install)
 static void queue_cancel(Store *s)
 {
     int app = q_app(s), k = s->q[s->qpos];
-    if (s->dl == k) {
-        if (s->op) NetRelease(s->op);
-        s->op = NULL; s->phase = DL_NONE; s->dl = -1;
-        set_msg(s, k, "");
-    }
     queue_clear(s);
-    set_msg(s, app, "");
+    if (s->dl == k) { dl_stop(s); set_msg(s, k, ""); }
     s->updating[app] = false;
+    set_msg(s, app, "");
 }
 
 /* The row's button: what it says and what it does */
 typedef enum { BTN_GET, BTN_CANCEL, BTN_INSTALL, BTN_RUN, BTN_OPEN, BTN_UPDATE, BTN_NONE } BtnKind;
 
-static bool app_installed(const StoreApp *a);
-/* The catalog has a newer version of installed @a than the one recorded
- * (@have, when given, gets the recorded one).  Programs with no record
- * (installed before the Store kept them) or no catalog version have none,
- * as "winget upgrade" lists no Unknown versions */
-static bool app_update(const StoreApp *a, char *have, int cap)
+static bool app_installed(const StoreApp *a)
 {
-    char v[64];
-    if (!a->version || !app_installed(a) || !installed_version(a, v, sizeof(v)) || !strcmp(v, "Unknown")) return false;
-    if (store_version_cmp(a->version, v) <= 0) return false;
-    if (have) ksnprintf(have, (size_t)cap, "%s", v);
-    return true;
+    const There *t = there(a);
+    return t->installed || (a->kind == KIND_PORTABLE && t->downloaded);
+}
+/* The version installed, as last recorded, when the catalog has a newer
+ * one, else NULL.  Programs with no record (installed before the Store kept
+ * them) or no catalog version have none, as "winget upgrade" lists no
+ * Unknown versions */
+static const char *app_update(const StoreApp *a)
+{
+    const char *v = there(a)->have;
+    if (!a->version || !app_installed(a) || !v[0] || !strcmp(v, "Unknown")) return NULL;
+    return store_version_cmp(a->version, v) > 0 ? v : NULL;
 }
 static int updates_count(void)
 {
     int n = 0;
-    for (int i = 0; i < N_APPS; i++) if (app_update(&g_catalog[i], NULL, 0)) n++;
+    for (int i = 0; i < N_APPS; i++) if (app_update(&g_catalog[i])) n++;
     return n;
 }
 
@@ -1278,9 +942,9 @@ static BtnKind row_button(const Store *s, int i)
     const StoreApp *a = &g_catalog[i];
     if (s->unpack_i == i || s->setup[i] || (s->remover && s->remove_i == i)) return BTN_NONE;
     if (s->dl == i || q_app(s) == i) return BTN_CANCEL;
-    if (app_update(a, NULL, 0)) return BTN_UPDATE;
-    if (installed_exe(a)) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
-    if (downloaded_file(a)) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
+    if (app_update(a)) return BTN_UPDATE;
+    if (there(a)->installed) return is_runtime(a) ? BTN_NONE : BTN_OPEN;
+    if (there(a)->downloaded) return a->kind == KIND_PORTABLE ? BTN_RUN : BTN_INSTALL;
     return BTN_GET;
 }
 
@@ -1299,8 +963,9 @@ static const char *no_button_text(const Store *s, int i)
 static void update_start(Store *s, int i)
 {
     if (s->dl >= 0 || s->unpack || s->qn) { set_msg(s, i, "Another download is in progress"); return; }
+    if (needs_admin(s, i, "update")) return;
     s->updating[i] = true;
-    kprintf("[STORE] Updating %s to %s\n", g_catalog[i].name, g_catalog[i].version);   /* (not "NAME: ...", the outcome's form) */
+    UiLog("[STORE] Updating %s to %s\n", g_catalog[i].name, g_catalog[i].version);   /* (not "NAME: ...", the outcome's form) */
     if (!queue_start(s, i, false)) dl_start(s, i);
     if (s->dl != i && q_app(s) != i) s->updating[i] = false;     /* (it did not start: its line says why) */
 }
@@ -1319,20 +984,17 @@ static bool can_remove(const Store *s, int i)
  * deleted, a setup's uninstaller run from its Uninstall key) */
 static void remove_start(Store *s, int i)
 {
-    if (!can_remove(s, i)) return;
-    RamNode *wg = RamfsResolve(NULL, "\\Windows\\System32\\winget.exe");
-    if (!wg) { failed_msg(s, i, "Could not remove: winget.exe is missing"); return; }
-    char id[130], cmd[200], err[160];
+    char id[130], cmd[200], why[80], m[96];
+    if (!can_remove(s, i) || needs_admin(s, i, "remove")) return;
     store_app_id(&g_catalog[i], id, sizeof(id));
-    ksnprintf(cmd, sizeof(cmd), "winget uninstall --id \"%s\" -e -h", id);
-    UmProcess *p = UmSpawnElevated(wg, cmd, wg->parent, NULL, err, sizeof(err));
+    snprintf(cmd, sizeof(cmd), "winget uninstall --id \"%s\" -e -h", id);
+    void *p = SysStart("C:\\Windows\\System32\\winget.exe", cmd, "C:\\Windows\\System32", true, why, sizeof(why));
     if (!p) {
-        char m[96];
-        ksnprintf(m, sizeof(m), "Could not remove: %s", err);
+        snprintf(m, sizeof(m), "Could not remove: %s", why);
         failed_msg(s, i, m);
         return;
     }
-    kprintf("[STORE] Removing %s\n", g_catalog[i].name);
+    UiLog("[STORE] Removing %s\n", g_catalog[i].name);
     s->remover = p;
     s->remove_i = i;
     set_msg(s, i, "Removing...");
@@ -1341,50 +1003,53 @@ static void remove_start(Store *s, int i)
 /* winget ended: is the program gone? */
 static bool remove_tick(Store *s)
 {
-    if (!s->remover) return false;
-    UINT32 status = 0;
-    char why[96] = "";
-    if (!UmHasExited(s->remover, &status, why, sizeof(why))) return false;
-    UmRelease(s->remover);
+    unsigned status = 0;
+    char why[96], m[96], id[130];
+    if (!s->remover || !SysEnded(s->remover, &status, why, sizeof(why))) return false;
     s->remover = NULL;
     int i = s->remove_i;
     s->remove_i = -1;
     const StoreApp *a = &g_catalog[i];
-    char m[96];
+    look(i);
     if (!app_installed(a)) {
-        char key[200];
-        app_key(a, key, sizeof(key));
-        um_registry_delete_tree(key);                /* (winget deleted it too) */
+        store_app_id(a, id, sizeof(id));
+        record_delete(id);                           /* (winget deleted it too) */
         set_msg(s, i, "Removed");
     } else if (why[0]) {
-        ksnprintf(m, sizeof(m), "Could not remove: winget %s", why);
+        snprintf(m, sizeof(m), "Could not remove: winget %s", why);
         failed_msg(s, i, m);
     } else {
-        ksnprintf(m, sizeof(m), "Could not remove: winget stopped with code 0x%X", (unsigned)status);
+        snprintf(m, sizeof(m), "Could not remove: winget stopped with code 0x%X", status);
         failed_msg(s, i, m);
     }
     return true;
 }
 
+/* Start program @path: the desktop does, with the user's ordinary rights,
+ * and gives a console program a Terminal */
+static void open_program(Store *s, int i, const char *path)
+{
+    if (UiOpen(path)) set_msg(s, i, "");
+    else failed_msg(s, i, "Could not start it");
+}
+
 static void press(Store *s, int i)
 {
+    char path[STORE_PATH];
     if (s->catalog_op) { set_msg(s, i, "Wait for catalog refresh"); return; }
     const StoreApp *a = &g_catalog[i];
+    look(i);
     switch (row_button(s, i)) {
     case BTN_GET:     if (!queue_start(s, i, false)) dl_start(s, i); break;
     case BTN_CANCEL:  if (s->qn) queue_cancel(s); else dl_cancel(s); break;
-    case BTN_INSTALL: if (!queue_start(s, i, true)) run_file(s, i, downloaded_file(a)); break;
-    case BTN_RUN: {
-        RamNode *f = downloaded_file(a);
-        UINT16 m = f ? pe_machine(f) : 0;
-        if (m == 0x8664 || m == 0x14C) { AppRunProgram(f, f->name); set_msg(s, i, ""); }
-        else if (f) failed_msg(s, i, "Could not run: this download is not a Windows program");
-        break; }
+    case BTN_INSTALL: if (!queue_start(s, i, true)) run_file(s, i); break;
+    case BTN_RUN:
+        download_path(a, path);
+        if (runs_here(path)) open_program(s, i, path);
+        else failed_msg(s, i, "Could not run: this download is not a Windows program");
+        break;
     case BTN_UPDATE:  update_start(s, i); break;
-    case BTN_OPEN: {                         /* console programs get a Terminal */
-        RamNode *exe = installed_exe(a);
-        if (exe) { AppRunProgram(exe, exe->name); set_msg(s, i, ""); }
-        break; }
+    case BTN_OPEN:    if (store_program(a, path)) open_program(s, i, path); break;
     case BTN_NONE:    break;
     }
 }
@@ -1392,11 +1057,6 @@ static void press(Store *s, int i)
 /* -----------------------------------------------------------------------
  * What goes where
  * ----------------------------------------------------------------------- */
-static bool app_installed(const StoreApp *a)
-{
-    return installed_exe(a) || (a->kind == KIND_PORTABLE && downloaded_file(a));
-}
-
 /* @a's rating in the nightly badges ("Platinum" ... "Borked"), else a
  * schema 2 catalog's (from its compatibility file), or NULL */
 static const char *app_rating(const StoreApp *a)
@@ -1446,7 +1106,7 @@ static bool on_page(const Store *s, const StoreApp *a)
     switch (s->page) {
     case PG_MYAPPS:       return app_installed(a);
     case PG_EXPERIMENTAL: return app_experimental(a);
-    case PG_UPDATES:      return app_update(a, NULL, 0);
+    case PG_UPDATES:      return app_update(a) != NULL;
     case PG_HOME:         return false;
     default:              return a->category == g_page_cat[s->page] && !a->hidden && !app_experimental(a);
     }
@@ -1595,8 +1255,8 @@ static bool badge_text(const StoreApp *a, char *out, size_t cap, GdiColor *color
     const StoreBadge *b = store_badge(g_store_badges, a->name);
     if (!b) return false;
     int rank = rating_rank(b->rating);
-    if (b->result != BADGE_PASSED) { ksnprintf(out, cap, "Failed last nightly"); *color = rating_color(4); }
-    else { ksnprintf(out, cap, "%s", b->rating ? b->rating : "Verified"); *color = rating_color(rank); }
+    if (b->result != BADGE_PASSED) { snprintf(out, cap, "Failed last nightly"); *color = rating_color(4); }
+    else { snprintf(out, cap, "%s", b->rating ? b->rating : "Verified"); *color = rating_color(rank); }
     return true;
 }
 /* The pill at (x, y); returns its width, 0 without one */
@@ -1664,12 +1324,12 @@ static void ui_button(Ui *u, int i, GdiRect br)
 static bool status_line(const Store *s, int i, char *line, size_t cap)
 {
     const StoreApp *a = &g_catalog[i];
-    char have[64];
-    if (s->msg[i][0]) ksnprintf(line, cap, "%s", s->msg[i]);
-    else if (app_update(a, have, sizeof(have))) ksnprintf(line, cap, "Update available: %s (you have %s)", a->version, have);
-    else if (app_installed(a)) ksnprintf(line, cap, "Installed  -  %s", a->note);
-    else if (a->size_mb) ksnprintf(line, cap, "%u MB  -  %s", a->size_mb, a->note);
-    else ksnprintf(line, cap, "%s", a->note);
+    const char *have = app_update(a);
+    if (s->msg[i][0]) snprintf(line, cap, "%s", s->msg[i]);
+    else if (have) snprintf(line, cap, "Update available: %s (you have %s)", a->version, have);
+    else if (app_installed(a)) snprintf(line, cap, "Installed  -  %s", a->note);
+    else if (a->size_mb) snprintf(line, cap, "%u MB  -  %s", a->size_mb, a->note);
+    else snprintf(line, cap, "%s", a->note);
     return s->msg[i][0] && s->bad[i];
 }
 
@@ -1683,7 +1343,7 @@ static int page_rows(Ui *u, GdiRect lr, int y)
         static int rest[STORE_MAX_APPS];
         int k = 0, nr = 0;
         for (int j = 0; j < n; j++) {
-            if (app_update(&g_catalog[idx[j]], NULL, 0)) idx[k++] = idx[j];
+            if (app_update(&g_catalog[idx[j]])) idx[k++] = idx[j];
             else rest[nr++] = idx[j];
         }
         memcpy(idx + k, rest, sizeof(int) * (size_t)nr);
@@ -1770,8 +1430,8 @@ static void home_hero(Ui *u, GdiRect lr, int y, int i)
         GdiTextT(tx, card.y + 22, b && b->result == BADGE_PASSED ? "Played on NovaOS last night" : "Featured", UI_ACCENT);
         GdiTextLarge(tx, card.y + 44, a->name, UI_TEXT);
         char line[160];
-        if (a->size_mb) ksnprintf(line, sizeof(line), "%s  -  %s  -  %u MB", a->publisher, g_cat_label[a->category], a->size_mb);
-        else ksnprintf(line, sizeof(line), "%s  -  %s", a->publisher, g_cat_label[a->category]);
+        if (a->size_mb) snprintf(line, sizeof(line), "%s  -  %s  -  %u MB", a->publisher, g_cat_label[a->category], a->size_mb);
+        else snprintf(line, sizeof(line), "%s  -  %s", a->publisher, g_cat_label[a->category]);
         GdiTextT(tx, card.y + 80, line, UI_TEXT3);
         ui_wrap(u, tx, card.y + 106, tw, 2, a->summary, UI_TEXT2);
         ui_clip(u, RECT(tx, card.y, br.x - 12 - tx, HERO_H));
@@ -1858,7 +1518,7 @@ static int page_home(Ui *u, GdiRect lr, int y0)
         ui_hit(u, br, HIT_NAV, PG_EXPERIMENTAL);
         if (u->paint && ui_seen(u, card)) {
             char line[160];
-            ksnprintf(line, sizeof(line), "%d experimental app%s start%s on NovaOS, but a big part doesn't work yet.  "
+            snprintf(line, sizeof(line), "%d experimental app%s start%s on NovaOS, but a big part doesn't work yet.  "
                       "They stay off the shelves.", ex, ex == 1 ? "" : "s", ex == 1 ? "s" : "");
             GdiRoundRect(card, 8, GDI_TRANSPARENT, UI_LINE);
             ui_clip(u, RECT(card.x, card.y, br.x - 8 - card.x, card.h));
@@ -1925,10 +1585,10 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
     y += 14;
     int fx = x;
     fx += detail_fact(u, fx, y, "Category", g_cat_label[a->category]);
-    if (a->size_mb) { ksnprintf(line, sizeof(line), "%u MB", a->size_mb); fx += detail_fact(u, fx, y, "Download", line); }
+    if (a->size_mb) { snprintf(line, sizeof(line), "%u MB", a->size_mb); fx += detail_fact(u, fx, y, "Download", line); }
     if (a->version) fx += detail_fact(u, fx, y, "Version", a->version);
-    char have[64];
-    if (app_installed(a) && installed_version(a, have, sizeof(have)) && (!a->version || strcmp(have, a->version)))
+    const char *have = there(a)->have;
+    if (app_installed(a) && have[0] && (!a->version || strcmp(have, a->version)))
         fx += detail_fact(u, fx, y, "You have", have);
     if (b) {
         fx += detail_fact(u, fx, y, "Last nightly test", b->result == BADGE_PASSED ? "Passed" : "Failed");
@@ -1939,10 +1599,10 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
         int n = 0;
         line[0] = 0;
         for (int q = 0; q < a->nreq && n < (int)sizeof(line) - 1; q++)
-            n += ksnprintf(line + n, sizeof(line) - (size_t)n, "%s%s", q ? ", " : "", g_catalog[a->req[q]].name);
+            n += snprintf(line + n, sizeof(line) - (size_t)n, "%s%s", q ? ", " : "", g_catalog[a->req[q]].name);
         fx += detail_fact(u, fx, y, "Get also installs", line);
     }
-    fx += detail_fact(u, fx, y, "On this PC", installed_exe(a) ? "Installed" : downloaded_file(a) ? "Downloaded" : "Not installed");
+    fx += detail_fact(u, fx, y, "On this PC", there(a)->installed ? "Installed" : there(a)->downloaded ? "Downloaded" : "Not installed");
     y += 44 + 14;
     if (u->paint) GdiFillRect(RECT(x, y, w, 1), UI_LINE);
     y += 18;
@@ -1980,8 +1640,8 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
     if (a->category != SC_RUNTIMES) {
         if (u->paint) GdiTextBold(x, y, "From the Terminal", UI_TEXT);
         y += 26;
-        if (a->id) ksnprintf(line, sizeof(line), "winget install %s", a->id);
-        else ksnprintf(line, sizeof(line), "store install %s", a->name);
+        if (a->id) snprintf(line, sizeof(line), "winget install %s", a->id);
+        else snprintf(line, sizeof(line), "store install %s", a->name);
         if (u->paint) GdiTextT(x, y, line, UI_TEXT2);
         y += 20 + 18;
     }
@@ -1994,9 +1654,9 @@ static int page_detail(Ui *u, GdiRect lr, int y0)
 /* What the page's header says: empty for Home, which has none */
 static void page_title(const Store *s, char *out, size_t cap)
 {
-    if (s->detail >= 0) ksnprintf(out, cap, "%s", g_catalog[s->detail].name);
-    else if (s->query[0]) ksnprintf(out, cap, "Results for \"%s\"", s->query);
-    else ksnprintf(out, cap, "%s", s->page == PG_HOME ? "" : g_page_name[s->page]);
+    if (s->detail >= 0) snprintf(out, cap, "%s", g_catalog[s->detail].name);
+    else if (s->query[0]) snprintf(out, cap, "Results for \"%s\"", s->query);
+    else snprintf(out, cap, "%s", s->page == PG_HOME ? "" : g_page_name[s->page]);
 }
 static int head_h(const Store *s) { return s->detail < 0 && !s->query[0] && s->page == PG_HOME ? 0 : HEAD_H; }
 
@@ -2013,7 +1673,7 @@ static GdiRect r_bar(const Store *s, GdiRect c)
     return RECT(c.w - UI_SB_W, h, UI_SB_W, c.h - h);
 }
 
-/* The page at @lr (screen), scrolled; returns its whole height */
+/* The page at @lr, scrolled; returns its whole height */
 static int page_content(Ui *u, GdiRect lr)
 {
     Store *s = u->s;
@@ -2057,7 +1717,7 @@ static void sidebar(Ui *u, GdiRect c)
         GdiFillRect(RECT(box.x + 33 + GdiTextW(s->query), box.y + 8, 1, GDI_FONT_H), UI_TEXT);
     } else {
         char hint[32];
-        ksnprintf(hint, sizeof(hint), "Search %d apps", N_APPS);
+        snprintf(hint, sizeof(hint), "Search %d apps", N_APPS);
         GdiTextT(box.x + 32, box.y + 8, hint, UI_TEXT3);
     }
     ui_unclip(u);
@@ -2074,7 +1734,7 @@ static void sidebar(Ui *u, GdiRect c)
         int nu = i == PG_UPDATES ? updates_count() : 0;   /* Updates: how many apps have one */
         if (nu) {
             char cnt[8];
-            ksnprintf(cnt, sizeof(cnt), "%d", nu);
+            snprintf(cnt, sizeof(cnt), "%d", nu);
             int pw = GdiTextW(cnt) + 14, ph = GDI_FONT_H + 4;
             GdiRect pill = RECT(r.x + r.w - pw - 10, r.y + (r.h - ph) / 2, pw, ph);
             GdiRoundRect(pill, ph / 2, UI_ACCENT, GDI_TRANSPARENT);
@@ -2087,7 +1747,7 @@ static void sidebar(Ui *u, GdiRect c)
     if (fy < nav_end) return;
     if (g_store_badges) {
         char when[96];
-        ksnprintf(when, sizeof(when), "Ratings are from the nightly app tests of %s.", g_store_badges->date);
+        snprintf(when, sizeof(when), "Ratings are from the nightly app tests of %s.", g_store_badges->date);
         ui_wrap(u, c.x + 12, fy, SIDE_W - 24, 2, when, UI_TEXT3);
     } else {
         ui_wrap(u, c.x + 12, fy, SIDE_W - 24, 2, "Ratings from the nightly app tests arrive with a refresh.", UI_TEXT3);
@@ -2126,8 +1786,8 @@ static void header(Ui *u, GdiRect c)
         int n = visible(s, idx);
         char cnt[32];
         int nu = s->page == PG_MYAPPS && !s->query[0] ? updates_count() : 0;
-        if (nu) ksnprintf(cnt, sizeof(cnt), "%d app%s, %d update%s", n, n == 1 ? "" : "s", nu, nu == 1 ? "" : "s");
-        else ksnprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
+        if (nu) snprintf(cnt, sizeof(cnt), "%d app%s, %d update%s", n, n == 1 ? "" : "s", nu, nu == 1 ? "" : "s");
+        else snprintf(cnt, sizeof(cnt), "%d app%s", n, n == 1 ? "" : "s");
         GdiTextT(c.x + c.w - 24 - GdiTextW(cnt), c.y + 22, cnt, UI_TEXT3);
     }
     GdiFillRect(RECT(c.x + SIDE_W, c.y + HEAD_H - 1, c.w - SIDE_W, 1), UI_LINE);
@@ -2161,8 +1821,8 @@ static void download_bar(Ui *u, GdiRect c)
     tx += GdiTextBoldW(g_catalog[shown].name) + 12;
     int end = cancel ? br.x - 12 : r.x + r.w - 12;
     /* the bar: the bytes so far of the catalog's size, which is rounded */
-    if (s->dl >= 0 && s->phase == DL_FETCH && s->op && a->size_mb) {
-        int bw = 140, got = (int)(s->op->len >> 10), all = (int)a->size_mb << 10;
+    if (s->dl >= 0 && s->phase == DL_FETCH && a->size_mb) {
+        int bw = 140, got = (int)(s->got >> 10), all = (int)a->size_mb << 10;
         int fill = got >= all ? bw - 4 : (int)((INT64)bw * got / all);
         GdiRect bar = RECT(end - bw, r.y + 19, bw, 6);
         GdiRoundRect(bar, 3, GDI_C(0x3A, 0x41, 0x4A), GDI_TRANSPARENT);
@@ -2174,8 +1834,8 @@ static void download_bar(Ui *u, GdiRect c)
     if (s->qn) {
         char line[200];
         int more = s->qn - 2 - s->qpos;                 /* (after this one, before the program) */
-        if (more > 0) ksnprintf(line, sizeof(line), "%s, which it needs: %s; %d more queued", a->name, what, more);
-        else ksnprintf(line, sizeof(line), "%s, which it needs: %s", a->name, what);
+        if (more > 0) snprintf(line, sizeof(line), "%s, which it needs: %s; %d more queued", a->name, what, more);
+        else snprintf(line, sizeof(line), "%s, which it needs: %s", a->name, what);
         GdiTextT(tx, r.y + 14, line, UI_TEXT2);
     } else GdiTextT(tx, r.y + 14, what, UI_TEXT2);
     ui_unclip(u);
@@ -2215,21 +1875,23 @@ static void set_bar(Store *s, GdiRect c)
 /* One line in the serial log when the view changes (what the self-test
  * reads): the page, how far it is scrolled, the bar and where the page is
  * on the screen */
-static void log_view(Store *s, GdiRect c)
+static void log_view(WND *w, Store *s, GdiRect c)
 {
     if (s->bar.held != UI_SB_NONE) return;
+    int ox, oy;
+    WmClientOrigin(w, &ox, &oy);
     GdiRect lr = r_list(s, c);
     int maxpos = s->bar.max > s->bar.page ? s->bar.max - s->bar.page : 0;
     char title[96];
     page_title(s, title, sizeof(title));
     int key = s->detail >= 0 ? 1000 + s->detail : s->page;
     for (const char *q = s->query; *q; q++) key = key * 31 + *q;
-    int now[8] = { key, s->bar.pos, maxpos, s->bar.page, c.x + lr.x, c.y + lr.y, lr.w, lr.h };
+    int now[8] = { key, s->bar.pos, maxpos, s->bar.page, ox + lr.x, oy + lr.y, lr.w, lr.h };
     if (!memcmp(now, s->logged, sizeof(now))) return;
     memcpy(s->logged, now, sizeof(now));
-    kprintf("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", title[0] ? title : "Home",
+    UiLog("[STORE] view: %s: scrolled %d of %d px, page %d; bar:%s; list %d,%d %dx%d\n", title[0] ? title : "Home",
             s->bar.pos, maxpos, s->bar.page, UiScrollNeeded(&s->bar) ? " vertical" : "",
-            c.x + lr.x, c.y + lr.y, lr.w, lr.h);
+            ox + lr.x, oy + lr.y, lr.w, lr.h);
 }
 
 static void store_paint(WND *w)
@@ -2239,7 +1901,7 @@ static void store_paint(WND *w)
     set_bar(s, c);
     store_layout(s, c, true, -1, -1, NULL);
     UiScrollDraw(&s->bar, r_bar(s, c), c);
-    log_view(s, c);
+    log_view(w, s, c);
 }
 
 /* -----------------------------------------------------------------------
@@ -2256,7 +1918,7 @@ static void go_detail(Store *s, int i)
     s->detail = i;
     s->media_want = true;                   /* (its screenshot comes first) */
     UiScrollTo(&s->bar, 0);
-    kprintf("[STORE] page: %s\n", g_catalog[i].name);
+    UiLog("[STORE] page: %s\n", g_catalog[i].name);
 }
 static void go_back(Store *s, GdiRect c)
 {
@@ -2339,160 +2001,151 @@ static void store_key(WND *w, const KeyEvent *k)
 static void store_close(WND *w)
 {
     Store *s = w->user;
-    if (s->op) NetRelease(s->op);
-    if (s->catalog_op) NetRelease(s->catalog_op);
-    if (s->media_op) NetRelease(s->media_op);
+    FetchEnd(s->op);
+    FetchEnd(s->catalog_op);
+    FetchEnd(s->media_op);
     pics_forget();
-    if (s->unpack) UmDetach(s->unpack);          /* let 7-Zip finish on its own */
+    if (s->unpack) SysLetGo(s->unpack);          /* let 7-Zip finish on its own */
     for (int i = 0; i < STORE_MAX_APPS; i++)     /* and the installers */
-        if (s->setup[i]) UmDetach(s->setup[i]);
-    if (s->remover) UmDetach(s->remover);        /* and winget removing a program */
-    kfree(s);
+        if (s->setup[i]) SysLetGo(s->setup[i]);
+    if (s->remover) SysLetGo(s->remover);        /* and winget removing a program */
+    free(s);
     w->user = NULL;
-    if (g_store == w) g_store = NULL;
 }
 
-/* "store install NAME" in the Terminal: press the row's button as a click
- * would (Get, or Install once the file is in C:\Downloads).  The Store
- * window opens in the background; the outcome lands in the serial log as
- * "[STORE] NAME: Installed ..." or "... Failed/Could not ...". */
-const char *StoreInstall(const char *name)
+/* -----------------------------------------------------------------------
+ * The Terminal's "store ..." (store.exe), and /do
+ * ----------------------------------------------------------------------- */
+static int find_app(const char *name)
 {
-    WND *was = WmActiveWindow();
-    StoreOpen();
-    if (!g_store) return "Could not open the App Store.";
-    if (was && was != g_store) WmSetActive(was);
-    Store *s = g_store->user;
-    if (s->catalog_op) return "Wait for catalog refresh.";
-    int i = 0;
-    for (; i < N_APPS; i++) {
-        const char *a = g_catalog[i].name, *b = name;
-        while (*a && (*a | 0x20) == (*b | 0x20)) { a++; b++; }
-        if (!*a && !*b) break;
-    }
-    if (i == N_APPS) return "There is no such program in the App Store.";
-    if (installed_exe(&g_catalog[i])) {
-        kprintf("[STORE] %s: Installed already\n", g_catalog[i].name);
+    for (int i = 0; i < N_APPS; i++)
+        if (sc_equal(g_catalog[i].name, name)) return i;
+    return -1;
+}
+static const char *said(const Store *s, int i) { return s->msg[i][0] ? s->msg[i] : "Started."; }
+
+/* "install NAME": press the row's button as a click would (Get, or Install
+ * once the file is in C:\Downloads).  The outcome lands in the serial log
+ * as "[STORE] NAME: Installed ..." or "... Failed/Could not ..." */
+static const char *do_install(Store *s, int i)
+{
+    if (installed(i) && !s->updating[i]) {
+        UiLog("[STORE] %s: Installed already\n", g_catalog[i].name);
         return "Installed already.";
     }
     press(s, i);
-    return s->msg[i][0] ? s->msg[i] : "Started.";
+    return said(s, i);
 }
 
-/* The Store opened in the background (the Terminal keeps the keyboard)
- * and the catalog index of program @name, or -1 with *why set */
-static int store_find(const char *name, const char **why)
+/* "update" alone lists what has one */
+static const char *list_updates(void)
 {
-    WND *was = WmActiveWindow();
-    StoreOpen();
-    if (!g_store) { *why = "Could not open the App Store."; return -1; }
-    if (was && was != g_store) WmSetActive(was);
-    if (((Store *)g_store->user)->catalog_op) { *why = "Wait for catalog refresh."; return -1; }
-    for (int i = 0; i < N_APPS; i++)
-        if (sc_equal(g_catalog[i].name, name)) return i;
-    *why = "There is no such program in the App Store.";
-    return -1;
-}
-
-/* "store update NAME" in the Terminal: My apps' Update; "store update"
- * alone lists what has one.  The outcome lands in the serial log as
- * "[STORE] NAME: Installed ..." */
-const char *StoreUpdate(const char *name)
-{
-    static char out[200];
-    const char *why;
-    if (!name[0]) {
-        if (store_find("", &why) < 0 && !g_store) return why;     /* (opens it: the catalog loads) */
-        int n = 0;
-        n += ksnprintf(out, sizeof(out), "Updates:");
-        int count = 0;
-        for (int i = 0; i < N_APPS && n < (int)sizeof(out) - 1; i++) {
-            char have[64];
-            if (!app_update(&g_catalog[i], have, sizeof(have))) continue;
-            n += ksnprintf(out + n, sizeof(out) - (size_t)n, "%s %s %s -> %s", count++ ? "," : "", g_catalog[i].name, have, g_catalog[i].version);
-        }
-        return count ? out : "No updates.";
+    static char out[250];
+    int n = snprintf(out, sizeof(out), "Updates:"), count = 0;
+    for (int i = 0; i < N_APPS && n < (int)sizeof(out) - 1; i++) {
+        look(i);
+        const char *have = app_update(&g_catalog[i]);
+        if (have) n += snprintf(out + n, sizeof(out) - (size_t)n, "%s %s %s -> %s", count++ ? "," : "", g_catalog[i].name,
+                                have, g_catalog[i].version);
     }
-    int i = store_find(name, &why);
-    if (i < 0) return why;
-    Store *s = g_store->user;
-    if (!app_update(&g_catalog[i], NULL, 0)) {
-        kprintf("[STORE] %s: No update\n", g_catalog[i].name);
+    return count ? out : "No updates.";
+}
+
+/* "update NAME": My apps' Update */
+static const char *do_update(Store *s, int i)
+{
+    look(i);
+    if (!app_update(&g_catalog[i])) {
+        UiLog("[STORE] %s: No update\n", g_catalog[i].name);
         return "No update.";
     }
     update_start(s, i);
-    return s->msg[i][0] ? s->msg[i] : "Started.";
+    return said(s, i);
 }
 
-/* "store remove NAME" in the Terminal: the app page's Remove; the outcome
- * lands in the serial log as "[STORE] NAME: Removed" or "... Could not ..." */
-const char *StoreRemove(const char *name)
+/* "remove NAME": the app page's Remove; the outcome lands in the serial log
+ * as "[STORE] NAME: Removed" or "... Could not ..." */
+static const char *do_remove(Store *s, int i)
 {
-    const char *why;
-    int i = store_find(name, &why);
-    if (i < 0) return why;
-    Store *s = g_store->user;
+    look(i);
     if (!app_installed(&g_catalog[i])) return "It is not installed.";
     if (!can_remove(s, i)) return g_catalog[i].system ? "It is in the system folders: the Store does not remove it." : "Busy: try again in a moment.";
     remove_start(s, i);
-    return s->msg[i][0] ? s->msg[i] : "Started.";
+    return said(s, i);
 }
 
-/* "store close" in the Terminal: close the App Store's window (one
- * "store install" opened in the background), as its close button would */
-const char *StoreClose(void)
+/* Do @cmd and say what came of it */
+static const char *command(Store *s, const char *cmd)
 {
-    if (!g_store) return "The App Store is not open.";
-    WmRequestClose(g_store);
-    return "Closed the App Store.";
-}
-
-/* "store refresh" in the Terminal: the Store opens in the background, as
- * for "store install", so the Terminal keeps the keyboard */
-const char *StoreRefresh(void)
-{
-    WND *was = WmActiveWindow();
-    StoreOpen();
-    if (!g_store) return "Could not open the App Store.";
-    if (was && was != g_store) WmSetActive(was);
-    Store *s = g_store->user;
-    catalog_refresh(s);
-    return s->catalog_msg;
-}
-
-void StoreShowUpdates(void)
-{
-    StoreOpen();
-    if (!g_store) return;
-    Store *s = g_store->user;
-    s->page = PG_UPDATES; s->detail = -1; s->query[0] = 0;
-    UiScrollTo(&s->bar, 0);
-}
-
-void StoreOpen(void)
-{
-    if (g_store) {
-        Store *s = g_store->user;
-        memset(s->logged, 0xFF, sizeof(s->logged));   /* log the view again */
-        WmSetActive(g_store);
-        return;
+    static const struct { const char *verb; const char *(*fn)(Store *s, int i); } verbs[] = {
+        { "install ", do_install }, { "update ", do_update }, { "remove ", do_remove },
+    };
+    if (!strcmp(cmd, "close")) { s->closing = true; return "Closed the App Store."; }
+    if (!strcmp(cmd, "open")) { memset(s->logged, 0xFF, sizeof(s->logged)); return "Opened the App Store."; }   /* log the view again */
+    if (!strcmp(cmd, "updates")) { go_page(s, PG_UPDATES); return "Opened the App Store's app updates."; }
+    if (!strcmp(cmd, "refresh")) { catalog_refresh(s); return s->catalog_msg; }
+    if (!strcmp(cmd, "update")) return list_updates();
+    for (int v = 0; v < 3; v++) {
+        size_t n = strlen(verbs[v].verb);
+        if (strncmp(cmd, verbs[v].verb, n)) continue;
+        if (s->catalog_op) return "Wait for catalog refresh.";
+        int i = find_app(cmd + n);
+        return i < 0 ? "There is no such program in the App Store." : verbs[v].fn(s, i);
     }
-    Store *s = kzalloc(sizeof(Store));
-    if (!s) return;
-    s->dl = -1;
-    s->detail = -1;
-    s->unpack_i = -1;
-    s->remove_i = -1;
+    return "";
+}
+
+/* Another start of the App Store, or store.exe asking for something */
+static void store_open(WND *w, const char *what)
+{
+    SysAsker who;
+    char cmd[128];
+    if (what[0] != '?') command(w->user, "open");
+    else if (SysCommand(what, &who, cmd, sizeof(cmd))) SysAnswer(&who, command(w->user, cmd));
+}
+
+static bool store_tick(WND *w)
+{
+    Store *s = w->user;
+    if (s->closing) { WmDestroyWindow(w); return false; }
+    if (s->todo[0]) {
+        char cmd[128];
+        strcpy(cmd, s->todo);
+        s->todo[0] = 0;
+        command(s, cmd);
+    }
+    bool moved = UiScrollTick(&s->bar);       /* a held arrow or trough repeats */
+    bool seen = look_on(s);
+    bool catalog = catalog_tick(s);
+    bool removed = remove_tick(s);
+    bool download = dl_tick(s);
+    if (queue_tick(s)) download = true;
+    bool media = media_tick(s);
+    return catalog || download || media || moved || removed || seen;
+}
+
+int main(int argc, char **argv)
+{
+    bool quiet = UiHasArg("quiet"), again = argc > 2 && !strcmp(argv[1], "/do");
+    if (!again && WmActivateOpenWith(STORE_TITLE, "")) return 0;
+    Store *s = calloc(1, sizeof(Store));
+    if (!s) return 1;
+    s->dl = s->detail = s->unpack_i = s->remove_i = -1;
+    for (int i = 2; again && i < argc; i++) {
+        size_t n = strlen(s->todo);
+        snprintf(s->todo + n, sizeof(s->todo) - n, "%s%s", n ? " " : "", argv[i]);
+    }
     catalog_load(s);
     s->media_want = true;                   /* fetch the pictures this PC lacks */
-    WND *w = AppCreateWindow(APP_STORE, "App Store", 980, 640, UI_BG);
-    if (!w) { kfree(s); return; }
+    WND *w = WmOpen(STORE_TITLE, 980, 640, UI_BG);
+    if (!w) return 1;
     w->user     = s;
     w->on_paint = store_paint;
     w->on_mouse = store_mouse;
     w->on_key   = store_key;
     w->on_close = store_close;
     w->on_tick  = store_tick;
-    w->rbutton  = true;                     /* the wheel scrolls the list */
-    g_store = w;
+    w->on_open  = store_open;
+    if (quiet) WmShowBehind(w); else WmShow(w);
+    return WmRun();
 }

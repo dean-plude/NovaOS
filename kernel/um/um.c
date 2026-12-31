@@ -3146,33 +3146,6 @@ static void randomize_layout(UmProcess *p, UINT16 dllch)
     p->lay.stack_top -= aslr_random(high ? UINT64_C(1) << 16 : 256) * 0x10000;
 }
 
-UmProcess *UmSpawn(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                   char *err, int err_cap)
-{
-    return um_spawn_ex(exe, cmdline, cwd, con, NULL, err, err_cap);
-}
-
-UmProcess *UmSpawnElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                           char *err, int err_cap)
-{
-    UmSpawnOpts o;
-    memset(&o, 0, sizeof(o));
-    o.elevated = true;
-    return um_spawn_ex(exe, cmdline, cwd, con, &o, err, err_cap);
-}
-
-UmProcess *um_spawn_ex(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con,
-                       const UmSpawnOpts *o, char *err, int err_cap)
-{
-    char *dos;
-    exe = UmDosHost(exe, cmdline, &dos);
-    UmProcess *p = um_spawn_image(exe, cwd, con, false, o && o->elevated ? UM_ELEVATE_SILENT : UM_ELEVATE_MANIFEST,
-                                  err, err_cap);
-    p = p ? um_spawn_finish(p, exe, dos ? dos : cmdline, o, err, err_cap) : NULL;
-    kfree(dos);
-    return p;
-}
-
 /* A new process with its program and DLLs mapped (not yet running).
  * @yield: the caller holds the desktop lock once and no process lock, and
  * keeps @exe pinned and @cwd referenced; the lock is let go while the
@@ -3199,7 +3172,7 @@ UmProcess *um_spawn_image(RamNode *exe, RamNode *cwd, UmConsole *con, bool yield
      * administrator's password from a standard user (who then runs it as
      * that administrator).  highestAvailable asks only an administrator.
      * The prompt waits for the person, so the desktop lock is let go
-     * meanwhile (@yield; without it, the Store starting an installer,
+     * meanwhile (@yield; without it, no memory for a worker thread,
      * nobody can be asked and it runs elevated as before) */
     if (elevate == UM_ELEVATE_OWN || elevate == UM_ELEVATE_FULL)
         elevate = p->token && um_token_split(p->token) ? UM_ELEVATE_SILENT
@@ -3311,7 +3284,7 @@ static void log_cmdline(const char *cmdline)
 }
 
 /* Finish a process from um_spawn_image: environment, handles, first thread
- * (under the caller's locks, as um_spawn_ex) */
+ * (under the caller's locks) */
 UmProcess *um_spawn_finish(UmProcess *p, RamNode *exe, const char *cmdline, const UmSpawnOpts *o,
                            char *err, int err_cap)
 {
@@ -3804,6 +3777,11 @@ UmSpawnJob *UmSpawnStart(RamNode *exe, const char *cmdline, RamNode *cwd, UmCons
 UmSpawnJob *UmSpawnStartElevated(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
 {
     return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_ASK);
+}
+
+UmSpawnJob *UmSpawnStartFull(RamNode *exe, const char *cmdline, RamNode *cwd, UmConsole *con)
+{
+    return spawn_start(exe, cmdline, cwd, con, false, false, UM_ELEVATE_FULL);
 }
 
 bool UmSpawnDetached(RamNode *exe, const char *cmdline, RamNode *cwd)

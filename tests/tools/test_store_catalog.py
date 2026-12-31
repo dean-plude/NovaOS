@@ -20,16 +20,13 @@ class StoreCatalogTests(unittest.TestCase):
         compiler = shutil.which('cc')
         if not compiler:
             raise RuntimeError('A C compiler is required for the Store catalog tests')
-        # Compile the production URL parser without the networking engine.
-        http = (ROOT / 'kernel/net/http.c').read_text()
-        url = http[http.index('bool NetParseUrl('):]
-        (cls.work / 'url.c').write_text('#include <stdint.h>\n#undef __always_inline\n#include "kernel/net/net.h"\n#include "kernel/lib/string.h"\n' + url)
+        # (<novaui.h> alone: the rest of userland/include is not this compiler's)
+        (cls.work / 'novaui.h').write_text(f'#include "{ROOT}/userland/include/novaui.h"\n')
         cls.binary = cls.work / 'store-test'
         subprocess.run([compiler, '-std=c11', '-fcommon', '-fshort-wchar', '-ffunction-sections',
                         '-fdata-sections', '-Wall', '-Wextra', '-Wno-unused-parameter',
-                        '-Werror=implicit-function-declaration', '-I' + str(ROOT),
-                        '-I' + str(ROOT / 'kernel'), '-I' + str(ROOT / 'include'),
-                        str(ROOT / 'tests/unit/store_catalog.c'), str(cls.work / 'url.c'),
+                        '-Werror=implicit-function-declaration', '-I' + str(cls.work),
+                        str(ROOT / 'tests/unit/store_catalog.c'),
                         '-fsanitize=undefined', '-Wl,--gc-sections', '-o', str(cls.binary)], check=True)
         cls.bundled = json.loads((ROOT / 'userland/store/catalog.json').read_text())
         cls.catalog = {'schema_version': 1, 'apps': [

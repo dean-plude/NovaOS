@@ -18,7 +18,7 @@ installs: x64\\vulkan_virtio.dll with x64\\virtio_icd.x86_64.json, and
 x64\\opengl32_virgl.dll with x64\\libgallium_virgl.dll (Mesa's opengl32
 and its gallium library: NovaOS's own opengl32.dll loads it on a 3D
 virtio-gpu), and the same for x86 with virtio_icd.x86.json
-(kernel/apps/store.c).  The CI publishes it beside nova.iso on the
+(userland/programs/novastore.c).  The CI publishes it beside nova.iso on the
 "latest" release.
 
 Needs meson (1.4 or newer), ninja, Python's mako and yaml modules,

@@ -3655,11 +3655,19 @@ static UINT64 g_services_end;                /* when it ended all the same; 0 it
 static void spawn_run(SpawnJob *j, bool yield)
 {
     char err[160];
-    /* (services.exe: as administrator, nobody asked, as Windows' runs as
-     * the system; it writes the services' state in HKLM) */
+    /* (services.exe: as the system, as on Windows, whoever is signed in; it
+     * writes the services' state in HKLM, and what it starts has its token) */
     UmProcess *p = um_spawn_image(j->exe, j->cwd, NULL, yield, j->service ? UM_ELEVATE_SILENT : j->elevate,
                                   err, sizeof(err));
-    if (p && j->service) p->session = 0;
+    if (p && j->service) {
+        UmObject *t = um_token_new_system();
+        um_registry_create_key("User\\S-1-5-18\\Software");
+        p->session = 0;
+        if (t) {
+            um_ob_unref(p->token);
+            p->token = t;
+        }
+    }
     if (p) p = um_spawn_finish(p, j->exe, j->cmdline, NULL, err, sizeof(err));
     if (p && j->service) g_services_pid = p->pid;
     if (p) UmDetach(p);

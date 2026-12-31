@@ -610,6 +610,7 @@ void       um_security_syscalls_init(void);
 void       um_services_init(void);              /* um_services.c */
 void       um_accounts_syscalls_init(void);     /* um_accounts.c: NtNovaAccount */
 UmObject  *um_token_new_user(UINT32 rid, bool elevated);   /* a new primary token for account @rid (LogonUser) */
+UmObject  *um_token_new_system(void);        /* the system's own (LocalSystem) */
 UINT32     um_token_rid(UmObject *token);              /* the local account a token is (0: none, e.g. SYSTEM) */
 UINT32     um_caller_rid(void);                        /* ... the calling thread's effective token is */
 bool       um_caller_is_admin(void);                   /* that token has Administrators enabled (elevated), or is SYSTEM */

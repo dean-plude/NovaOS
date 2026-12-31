@@ -256,7 +256,7 @@ TESTS = [
           r' +Channel +: 11\r?\n +Network type +: Infrastructure\r?\n +Radio type +: 802\.11n\r?\n +Authentication +: Open\r?\n'
           r' +Cipher +: None\r?\n +Signal +: 35%', r'Frames sent/received +: [1-9]\d*/[1-9]\d*']),
     Test('wifi ipconfig', 'ipconfig',
-         [r'Wireless LAN adapter Wi-Fi:', r'Physical Address\. \. : 02-4e-6f-76-61-00',
+         [r'Wireless LAN adapter Wi-Fi:', r'Physical Address\. \. : 02-4E-6F-76-61-00',
           r'IPv4 Address\. \. \. \. : 192\.168\.77\.100', r'Default Gateway \. \. : 192\.168\.77\.1']),
     Test('wifi disconnect', 'netsh wlan disconnect',
          [r'\[DbgPrint\] wditest: disconnect task \d+: from 02:4e:6f:76:61:03, reason 3',

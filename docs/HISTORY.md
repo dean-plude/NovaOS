@@ -20919,6 +20919,18 @@ them.
   `-P` for a folder.
 - Both use HTTP/2 where the server has it.
 
+## 32-bit bitmaps keep their alpha
+
+A 32-bit bitmap made with CreateBitmap or CreateDIBitmap keeps the alpha of
+the pixels it is given, as Windows does on a 32-bit screen. GetDIBits gives
+the alpha back, and AlphaBlend draws with it. The bitmap still describes
+itself as a device-dependent bitmap.
+
+NovaOS dropped the alpha, so the bitmap read back as opaque. Lazarus's LCL
+makes its icons this way, so PeaZip's toolbar and sidebar icons showed black
+where they were transparent. apitest makes such a bitmap, reads its alpha
+back and blends it over white.
+
 ## Programs find each other's windows
 
 `FindWindow` and `FindWindowEx` search the windows other programs have on

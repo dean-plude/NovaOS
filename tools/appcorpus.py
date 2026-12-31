@@ -1582,6 +1582,8 @@ def check_shot(nova, a, name):
         for line in lines:
             print('    ' + line, flush=True)
         print_shot(shot, name)
+    elif d >= 0.005:                                # (passing, but changed: the log carries the new
+        print_shot(shot, name)                      #  screenshot, so its reference can be refreshed)
     return None if d <= a.max_diff else f'screenshot differs from the reference in {d:.1%} of pixels'
 
 

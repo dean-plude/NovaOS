@@ -15,7 +15,7 @@
  * announces its length gets its buffer at that size at once.
  *
  * Runs under the network lock: lwIP callbacks come from the net thread,
- * NetHttpGet()/NetRelease() from app threads (net.c takes the lock).
+ * NetHttpGetAddr()/NetRelease() from app threads (net.c takes the lock).
  */
 
 #include "net_internal.h"
@@ -44,8 +44,6 @@ typedef struct {
     UINT16          port;
     bool            https;
     char            host[128];
-    char            tls_info[64];
-    bool            resumed;
     NetOp          *op;             /* request in flight, NULL when idle */
     UINT64          idle_since;
     int             requests;
@@ -388,13 +386,9 @@ static void tls_pump(Conn *c)
             return;
         }
         c->tls_ready = true;
-        TlsDescribe(c->tls, c->tls_info, sizeof(c->tls_info));
-        c->resumed = TlsResumed(c->tls);
     }
     NetOp *op = c->op;
     if (op) {
-        memcpy(op->tls_info, c->tls_info, sizeof(op->tls_info));
-        op->resumed = c->resumed;
         UINT32 len = (UINT32)strlen(op->request);
         while (c->req_off < len) {
             int r = TlsWrite(c->tls, op->request + c->req_off, len - c->req_off);
@@ -581,13 +575,6 @@ NetOp *NetHttpGetAddr(const NetIp *ip, UINT16 port, const char *host, const char
     else submit(op, ip, port, host, https);
     net_unlock();
     return op;
-}
-
-NetOp *NetHttpGet(UINT32 ip_be, UINT16 port, const char *host, const char *path, bool https)
-{
-    NetIp ip = { 0 };
-    memcpy(ip.a, &ip_be, 4);
-    return NetHttpGetAddr(&ip, port, host, path, https);
 }
 
 void http_release(NetOp *op)

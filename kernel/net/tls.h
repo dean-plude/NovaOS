@@ -63,9 +63,6 @@ void     TlsClose(TlsConn *c);
 /* Free without sending anything (connection already gone). */
 void     TlsFree(TlsConn *c);
 
-/* After a completed handshake: "TLS 1.3, TLS_AES_128_GCM_SHA256". */
-const char *TlsDescribe(TlsConn *c, char *buf, int cap);
-bool        TlsResumed(TlsConn *c);
 /* Human-readable text for an error from TlsHandshake/TlsRead/TlsWrite. */
 const char *TlsErrorText(TlsConn *c, int err, char *buf, int cap);
 

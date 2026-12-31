@@ -134,9 +134,7 @@ typedef struct NetOp {
      * is delivered already decoded) */
     char           *data;
     UINT32          len;
-    char            tls_info[64];   /* https: "TLS 1.3, TLS_AES_128_GCM_SHA256" */
     bool            reused;         /* sent on a kept-alive connection */
-    bool            resumed;        /* TLS session resumed (abbreviated handshake) */
 
     /* private */
     bool            in_use, released, retried;
@@ -158,8 +156,6 @@ NetOp *NetPing(const NetIp *ip, const void *data, UINT32 len, int ttl, UINT32 ti
  * reused for later requests to the same server; with @https the
  * connection uses TLS 1.2/1.3, the server's certificate must chain to a
  * trusted root and match @host, and sessions are resumed when possible. */
-NetOp *NetHttpGet(UINT32 ip_be, UINT16 port, const char *host, const char *path,
-                  bool https);
 NetOp *NetHttpGetAddr(const NetIp *ip, UINT16 port, const char *host, const char *path,
                       bool https);
 /* Done with an operation (safe while it is still pending). */

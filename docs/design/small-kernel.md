@@ -232,3 +232,4 @@ Lines under `kernel/`, from
 | Install NovaOS (the window) | 183,391 | 182,999 |
 | (`services.exe` started again if it dies) | 182,999 | 183,014 |
 | `ping`, `nslookup` and `ipconfig`, as programs | 183,014 | 182,816 |
+| `curl` and `wget`, as programs | 182,816 | 182,578 |

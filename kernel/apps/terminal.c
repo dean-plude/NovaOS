@@ -61,25 +61,14 @@ static void mirror(const char *s, int n)
     if (g_mirror && n > 0) kserial_write(s, (size_t)n);
 }
 
-/* A network command in progress (advanced by term_tick) */
-typedef enum { JOB_NONE, JOB_FETCH, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
+/* A command in progress (advanced by term_tick) */
+typedef enum { JOB_NONE, JOB_PROC, JOB_SETUP, JOB_UPDATE, JOB_WLAN, JOB_WLAN_CONNECT,
                JOB_SETTINGS_CHECK } JobKind;
-enum { PH_RESOLVE, PH_FETCH };
 
 typedef struct {
     JobKind kind;
-    int     phase;
-    NetOp  *op;
-    char    host[128], path[NET_URL_MAX];
-    UINT16  port;
-    NetIp   addr;
-    int     family;            /* -4 / -6: only that address family (0: either) */
-    int     count;
-    bool    save;              /* wget: save the body; curl: print it */
-    bool    https;
-    int     redirects;
-    char    urls[8][256];      /* curl/wget: several URLs, fetched in turn */
-    int     nurls, cur;
+    char    path[256];         /* the step shown last, or the network's name */
+    int     cur, count;
     UmProcess *proc;           /* JOB_PROC: a Windows program in this console */
     UmSpawnJob *starting;      /* JOB_PROC: being loaded (proc is NULL until then) */
     UmConsole *con;
@@ -283,7 +272,7 @@ static void cmd_help(Term *t)
         "  ping [-4|-6] <host> [-n N]  test a connection (ICMP echo)\n"
         "  nslookup <host>     look up a host name (DNS)\n"
         "  wget <url> [url...] download web pages to C:\\Downloads\n"
-        "  curl <url> [url...] fetch web pages and print them (-4/-6: IPv4/IPv6 only)\n"
+        "  curl <url> [url...] fetch web pages and print them (curl --help)\n"
         "  certutil            list trusted root certificates\n"
         "  tasklist            list running programs\n"
         "  crashes [last]      list the crash reports; show the newest one\n"
@@ -1094,7 +1083,6 @@ static void done_mark(void)
 static void job_end(Term *t)
 {
     if (!t->job.adopted) done_mark();             /* (a new console's window is not the command's) */
-    NetRelease(t->job.op);
     if (t->job.proc && t->job.adopted) {
         UmKillConsole(t->job.con, 1);                 /* closing the console ends its programs */
         UmUnhold(t->job.proc);
@@ -1103,14 +1091,6 @@ static void job_end(Term *t)
     if (t->job.con) UmConsoleRelease(t->job.con);
     if (t->job.vt) vterm_free(t->job.vt);
     memset(&t->job, 0, sizeof(t->job));
-}
-
-static bool job_resolve(Term *t, const char *host)
-{
-    t->job.op = NetResolveEx(host, t->job.family);
-    t->job.phase = PH_RESOLVE;
-    if (!t->job.op) { terr(t, "The network is busy; try again."); job_end(t); return false; }
-    return true;
 }
 
 /* install [disk [/beside | /shrink | /reinstall] [/fat]]: what the Setup
@@ -1266,16 +1246,6 @@ static void cmd_update(Term *t, int argc, char **argv)
     j->kind = JOB_UPDATE;
 }
 
-static bool set_target(Term *t, const char *url)
-{
-    Job *j = &t->job;
-    if (!NetParseUrl(url, j->host, sizeof(j->host), &j->port, j->path, sizeof(j->path), &j->https)) {
-        terr(t, "That doesn't look like a web address (try https://example.com).");
-        return false;
-    }
-    return true;
-}
-
 /* certutil -store my: the personal certificates */
 static void certutil_my(Term *t)
 {
@@ -1388,126 +1358,6 @@ static void cmd_certutil(Term *t, int argc, char **argv)
     }
     tprintf(t, "%d trusted roots (%d built in from the Mozilla CA list, %d imported).",
             n, n - imported, imported);
-}
-
-/* This URL is finished (either way): go on to the next one, if any. */
-static void fetch_next(Term *t)
-{
-    Job *j = &t->job;
-    NetRelease(j->op);
-    j->op = NULL;
-    while (++j->cur < j->nurls) {
-        j->redirects = 0;
-        tprint(t, "");
-        if (set_target(t, j->urls[j->cur])) { job_resolve(t, j->host); return; }
-    }
-    job_end(t);
-}
-
-static void cmd_fetch(Term *t, int argc, char **argv, bool save)
-{
-    Job *j = &t->job;
-    memset(j, 0, sizeof(*j));
-    j->kind = JOB_FETCH;
-    j->save = save;
-    for (int i = 1; i < argc && j->nurls < 8; i++) {
-        if (!strcmp(argv[i], "-4")) { j->family = 4; continue; }
-        if (!strcmp(argv[i], "-6")) { j->family = 6; continue; }
-        strncpy(j->urls[j->nurls], argv[i], sizeof(j->urls[0]) - 1);
-        j->nurls++;
-    }
-    if (!j->nurls) {
-        terr(t, save ? "Usage: wget [-4 | -6] <url> [url...]" : "Usage: curl [-4 | -6] <url> [url...]");
-        memset(j, 0, sizeof(*j));
-        return;
-    }
-    j->cur = -1;
-    fetch_next(t);
-}
-
-/* File name for a download: last path segment, else index.html */
-static void download_name(const char *path, char *out, int cap)
-{
-    const char *seg = path, *p;
-    for (p = path; *p && *p != '?'; p++) if (*p == '/') seg = p + 1;
-    int n = 0;
-    for (const char *s = seg; s < p && n < cap - 1; s++)
-        out[n++] = (*s == ':' || *s == '\\') ? '_' : *s;
-    out[n] = '\0';
-    if (!n) ksnprintf(out, (size_t)cap, "index.html");
-}
-
-static void print_body(Term *t, const char *body, UINT32 len)
-{
-    enum { MAX_OUT = 16 * 1024 };
-    UINT32 n = len < MAX_OUT ? len : MAX_OUT;
-    char *buf = kmalloc(n + 1);
-    if (!buf) return;
-    for (UINT32 i = 0; i < n; i++) {
-        char c = body[i];
-        buf[i] = (c == '\n' || c == '\t' || (c >= ' ' && c <= '~')) ? c
-               : (c == '\r') ? ' ' : '.';
-    }
-    buf[n] = '\0';
-    tprint(t, buf);
-    kfree(buf);
-    if (len > n) tprintf(t, "... (%u more bytes; use wget to save it all)", (unsigned)(len - n));
-}
-
-static void fetch_done(Term *t)
-{
-    Job *j = &t->job;
-    const char *body;
-    UINT32 blen;
-    static char loc[NET_URL_MAX];      /* (the window thread's) a signed download's redirect is long */
-    int status = NetHttpParse(j->op, &body, &blen, loc, sizeof(loc));
-    if (!status) { terr(t, "The server sent a response NovaOS could not read."); fetch_next(t); return; }
-
-    /* status line */
-    char line[96];
-    int n = 0;
-    while (n < (int)sizeof(line) - 1 && n < (int)j->op->len && j->op->data[n] != '\r') {
-        line[n] = j->op->data[n];
-        n++;
-    }
-    line[n] = '\0';
-    if (j->op->tls_info[0])
-        tprintf(t, "Secure connection: %s%s", j->op->tls_info,
-                j->op->reused ? "" : j->op->resumed ? " (session resumed)" : "");
-    tprintf(t, "HTTP request sent, awaiting response... %s", line + (n > 9 ? 9 : 0));
-
-    if (status >= 300 && status < 400 && loc[0] && j->redirects < 5) {
-        tprintf(t, "Location: %s", loc);
-        NetRelease(j->op);
-        j->op = NULL;
-        j->redirects++;
-        if (loc[0] == '/') {                       /* same host */
-            strncpy(j->path, loc, sizeof(j->path) - 1);
-        } else if (!set_target(t, loc)) {
-            fetch_next(t);
-            return;
-        }
-        job_resolve(t, j->host);
-        return;
-    }
-
-    if (j->save) {
-        RamNode *dir = RamfsResolve(NULL, "\\Downloads");
-        if (!dir) dir = t->cwd;
-        char name[RAMFS_NAME_MAX];
-        download_name(j->path, name, sizeof(name));
-        RamNode *f = RamfsCreate(dir, name, false);
-        if (f && RamfsWrite(f, body, blen)) {
-            char path[RAMFS_PATH_MAX];
-            RamfsPath(f, path, sizeof(path));
-            tprintf(t, "Saved %u bytes to %s", (unsigned)blen, path);
-        } else {
-            terr(t, "Could not save the file.");
-        }
-    } else {
-        print_body(t, body, blen);
-    }
-    fetch_next(t);
 }
 
 static void proc_output(Term *t, const char *s, int n);
@@ -1644,40 +1494,6 @@ static bool term_tick_files(WND *w)
         else
             terr(t, st.error[0] ? st.error : "The installation failed.");
         job_end(t);
-        return true;
-    }
-    NetOp *op = j->op;
-    char a[48];
-
-    if (j->phase == PH_RESOLVE) {
-        if (op->state == NET_PENDING) return false;
-        if (op->state == NET_FAILED) {
-            tprintf(t, "*** Can't find %s: %s", j->host, op->error);
-            fetch_next(t);
-            return true;
-        }
-        j->addr = op->addr;
-        NetRelease(op);
-        j->op = NULL;
-        NetFormatAddr(&j->addr, a, sizeof(a));
-        j->op = NetHttpGetAddr(&j->addr, j->port, j->host, j->path, j->https);
-        j->phase = PH_FETCH;
-        if (!j->op) { terr(t, "The network is busy; try again."); job_end(t); return true; }
-        if (j->op->reused)
-            tprintf(t, "Reusing the open connection to %s:%u", j->host, j->port);
-        else
-            tprintf(t, "Connecting to %s (%s):%u...", j->host, a, j->port);
-        return true;
-    }
-
-    if (j->kind == JOB_FETCH && j->phase == PH_FETCH) {
-        if (op->state == NET_PENDING) return false;
-        if (op->state == NET_FAILED) {
-            tprintf(t, "Failed: %s", op->error);
-            fetch_next(t);
-        } else {
-            fetch_done(t);
-        }
         return true;
     }
     return false;
@@ -2249,9 +2065,7 @@ static void run_cmd_line(Term *t, char *cmdline, const char *original)
         }
     }
     else if (is(c, "netsh") && !(argc > 1 && is(argv[1], "advfirewall"))) cmd_netsh(t, argc, argv);   /* (netsh.exe) */
-    else if (is(c, "wget"))                     cmd_fetch(t, argc, argv, true);
     else if (is(c, "certutil"))                 cmd_certutil(t, argc, argv);
-    else if (is(c, "curl"))                     cmd_fetch(t, argc, argv, false);
     else if (is(c, "cls") || is(c, "clear"))    t->count = 0;
     else if (is(c, "tasklist"))                 cmd_tasklist(t);
     else if (is(c, "crashes"))                  cmd_crashes(t, a1);

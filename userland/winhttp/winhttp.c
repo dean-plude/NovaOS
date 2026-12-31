@@ -212,7 +212,7 @@ typedef struct Hdr {
     DWORD cb_flags;
     DWORD_PTR ctx;
     /* options a request takes from its session and connection */
-    DWORD async, protocols, security, redirect_policy, max_redirects, disable;
+    DWORD async, protocols, security, redirect_policy, max_redirects, disable, family;
     int timeouts[4];                                   /* resolve, connect, send, receive (ms) */
 } Hdr;
 
@@ -514,11 +514,11 @@ static DWORD tls_handshake(Conn *c, const char *host, DWORD security, int h2)
     return 0;
 }
 
-static DWORD conn_open(Conn **out, const char *host, WORD port, int secure, DWORD security, int h2, int receive_ms)
+static DWORD conn_open(Conn **out, const char *host, WORD port, int secure, DWORD security, int h2, int receive_ms, int family)
 {
     struct addrinfo hints, *res, *ai;
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
+    hints.ai_family = family;                          /* (AF_UNSPEC: either) */
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     char ps[8];
@@ -1074,7 +1074,7 @@ static DWORD do_connect(Request *r)
             conn_close(idle);
         }
     }
-    DWORD e = conn_open(&r->conn, r->host, r->port, r->secure, r->h.security, h2, r->h.timeouts[3]);
+    DWORD e = conn_open(&r->conn, r->host, r->port, r->secure, r->h.security, h2, r->h.timeouts[3], (int)r->h.family);
     if (e) return e;
     r->http2 = r->conn->tls && !strcmp(r->conn->alpn, "h2");
     return 0;
@@ -1884,6 +1884,7 @@ WINHTTPAPI BOOL WINAPI WinHttpSetOption(HINTERNET h, DWORD option, LPVOID buffer
     switch (option) {
     case WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: x->protocols = v; break;
     case WINHTTP_OPTION_SECURITY_FLAGS: x->security = v; break;
+    case WINHTTP_OPTION_NOVA_FAMILY: x->family = v; break;
     case WINHTTP_OPTION_REDIRECT_POLICY: x->redirect_policy = v; break;
     case WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS: x->max_redirects = v; break;
     case WINHTTP_OPTION_DISABLE_FEATURE: x->disable |= v; break;

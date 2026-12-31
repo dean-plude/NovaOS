@@ -16,7 +16,8 @@ typedef struct WND WND;
 #define CLASS_NAME  L"NovaUI"
 #define TICK_TIMER  1
 #define TICK_MS     100
-enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK };               /* novaui.h's WM_MOUSE_* */
+enum { M_DOWN = 1, M_UP, M_MOVE, M_DBLCLK, M_WHEEL = 9, M_HWHEEL = 13 };   /* input.h's WM_MOUSE_* */
+__declspec(dllimport) BOOL WINAPI NovaDrawGlass(HWND h, const DWORD *px, int cw, int ch, COLORREF behind);
 
 static int g_open;                                         /* windows not yet destroyed */
 
@@ -46,7 +47,16 @@ static void paint(HWND h, WND *w)
     HDC dc = BeginPaint(h, &ps);
     RECT r;
     GetClientRect(h, &r);
-    if (dc && r.right > 0 && r.bottom > 0) {
+    int glass = nui_glass(w);
+    if (glass && r.right > 0 && r.bottom > 0) {
+        size_t n = (size_t)r.right * r.bottom;
+        unsigned *px = nui_alloc(2 * n * sizeof(*px), 0);
+        if (px) {
+            nui_paint_glass(w, px, px + n, r.right, r.bottom);
+            NovaDrawGlass(h, (const DWORD *)px, r.right, r.bottom, (COLORREF)(glass & 0xFFFFFF));
+            nui_release(px);
+        }
+    } else if (dc && r.right > 0 && r.bottom > 0) {
         BITMAPINFO bi;
         memset(&bi, 0, sizeof(bi));
         bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -132,6 +142,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
         if ((wp & MK_LBUTTON) || nui_wants_moves(w)) mouse(h, w, M_MOVE, lp);
         return 0;
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+        static int part;                                   /* (less than a notch, kept) */
+        POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        ScreenToClient(h, &p);
+        part += (short)HIWORD(wp);
+        int notches = part / WHEEL_DELTA;
+        part -= notches * WHEEL_DELTA;
+        if (notches) nui_wheel(w, m == WM_MOUSEWHEEL ? M_WHEEL : M_HWHEEL, p.x, p.y, notches);
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
+    }
     case WM_KEYDOWN:
         key(h, w, wp, lp);
         return 0;
@@ -227,6 +248,15 @@ void WmSetTitle(WND *w, const char *title)
 }
 
 void WmDestroyWindow(WND *w) { DestroyWindow(nui_hwnd(w)); }
+
+void WmClientOrigin(const WND *w, int *x, int *y)
+{
+    POINT p = { 0, 0 };
+    int s = nui_scale_of(w);
+    ClientToScreen(nui_hwnd(w), &p);
+    *x = p.x / s;
+    *y = p.y / s;
+}
 
 bool WmActivateOpen(const char *title)
 {

@@ -16,7 +16,7 @@ repository.  This downloads the installer once into the cache
 files the package's .inf names out with 7z and writes them into DIR as
 viostor.inf, viostor.sys and viostor.cat, checking each one's SHA-256.
 """
-import hashlib, os, shutil, subprocess, sys, tempfile, time, urllib.request
+import hashlib, http.client, os, shutil, subprocess, sys, tempfile, time, urllib.request
 
 MSI_URL = ('https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/'
            'virtio-win-0.1.302-1/virtio-win-gt-x64.msi')
@@ -58,7 +58,7 @@ def installer():
                 raise OSError('wrong SHA-256')
             os.replace(tmp, path)
             return path
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:    # (HTTPException: cut off before its end)
             print(f'  {MSI_URL}: {e}', flush=True)
         finally:
             if os.path.exists(tmp):

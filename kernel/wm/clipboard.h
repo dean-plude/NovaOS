@@ -8,7 +8,6 @@
 #define CLIP_CF_TEXT         1
 #define CLIP_CF_OEMTEXT      7
 #define CLIP_CF_UNICODETEXT 13
-#define CLIP_CF_HDROP       15
 #define CLIP_CF_LOCALE      16
 #define CLIP_NAME_MAX       60
 
@@ -31,7 +30,3 @@ UINT64 ClipOwner(void);
 void   ClipSetText(const char *utf8, UINT32 len);
 /* A kmalloc'd UTF-8 copy of the clipboard's text (NUL-terminated), or NULL */
 char  *ClipGetText(UINT32 *len);
-/* Files (CF_HDROP): paths like "C:\dir\file" */
-void   ClipSetFiles(const char *const *paths, int n);
-/* The i-th file on the clipboard into @out; false past the end */
-bool   ClipGetFile(int i, char *out, int cap);

@@ -1213,6 +1213,14 @@ def rollbacktest_boot(work):
     return ['-acpitable', f'file={wdat}'], [], {'img': img}
 
 
+def log_tail(path):
+    """The end of a helper's log, for the message that it failed"""
+    try:
+        return open(path, encoding='utf-8', errors='replace').read()[-2000:]
+    except OSError as e:
+        return str(e)
+
+
 def driversearch_boot(work):
     """QEMU's virtio-serial port, which has no NovaOS driver, on a user-mode
     network where 10.0.2.2:18091 answers as the Microsoft Update Catalog
@@ -1242,7 +1250,8 @@ def usbserial_boot(work):
         except OSError:
             time.sleep(1)
     if srv.poll() is not None or time.time() >= end:
-        raise RuntimeError('the recorded Update Catalog for FTDI did not start (see catalog.log; is port 18092 in use?)')
+        raise RuntimeError('the recorded Update Catalog for FTDI did not start (is port 18092 in use?):\n' +
+                           log_tail(os.path.join(work, 'catalog.log')))
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
@@ -1275,7 +1284,8 @@ def ax211_boot(work):
         except OSError:
             time.sleep(1)
     if srv.poll() is not None or time.time() >= end:
-        raise RuntimeError('the recorded Update Catalog for the AX211 did not start (see catalog.log; is port 18093 in use?)')
+        raise RuntimeError('the recorded Update Catalog for the AX211 did not start (is port 18093 in use?):\n' +
+                           log_tail(os.path.join(work, 'catalog.log')))
     return ['-nic', 'user,model=virtio-net-pci', '-device', 'edu',
             '-fw_cfg', 'name=opt/novaos/pci-standin,string=1234:11e8 8086:51f1 8086:0094 0280'], [srv]
 

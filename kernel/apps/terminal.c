@@ -400,6 +400,20 @@ static void cmd_crashes(Term *t, const char *arg)
     tprint(t, "'crashes last' shows the newest; attach the file to an issue when reporting a bug.");
 }
 
+/* A new file or folder, maybe in another folder ("C:\Dir\name") */
+static RamNode *create_at(Term *t, const char *path, bool is_dir)
+{
+    char dir[RAMFS_PATH_MAX];
+    strncpy(dir, path, sizeof(dir) - 1);
+    dir[sizeof(dir) - 1] = '\0';
+    char *slash = strrchr(dir, '\\');
+    if (!slash) slash = strrchr(dir, '/');
+    if (!slash) return RamfsCreate(t->cwd, path, is_dir);
+    *slash = '\0';
+    RamNode *d = dir[0] ? RamfsResolve(t->cwd, dir) : RamfsRoot();
+    return d ? RamfsCreate(d, path + (slash - dir) + 1, is_dir) : NULL;
+}
+
 /* "echo TEXT [> FILE]": @raw is what follows "echo", printed as typed */
 static void cmd_echo(Term *t, const char *raw)
 {
@@ -426,21 +440,7 @@ static void cmd_echo(Term *t, const char *raw)
     name[k] = '\0';
     if (!k) { terr(t, "The syntax of the command is incorrect."); kfree(text); return; }
     RamNode *f = RamfsResolve(t->cwd, name);
-    if (!f) {                                   /* a new file, maybe in another folder */
-        char dir[RAMFS_PATH_MAX];
-        strncpy(dir, name, sizeof(dir) - 1);
-        dir[sizeof(dir) - 1] = '\0';
-        char *slash = strrchr(dir, '\\');
-        if (!slash) slash = strrchr(dir, '/');
-        RamNode *d = t->cwd;
-        const char *leaf = name;
-        if (slash) {
-            *slash = '\0';
-            d = dir[0] ? RamfsResolve(t->cwd, dir) : RamfsRoot();
-            leaf = name + (slash - dir) + 1;
-        }
-        f = d ? RamfsCreate(d, leaf, false) : NULL;
-    }
+    if (!f) f = create_at(t, name, false);
     text[n++] = '\n';
     if (!f || f->dir || !RamfsWrite(f, text, (UINT32)n))
         terr(t, "Could not write the file.");
@@ -450,8 +450,8 @@ static void cmd_echo(Term *t, const char *raw)
 static void cmd_mkdir(Term *t, const char *arg)
 {
     if (!arg) { terr(t, "The syntax of the command is incorrect."); return; }
-    if (RamfsFind(t->cwd, arg)) { terr(t, "A file or folder with that name already exists."); return; }
-    if (!RamfsCreate(t->cwd, arg, true)) terr(t, "The folder could not be created.");
+    if (RamfsResolve(t->cwd, arg)) { terr(t, "A file or folder with that name already exists."); return; }
+    if (!create_at(t, arg, true)) terr(t, "The folder could not be created.");
 }
 
 static void cmd_del(Term *t, const char *arg)

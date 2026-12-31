@@ -26,12 +26,9 @@ const char *IconSetCurrent(void);
  * file-system lock held. */
 void IconSetChoose(const char *name);
 
-/* The chosen set's icon for an app, a folder kind, a file and This PC;
- * NULL where it has none (the caller draws its own) */
+/* The chosen set's icon for an app, or NULL where it has none (the caller
+ * draws its own); for folders, files and This PC see glyphs.h */
 GdiIcon *IconSetApp(AppId id);
-GdiIcon *IconSetFolder(FolderKind k);
-GdiIcon *IconSetFile(void);
-GdiIcon *IconSetPc(void);
 
 /* The sets in ICONSET_DIR, by name (folders with at least one icon named
  * as ICONSET_NAMES says).  File-system lock held.  How many (<= max). */

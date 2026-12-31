@@ -155,10 +155,8 @@ bool     RamfsMountC(const RamfsSource *src, void *vol, UINT64 root_ref, const c
 bool     RamfsCOnDisk(void);
 /* The volume behind drive @letter went away (a USB stick was pulled): the
  * letter is free again.  Nodes still held from it stay valid but empty and
- * read nothing more (RamfsDetached).  Returns its volume pointer. */
+ * read nothing more.  Returns its volume pointer. */
 void    *RamfsUnmountDrive(char letter);
-/* @n belongs to a drive that has been unmounted */
-bool     RamfsDetached(const RamNode *n);
 /* The root of drive @letter, or NULL */
 RamNode *RamfsDriveRoot(char letter);
 /* The drives there are: bit 0 for A:, bit 2 for C:, ... */

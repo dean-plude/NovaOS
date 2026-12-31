@@ -1038,6 +1038,7 @@ static int kernel_window(Wnd *w)
     gc.owner = o ? o->kid : 0;
     if (!NtNovaGuiCreate(&gc) || !gc.hwnd) return 0;
     w->kid = (UINT32)gc.hwnd;
+    w->glass = 0;
     if (w->style & WS_DISABLED) NtNovaGuiCtl(w->kid, CTL_ENABLE, 0, NULL);   /* (created disabled: EnableWindow tells the desktop later) */
     w->kframe = (gc.flags & GUI_POPUP) ? -1 : frame_flags(w);
     if (w->kframe > 0 && (w->kframe & 16)) NtNovaGuiCtl(w->kid, CTL_SET_FRAME, (ULONG_PTR)w->kframe, NULL);   /* (its own title bar) */

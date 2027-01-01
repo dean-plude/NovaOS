@@ -288,6 +288,7 @@ struct UmProcess {
 
     volatile bool   exited;     /* every thread has stopped for good */
     volatile bool   kill_pending;
+    UmThread       *ending;     /* ends it (RtlExitUserProcess): the only thread left, and no new ones */
     volatile UINT8  frozen;     /* a suspended app (its window minimised): every thread parks at its next
                                  * return to user mode until the window is restored (um_gui.c, CTL_FREEZE) */
     UINT32          kill_status;
@@ -566,6 +567,7 @@ void       um_sleep(UINT64 time_100ns);          /* or until the calling thread 
 /* Caller holds ob_lock, and has set kill_pending of @p or terminate of @t
  * (the other NULL): their threads that wait on objects or sleep see it now */
 void       um_wake_to_end(const UmProcess *p, const UmThread *t);
+void       um_end_other_threads(UINT32 status);
 void       um_abandon_mutants(UmProcess *p, UmThread *t);
 
 /* um_security.c: tokens, security descriptors, access checks */

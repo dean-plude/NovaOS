@@ -458,10 +458,26 @@ NTSYSAPI ULONG NTAPI RtlNtStatusToDosError(NTSTATUS s)
     return ERROR_INVALID_FUNCTION;
 }
 
+static void heap_hold(BOOL hold);
+
+/* As on Windows, the program's other threads end before its DLLs are told
+ * (DLL_PROCESS_DETACH), so that none goes on using what they clean up.
+ * The loader and the heap are between two changes then; any other lock a
+ * thread had stays taken, and who waits for it ends the process (nova_sync_alone) */
 NTSYSAPI VOID NTAPI RtlExitUserProcess(NTSTATUS status)
 {
-    extern void nova_run_process_detach(void);
-    nova_run_process_detach();
+    extern void nova_run_process_detach(void), nova_loader_alone(BOOL hold), nova_sync_alone(NTSTATUS status), nova_exc_alone(void);
+    extern BOOLEAN g_shutdown;
+    if (!g_shutdown) {
+        nova_loader_alone(TRUE);
+        heap_hold(TRUE);
+        NtTerminateProcess(0, status);
+        heap_hold(FALSE);
+        nova_loader_alone(FALSE);
+        nova_sync_alone(status);
+        nova_exc_alone();
+        nova_run_process_detach();
+    }
     NtTerminateProcess(NtCurrentProcess(), status);
     for (;;) NtYieldExecution();
 }
@@ -549,6 +565,13 @@ static void spin_lock(volatile long *l)
             else { NtYieldExecution(); spins = 0; }     /* (its holder was switched out) */
 }
 static void spin_unlock(volatile long *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+
+static void heap_hold(BOOL hold)
+{
+    void (*op)(volatile long *) = hold ? spin_lock : spin_unlock;
+    for (int i = 0; i <= NARENAS; i++) op(&arenas[i].lock);
+    op(&carve_lock);
+}
 
 static int my_arena(void)
 {

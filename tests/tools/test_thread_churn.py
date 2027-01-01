@@ -26,7 +26,7 @@ class ThreadChurnTests(unittest.TestCase):
         source = (ROOT / 'kernel/um/um.c').read_text()
         reaper = source[source.index('static int reap_threads(UmProcess *p)\n{'):source.index('/* Whether a thread of @p has ended')]
         creation = source[source.index('UmThread *um_create_thread('):]
-        selection = creation[creation.index('    um_lock_excl(&p->lock);'):creation.index('    if (slot < 0 || p->kill_pending)')]
+        selection = creation[creation.index('    um_lock_excl(&p->lock);'):creation.index('    if (slot < 0 || p->kill_pending')]
         old_selection = selection.replace('    reap_threads(p);\n', '')
         harness = r'''
 #include <assert.h>
@@ -245,6 +245,8 @@ static void NtWaitForSingleObject(HANDLE h, int alert, void *timeout) {
     while (!signaled) pthread_cond_wait(&condition, &mutex);
     signaled = 0; pthread_mutex_unlock(&mutex);
 }
+#define NtCurrentProcess() ((HANDLE)-1)
+static void NtTerminateProcess(HANDLE h, NTSTATUS s) { (void)h; (void)s; assert(0); }   /* (only as the process ends) */
 static void NtSetEvent(HANDLE h, void *old) {
     assert(h); (void)old; pthread_mutex_lock(&mutex); signaled = 1;
     pthread_cond_signal(&condition); pthread_mutex_unlock(&mutex);

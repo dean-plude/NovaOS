@@ -1193,8 +1193,7 @@ void *UsbHidProbe(UsbDev *d, const UsbIface *f, bool *for_class)
                 /* A keyboard, mouse, media-key device, touch screen, pen,
                  * precision touchpad or game controller: the HID class
                  * driver's, as on Windows (HidUsb under hidclass; kbdhid,
-                 * mouhid, hiddigi and gamehid on its collections:
-                 * nt/kbdhid.c) */
+                 * mouhid and hiddigi on its collections: nt/kbdhid.c) */
                 kfree(desc);
                 kfree(h);
                 *for_class = true;

@@ -1,6 +1,7 @@
 /*
  * audiodg.h — the mixer's parts: the streams and what is mixed (mix.c),
- * the devices, their volumes and the defaults (devices.c)
+ * the devices, their volumes and the defaults (devices.c), and Bluetooth
+ * headsets, devices of its own beside the kernel's (headset.c)
  *
  * All of it runs under g_lock.
  */
@@ -20,6 +21,16 @@ extern INT_PTR g_cards;                 /* the kernel's sound devices (SOUND_OPE
 
 /* A line on the debug log */
 void Say(const char *fmt, ...);
+
+/* -- headset.c --------------------------------------------------------- */
+#define HEADSET_DEVICES 0x80000000u     /* their devices' ids; the kernel's are below */
+/* A thread: connects every headset whose services are on */
+DWORD WINAPI Headsets(LPVOID arg);
+/* Their devices, added to the kernel's in @s */
+void HeadsetCards(NovaSoundState *s);
+/* SOUND_NAME, _RECORD, _PLAY or _RECORDED for device @id, the kernel's or a
+ * headset's */
+LONG_PTR CardCtl(unsigned op, unsigned id, void *arg);
 
 /* -- devices.c --------------------------------------------------------- */
 typedef struct { unsigned l, r; bool mute; } Volume;

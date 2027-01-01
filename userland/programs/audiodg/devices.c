@@ -5,7 +5,8 @@
  * until the user chooses another in Settings; when it leaves, the one
  * before it takes over.  The choice and the volumes are kept in the
  * registry (HKLM\SOFTWARE\NovaOS\Audio), each device by its key (a USB
- * device's vendor, product and port; the sound card's "HDA"), so they
+ * device's vendor, product and port; a headset's address; the sound
+ * card's "HDA"), so they
  * survive a restart and a device plugged in again: a device keeps its
  * level, and while the chosen default is attached a device plugged in
  * after it does not take over (it does when the chosen one is absent, so
@@ -110,7 +111,7 @@ static void say_default(const Device *d, const char *why)
 static void attached(const NovaSoundCard *c)
 {
     Device n = { .id = c->id, .rate = c->rate, .channels = c->channels, .input = c->input != 0 };
-    if (!c->rate || !c->channels || NtNovaAudioCtl(g_cards, SOUND_NAME, c->id, &n.n)) return;
+    if (!c->rate || !c->channels || CardCtl(SOUND_NAME, c->id, &n.n)) return;
     Device *d = DeviceFor(n.input, 0);
     n.vol = saved_volume(n.input, n.n.key);
     n.rank = ++g_rank;
@@ -137,7 +138,7 @@ static void say_saved(const NovaSoundState *s)
         bool there = false;
         NovaSoundName n;
         for (unsigned i = 0; i < s->count && !there; i++)
-            there = (s->card[i].input != 0) == input && !NtNovaAudioCtl(g_cards, SOUND_NAME, s->card[i].id, &n) && preferred(input, &n);
+            there = (s->card[i].input != 0) == input && !CardCtl(SOUND_NAME, s->card[i].id, &n) && preferred(input, &n);
         if (c->key[0]) Say("[AUDIO] Saved default %s: %s%s", input ? "input" : "output", c->name[0] ? c->name : c->key, there ? "" : " (not attached)");
     }
 }

@@ -243,7 +243,7 @@ static LRESULT CALLBACK odbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg == WM_DRAWITEM && ((DRAWITEMSTRUCT *)lp)->CtlType == ODT_MENU) {
         DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
-        if (di->itemData == 7 && di->rcItem.right - di->rcItem.left == 123) g_bar_draws++;
+        if (di->itemData == 7 && di->rcItem.right - di->rcItem.left >= 123) g_bar_draws++;
         return TRUE;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -260,8 +260,10 @@ static void odbar_checks(void)
     HWND w = CreateWindowExW(0, L"GuitestODBar", L"Guitest bar", WS_OVERLAPPEDWINDOW, 120, 120, 400, 200, NULL, bar, g_inst, NULL);
     if (w) { ShowWindow(w, SW_SHOWNOACTIVATE); DrawMenuBar(w); UpdateWindow(w); }
     RECT r = { 0 };
-    CHECK("an owner-drawn bar item's width", w && GetMenuItemRect(w, bar, 1, &r) && r.right - r.left == 123);
-    if (w && r.right - r.left != 123) printf("guitest: the owner-drawn bar item is %ld wide\n", r.right - r.left);
+    /* (its measured width and, as on Windows, two average characters of the menu font) */
+    CHECK("an owner-drawn bar item's width", w && GetMenuItemRect(w, bar, 1, &r) && r.right - r.left >= 123 + 6 &&
+                                             r.right - r.left <= 123 + 40);
+    printf("guitest: the owner-drawn bar item is %ld wide\n", r.right - r.left);
     for (int i = 0; i < 50 && !g_bar_draws; i++) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }

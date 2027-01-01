@@ -1,0 +1,6 @@
+{
+  "gui": true,
+  "system": true,
+  "sources": ["userland/programs/dwm/*.c"],
+  "libs": ["novaui"]
+}

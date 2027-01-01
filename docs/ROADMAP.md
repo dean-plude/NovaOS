@@ -362,8 +362,8 @@ item ends when a named program or test demonstrates it.
   `linktest` and a restart in the core suite).
 - ~~Interactive MSYS2 `sh` sessions~~ Done, with Neovim: console input
   is waitable and the Terminal runs full-screen programs (Phase 17.2).
-- Win32 console screen buffers: the console keeps each buffer's cells,
-  cursor and text attributes, so `GetConsoleScreenBufferInfo` reports the
+- Win32 console screen buffers: a console's host keeps each buffer's cells,
+  cursor and text attributes (`novacon.dll`), so `GetConsoleScreenBufferInfo` reports the
   cursor, and cell reads and writes, fills, scrolling, colours and
   independent buffers work (`consolecursortest`, x64 and x86); the first
   buffer follows the Terminal's size.  libvterm, the Terminal's own VT
@@ -953,7 +953,7 @@ online over Wi-Fi, takes a video call and runs a day on battery with sleep.
   mouse and a headset in range in the devices suite's `bluetooth` boot:
   inquiry, pairing both, the mouse moving the cursor and reconnecting
   after a restart, an `ibtusb`-style filter installed with `pnputil`.
-  Headset audio is done in QEMU too (`kernel/nt/bthaudio.c`): A2DP stereo
+  Headset audio is done in QEMU too (`audiodg/headset.c`): A2DP stereo
   with NovaOS's own SBC encoder and the hands-free profile's voice link
   (eSCO on the radio's isochronous endpoints) give a paired headset two
   outputs and a microphone, as a USB headset has; the `bluetooth` boot

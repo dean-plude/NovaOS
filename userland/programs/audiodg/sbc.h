@@ -1,9 +1,10 @@
 /*
  * sbc.h — an SBC encoder (the A2DP specification's mandatory codec), for
- * Bluetooth stereo audio (bthaudio.c)
+ * Bluetooth stereo audio (headset.c)
  */
 #pragma once
-#include "../include/types.h"
+#include <stdbool.h>
+#include <windows.h>
 
 #define SBC_MONO     0
 #define SBC_DUAL     1

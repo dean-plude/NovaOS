@@ -1,20 +1,56 @@
 /*
- * gdi.c — NovaOS Graphics Device Interface (software renderer)
+ * gdi.c — the screens: the monitors, the picture of the desktop that
+ * programs' screen captures read, its copy to the screens, and the pointer
+ * over it
  *
- * The screen side: the monitors, the back buffer and its copy to the
- * screen, and the pointer over it.  raster.c does the drawing.
- *
- * Drawing targets a back buffer in RAM.  GdiPresent() copies it to the
- * framebuffer, so partially drawn frames are never visible and blending
- * reads come from fast RAM rather than uncached VRAM.
+ * dwm.exe draws the desktop (userland/programs/dwm.c).  GdiShow takes what
+ * it drew into the back buffer, in RAM, and copies that to the screens, so
+ * a half-drawn frame never shows.
  */
 
-#include "raster.h"
+#include "gdi.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
+#include "../ke/probe.h"
 #include "../hal/display.h"
 #include "syscursor.h"
+
+/* The back buffer covers the virtual desktop: every monitor's rectangle,
+ * laid out around the primary one at (0, 0), so what is left of or above it
+ * has negative coordinates */
+static struct {
+    UINT32 *vram;  int vstride;   /* the primary's framebuffer (the page being drawn) */
+    UINT32 *base;                 /* the back buffer, */
+    UINT32 *buf;   int bstride;   /* ... and the primary's top left corner in it */
+    int     bx0, by0, bx1, by1;   /* its bounds, device px */
+    int     dw, dh;               /* the primary's device size */
+    int     s;                    /* scale: device px per logical px */
+    int     lw, lh;               /* the primary's logical size */
+    int     px0, py0, px1, py1;   /* what the last frame redrew, for the page off screen */
+    UINT32  layout;               /* counts the changes to all this */
+    bool    bgr, ready;
+} g;
+
+static inline int imin(int a, int b) { return a < b ? a : b; }
+static inline int imax(int a, int b) { return a > b ? a : b; }
+
+/* A GdiColor as the screen's pixel */
+static inline UINT32 pixof(GdiColor c)
+{
+    return g.bgr ? (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF) : c & 0xFFFFFF;
+}
+
+/* d + (s - d) * a / 255, per channel, on packed pixels */
+static inline UINT32 blend(UINT32 d, UINT32 s, UINT32 a)
+{
+    UINT32 na = 255 - a;
+    UINT32 rb = (s & 0xFF00FF) * a + (d & 0xFF00FF) * na;
+    UINT32 gg = (s & 0x00FF00) * a + (d & 0x00FF00) * na;
+    rb = ((rb + 0x800080 + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
+    gg = ((gg + 0x008000 + ((gg >> 8) & 0x00FF00)) >> 8) & 0x00FF00;
+    return rb | gg;
+}
 
 /* The monitors: one per display head (hal/display.h), monitor 0 the primary */
 typedef struct {
@@ -121,38 +157,18 @@ static bool gdi_setup(void)
 
     GdiRect v = GdiVirtualRect();
     int bx0 = v.x * g.s, by0 = v.y * g.s, bx1 = (v.x + v.w) * g.s, by1 = (v.y + v.h) * g.s;
-    bool resized = g.direct || bx0 != g.bx0 || by0 != g.by0 || bx1 != g.bx1 || by1 != g.by1;
-
-    /* Back buffer; fall back to drawing on the framebuffer directly (the
-     * primary monitor only) */
-    if (resized) {
-        if (g.base) kfree(g.base);
-        kfree(g.cache);
-        g.cache = NULL;
+    if (!g.base || bx0 != g.bx0 || by0 != g.by0 || bx1 != g.bx1 || by1 != g.by1) {
+        kfree(g.base);
         g.base = kzalloc((size_t)(bx1 - bx0) * (by1 - by0) * sizeof(UINT32));
-        g.direct = g.base == NULL;
+        if (!g.base) { g.ready = false; kprintf("[GDI] No memory for the desktop's picture\n"); return false; }
     }
-    if (g.direct) {
-        g.base = NULL;
-        g.buf     = g.vram;
-        g.bstride = g.vstride;
-        g_nmon = 1;
-        g_mon[0].k = 1;
-        g.s = g_mon[0].s;
-        bx0 = by0 = 0; bx1 = g.dw; by1 = g.dh;
-    } else {
-        g.bstride = bx1 - bx0;
-        g.buf = g.base - (INT64)by0 * g.bstride - bx0;
-    }
-    g.bx0 = bx0; g.by0 = by0; g.bx1 = bx1; g.by1 = by1;
-    g.cache_valid = false;
-
-    g.cx0 = g.kx0 = g.px0 = g.bx0; g.cy0 = g.ky0 = g.py0 = g.by0;
-    g.cx1 = g.kx1 = g.px1 = g.bx1; g.cy1 = g.ky1 = g.py1 = g.by1;
+    g.bstride = bx1 - bx0;
+    g.buf = g.base - (INT64)by0 * g.bstride - bx0;
+    g.px0 = g.bx0 = bx0; g.py0 = g.by0 = by0; g.px1 = g.bx1 = bx1; g.py1 = g.by1 = by1;
+    g.layout++;
     g.ready = true;
     kprintf("[GDI] %dx%d device, scale %dx -> %dx%d logical, %s\n",
             g.dw, g.dh, g.s, g.lw, g.lh,
-            g.direct ? "direct (no back buffer)" :
             DisplayCanFlip() ? "double-buffered, page flipping" : "double-buffered");
     for (int i = 1; i < g_nmon; i++)
         kprintf("[GDI] Monitor %d: %dx%d at (%d, %d), scale %dx\n", i + 1,
@@ -271,38 +287,9 @@ void GdiSetMonitorOrigin(int i, int x, int y)
 }
 
 /* -----------------------------------------------------------------------
- * The frame cache
+ * Frames
  * ----------------------------------------------------------------------- */
-static size_t buf_bytes(void) { return (size_t)(g.bx1 - g.bx0) * (g.by1 - g.by0) * sizeof(UINT32); }
-
-bool GdiCacheSave(void)
-{
-    if (!g.ready || g.direct) return false;
-    if (!g.cache) {
-        g.cache = kmalloc(buf_bytes());
-        if (!g.cache) return false;
-    }
-    memcpy(g.cache, g.base, buf_bytes());
-    g.cache_valid = true;
-    return true;
-}
-
-bool GdiCacheRestore(void)
-{
-    if (!g.cache_valid) return false;
-    if (g.kx0 == g.bx0 && g.ky0 == g.by0 && g.kx1 == g.bx1 && g.ky1 == g.by1) {
-        memcpy(g.base, g.cache, buf_bytes());
-        return true;
-    }
-    for (int y = g.ky0; y < g.ky1; y++) {             /* only what the frame redraws */
-        size_t off = (size_t)(y - g.by0) * g.bstride + (size_t)(g.kx0 - g.bx0);
-        memcpy(g.base + off, g.cache + off, (size_t)(g.kx1 - g.kx0) * sizeof(UINT32));
-    }
-    return true;
-}
-
-void GdiCacheInvalidate(void) { g.cache_valid = false; }
-
+int GdiScale(void)   { return g.ready ? g.s  : 1; }
 int GdiScreenW(void) { return g.ready ? g.lw : 0; }
 int GdiScreenH(void) { return g.ready ? g.lh : 0; }
 
@@ -337,11 +324,20 @@ static void present_monitor(int head, const Monitor *m, UINT32 *dst, int dstride
     DisplayHeadDamage(head, sx0, sy0, sx1 - sx0, sy1 - sy0);
 }
 
-/* Shows the bounds (GdiSetBounds) of the frame */
-void GdiPresent(void)
+UINT32 GdiLayout(bool *bgr) { *bgr = g.bgr; return g.ready ? g.layout : 0; }
+
+bool GdiShow(const GdiRect *r, UINT64 px)
 {
-    if (!g.ready || g.direct) return;
-    int x0 = g.kx0, y0 = g.ky0, x1 = g.kx1, y1 = g.ky1;
+    if (!g.ready) return false;
+    int x0 = g.bx0, y0 = g.by0, x1 = g.bx1, y1 = g.by1;
+    if (r) {
+        x0 = imax(r->x * g.s, x0); y0 = imax(r->y * g.s, y0);
+        x1 = imin((r->x + r->w) * g.s, x1); y1 = imin((r->y + r->h) * g.s, y1);
+    }
+    for (int y = y0; y < y1 && x1 > x0; y++) {
+        size_t at = (size_t)(y - g.by0) * g.bstride + (size_t)(x0 - g.bx0);
+        if (!NT_SUCCESS(CopyFromUser(g.base + at, (const void *)(uintptr_t)(px + at * 4), (size_t)(x1 - x0) * 4))) return false;
+    }
     /* With page flipping the frame goes to the page off screen, which is
      * also where the pointer is drawn next; GdiFlip() shows it there.
      * That page last showed the frame before the last one: what the last
@@ -356,19 +352,38 @@ void GdiPresent(void)
             x1 = imax(x1, px1); y1 = imax(y1, py1);
         }
     }
-    if (x1 <= x0 || y1 <= y0) return;
+    if (x1 <= x0 || y1 <= y0) return true;
     present_monitor(0, &g_mon[0], g.vram, g.vstride, x0, y0, x1, y1);
     for (int i = 1; i < g_nmon; i++) {
         int stride;
         UINT32 *v = DisplayHeadSurface(i, &stride);
         if (v) present_monitor(i, &g_mon[i], v, stride, x0, y0, x1, y1);
     }
+    return true;
 }
 
 void GdiFlip(void)
 {
-    if (!g.ready || g.direct || !DisplayCanFlip()) return;
+    if (!g.ready || !DisplayCanFlip()) return;
     DisplayFlip();                        /* g.vram is now the page on screen */
+}
+
+/* What the screen shows (the back buffer: every window composed, the
+ * pointer not) in logical pixels from (@x, @y) on the primary monitor,
+ * @w * @h of them as 0x00RRGGBB into @out (@w per row); pixels off the
+ * screen are black.  Programs' screen captures (BitBlt from GetDC(NULL)) */
+void GdiReadScreen(int x, int y, int w, int h, UINT32 *out)
+{
+    for (int j = 0; j < h; j++) {
+        UINT32 *o = out + (size_t)j * w;
+        int dy = (y + j) * g.s;
+        for (int i = 0; i < w; i++) {
+            int dx = (x + i) * g.s;
+            if (!g.ready || dx < g.bx0 || dy < g.by0 || dx >= g.bx1 || dy >= g.by1 || dx >= g.dw || dy >= g.dh) { o[i] = 0; continue; }
+            UINT32 v = g.buf[(size_t)dy * g.bstride + dx] & 0xFFFFFF;
+            o[i] = g.bgr ? v : ((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16);
+        }
+    }
 }
 
 /* -----------------------------------------------------------------------

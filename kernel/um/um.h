@@ -52,7 +52,7 @@ bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as the system, in no account's sign-in, so a sign-out leaves it
  * running: one of the programs the desktop keeps going */
-enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_SYSTEMS };          /* services.exe, lsass.exe, logonui.exe */
+enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_DWM, UM_SYSTEMS };  /* services.exe, lsass.exe, logonui.exe, dwm.exe */
 bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd);
 /* That one ended a moment ago (true once): start it again */
 bool        UmSystemEnded(int which);
@@ -137,31 +137,16 @@ typedef struct {
 #define CON_OUT_DEFAULT  0x0007  /* processed, wrap at end of line, VT processing */
 
 UmConsole *UmConsoleNew(void);
-/* Program output into a libvterm emulator.  libvterm drops a character whose
- * first byte ends one write and whose others start the next, so the
- * unfinished UTF-8 character at the end of a write waits in @pend (4 bytes,
- * @pend_n of them used) for the rest. */
-struct VTerm;
-void       UmVtermWrite(struct VTerm *vt, char *pend, UINT8 *pend_n, const char *data, size_t len);
 void       UmConsoleRelease(UmConsole *c);
-/* Drain program output (Terminal side).  Returns bytes copied. */
-int        UmConsoleRead(UmConsole *c, char *buf, int cap);
 /* End of input (Ctrl+Z): the program's next read returns 0 bytes. */
 void       UmConsoleEof(UmConsole *c);
-/* Raw input: queue records / one key press (@ch: its character or 0) */
+/* Raw input: queue records */
 int        UmConsolePushInput(UmConsole *c, const UmConInput *recs, int n);
-void       UmConsoleKey(UmConsole *c, UINT16 vk, UINT16 scan, UINT16 ch, UINT32 ctrl, bool down);
 /* The modes the program set (CON_ENABLE_*) */
 UINT32     UmConsoleInputMode(UmConsole *c);
 UINT32     UmConsoleOutputMode(UmConsole *c);
 /* The Terminal's size in character cells */
-UINT32     UmConsoleCursorStyle(UmConsole *c);
 void       UmConsoleSetSize(UmConsole *c, int cols, int rows);
-/* A pseudo console: what its host writes (keys, VT key sequences) as key
- * records, echoed while the program reads lines; a new size, the screen
- * drawn again for the host */
-void       UmConsolePseudoInput(UmConsole *c, const char *data, int len);
-void       UmConsolePseudoResize(UmConsole *c, int cols, int rows);
 /* Windows virtual-key code for a set-1 scan code (E0-prefixed: @ext) */
 UINT32     UmScancodeToVk(UINT8 sc, bool ext);
 /* A key went down: a program's RegisterHotKey combination?  (it is then

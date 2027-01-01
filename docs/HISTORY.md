@@ -21404,6 +21404,46 @@ the kernel, in a service, `wlansvc.exe` ("WLAN AutoConfig").
   (`kernel/ke/entropy.c`).
 - The built-in roots are in `userland/certs/roots.c`.
 
+## A console's screen belongs to the program that shows it
+
+- The screen buffers of a console (`GetConsoleScreenBufferInfo`,
+  `ReadConsoleOutput`, `CreateConsoleScreenBuffer` and the rest) are kept by
+  its host, the Terminal or whichever program called `CreatePseudoConsole`,
+  in the new `novacon.dll`. The kernel passes on what programs write and
+  ask, and libvterm is no longer part of it.
+- `novacon.dll` also turns what a terminal sends for keys into key records,
+  and echoes and edits the line while a program reads one.
+- A program resizing its pseudo console no longer waits for its own reading
+  of the output.
+- When a pseudo console's host stops reading its output, programs on the
+  console go on instead of waiting for it.
+
+## The desktop is drawn by a program
+
+- `dwm.exe` draws everything on the screen: windows with their frames,
+  shadows and frosted glass, what is under them, and the dock and Start
+  over them. The kernel has the windows and the screens: it says what
+  there is and what changed, and puts what was drawn on the screens under
+  the pointer.
+- Should it end, the screen stays as it was for a second, and the next one
+  draws it again.
+- The mouse and the keyboard are looked after while a frame is drawn; the
+  kernel's desktop thread drew it before.
+- 48 programs can run at once (32 before).
+- `tests/tools/test_dwm.py` moves, changes and closes made-up windows
+  without a machine and checks that the parts it draws are what drawing
+  everything gives.
+
+## The mixer speaks with Bluetooth headsets
+
+- A Bluetooth headset's stereo sound (A2DP, with NovaOS's SBC encoder) and
+  its hands-free voice and microphone (HFP) are handled by the mixer,
+  `audiodg.exe`. The kernel keeps the radio and the links to the headset.
+- A headset's volume, and the choice of it as the default device, are kept
+  under its Bluetooth address, so they last past a restart.
+- `tests/tools/test_headset.py` runs that code against the test headset of
+  the bluetooth boot without a machine.
+
 ## A lock in use never looks like one that isn't set up
 
 FFmpeg stopped in the middle of an encode in one of some thirty app test
@@ -21420,6 +21460,15 @@ for good.
 `RtlDeleteCriticalSection` takes it out. A host test looks at a section at
 each step of entering and leaving it, and failed before. `smpstress`
 locks the way x264 does from every thread at once.
+
+## Owner-drawn menu bar items get Windows' extra width
+
+An owner-drawn item on the menu bar is now as wide as its owner measures
+it, plus two average characters of the menu font, which is what Windows
+adds. Lazarus's LCL counts on that space: PeaZip's menu names were cut
+short ("Brows", "Organi") once NovaOS used the LCL's own measurement without
+the extra. guitest checks that an owner-drawn bar item is wider than its
+measured width by a few characters.
 
 ## Idle services let the other processors rest
 

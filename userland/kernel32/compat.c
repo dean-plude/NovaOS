@@ -13,6 +13,7 @@
 #define NOVA_BUILD_KERNEL32
 #include <winternl.h>
 #include <novacon.h>
+#include <novaconhost.h>
 #include "k32.h"
 
 void *memcpy(void *d, const void *s, size_t n);
@@ -2028,21 +2029,53 @@ K32 BOOL WINAPI GetNumberOfConsoleMouseButtons(LPDWORD n) { *n = 2; return TRUE;
 /* -----------------------------------------------------------------------
  * Pseudo consoles: a virtual console attached to a child process, with
  * separate threads carrying its byte streams to and from the host's pipes.
+ * novacon.dll (novaconhost.h), loaded with the first one, keeps its screen
+ * buffers and turns the host's bytes into keys.
  * ----------------------------------------------------------------------- */
 #define PSEUDO_MAGIC 0x4350594Eu
+
+static struct {
+    __typeof__(ConHostNew)    *New;
+    __typeof__(ConHostEnd)    *End;
+    __typeof__(ConHostOutput) *Output;
+    __typeof__(ConHostRead)   *Read;
+    __typeof__(ConHostInput)  *Input;
+    __typeof__(ConHostResize) *Resize;
+} host;
+
+static BOOL host_loaded(void)
+{
+    static const char *const names[] = { "ConHostNew", "ConHostEnd", "ConHostOutput", "ConHostRead", "ConHostInput", "ConHostResize" };
+    static volatile LONG loaded;
+    if (__atomic_load_n(&loaded, __ATOMIC_ACQUIRE)) return TRUE;
+    HMODULE dll = LoadLibraryExW(L"novacon.dll", 0, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return FALSE;
+    for (int i = 0; i < 6; i++) {
+        FARPROC f = GetProcAddress(dll, names[i]);
+        if (!f) return FALSE;
+        __atomic_store_n((FARPROC *)&host + i, f, __ATOMIC_RELAXED);      /* (two threads at once store the same) */
+    }
+    __atomic_store_n(&loaded, 1, __ATOMIC_RELEASE);
+    return TRUE;
+}
 
 typedef struct {
     DWORD magic;
     volatile LONG refs, closing;
-    HANDLE console, in_console, out_console, input, output;
+    HANDLE console, host_console, input, output;         /* host_console: @host's, closed after it */
+    ConHost *host;
 } PseudoConsole;
 
 static void pseudo_release(PseudoConsole *p)
 {
-    if (__atomic_sub_fetch(&p->refs, 1, __ATOMIC_ACQ_REL) == 0) {
-        p->magic = 0;
-        zfree(p);
-    }
+    if (__atomic_sub_fetch(&p->refs, 1, __ATOMIC_ACQ_REL)) return;
+    p->magic = 0;
+    if (p->host) host.End(p->host);
+    if (p->console) CloseHandle(p->console);
+    if (p->host_console) CloseHandle(p->host_console);
+    if (p->input) CloseHandle(p->input);
+    if (p->output) CloseHandle(p->output);
+    zfree(p);
 }
 
 static BOOL pseudo_closing(PseudoConsole *p)
@@ -2063,12 +2096,11 @@ static DWORD WINAPI pseudo_input_thread(LPVOID arg)
     DWORD got;
     while (!pseudo_closing(p) && ReadFile(p->input, buf, sizeof(buf), &got, 0) && got) {
         if (pseudo_closing(p)) break;
-        NTSTATUS s = NtNovaConsole(p->in_console, CON_PSEUDO_INPUT, buf, got, 0);
-        if (!NT_SUCCESS(s)) break;
+        host.Input(p->host, buf, (int)got);
     }
-    NtNovaConsole(p->in_console, CON_PSEUDO_EOF, 0, 0, 0);
+    NtNovaConsole(p->host_console, CON_PSEUDO_EOF, 0, 0, 0);
     CloseHandle(p->input);
-    CloseHandle(p->in_console);
+    p->input = 0;
     pseudo_release(p);
     return 0;
 }
@@ -2077,31 +2109,27 @@ static DWORD WINAPI pseudo_output_thread(LPVOID arg)
 {
     PseudoConsole *p = arg;
     char buf[4096];
-    for (;;) {
-        ULONG got = 0;
-        NTSTATUS s = NtNovaConsole(p->out_console, CON_PSEUDO_OUTPUT, buf, sizeof(buf), &got);
-        if (!NT_SUCCESS(s)) break;
-        if (!got) {
-            if (pseudo_closing(p)) break;
-            WaitForSingleObject(p->out_console, INFINITE);   /* signaled: output, or the console ended */
-            continue;
-        }
+    int got;
+    BOOL heard = TRUE;                                   /* (a host that stopped reading: the rest goes nowhere) */
+    while ((got = host.Read(p->host, buf, sizeof(buf))) >= 0) {
+        if (!got) { WaitForSingleObject(host.Output(p->host), INFINITE); continue; }
         DWORD put = 0;
-        if (!WriteFile(p->output, buf, got, &put, 0) || put != got) break;
+        if (heard && (!WriteFile(p->output, buf, (DWORD)got, &put, 0) || put != (DWORD)got)) heard = FALSE;
     }
     CloseHandle(p->output);
-    CloseHandle(p->out_console);
+    p->output = 0;
     pseudo_release(p);
     return 0;
 }
 
-static void pseudo_close_handles(PseudoConsole *p)
+/* @thread, which has a reference of its own to @p */
+static BOOL pseudo_thread(PseudoConsole *p, LPTHREAD_START_ROUTINE thread)
 {
-    if (p->console) CloseHandle(p->console);
-    if (p->in_console) CloseHandle(p->in_console);
-    if (p->out_console) CloseHandle(p->out_console);
-    if (p->input) CloseHandle(p->input);
-    if (p->output) CloseHandle(p->output);
+    __atomic_add_fetch(&p->refs, 1, __ATOMIC_ACQ_REL);
+    HANDLE t = CreateThread(0, 0, thread, p, 0, 0);
+    if (t) { CloseHandle(t); return TRUE; }
+    __atomic_sub_fetch(&p->refs, 1, __ATOMIC_ACQ_REL);
+    return FALSE;
 }
 
 K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD flags, HPCON *pc)
@@ -2110,9 +2138,10 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
     if (!pc || size.X <= 0 || size.Y <= 0 || (flags & ~1u) ||
         GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE)
         return E_INVALIDARG;
+    if (!host_loaded()) return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
 
     ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
-    HANDLE console = 0;
+    HANDLE console = 0, me = GetCurrentProcess();
     NTSTATUS s = NtNovaConsole(0, CON_PSEUDO_CREATE, &console, packed, 0);
     if (!NT_SUCCESS(s)) return HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
 
@@ -2121,50 +2150,25 @@ K32 HRESULT WINAPI CreatePseudoConsole(COORD size, HANDLE in, HANDLE out, DWORD 
     p->magic = PSEUDO_MAGIC;
     p->refs = 1;
     p->console = console;
-    if (!DuplicateHandle(GetCurrentProcess(), console, GetCurrentProcess(), &p->in_console, 0, FALSE, 2) ||
-        !DuplicateHandle(GetCurrentProcess(), console, GetCurrentProcess(), &p->out_console, 0, FALSE, 2) ||
-        !DuplicateHandle(GetCurrentProcess(), in, GetCurrentProcess(), &p->input, 0, FALSE, 2) ||
-        !DuplicateHandle(GetCurrentProcess(), out, GetCurrentProcess(), &p->output, 0, FALSE, 2)) {
+    if (!DuplicateHandle(me, console, me, &p->host_console, 0, FALSE, 2) ||
+        !DuplicateHandle(me, in, me, &p->input, 0, FALSE, 2) ||
+        !DuplicateHandle(me, out, me, &p->output, 0, FALSE, 2)) {
         DWORD error = GetLastError();
-        pseudo_close_handles(p);
-        zfree(p);
-        return HRESULT_FROM_WIN32(error);
-    }
-
-    __atomic_add_fetch(&p->refs, 1, __ATOMIC_ACQ_REL);
-    HANDLE t = CreateThread(0, 0, pseudo_output_thread, p, 0, 0);
-    if (!t) {
-        DWORD error = GetLastError();
-        pseudo_release(p);
-        pseudo_close_handles(p);
-        zfree(p);
-        return HRESULT_FROM_WIN32(error);
-    }
-    CloseHandle(t);
-
-    __atomic_add_fetch(&p->refs, 1, __ATOMIC_ACQ_REL);
-    t = CreateThread(0, 0, pseudo_input_thread, p, 0, 0);
-    if (!t) {
-        DWORD error = GetLastError();
-        pseudo_release(p);
-        __atomic_store_n(&p->closing, 1, __ATOMIC_RELEASE);
-        if (p->input) { CloseHandle(p->input); p->input = 0; }
-        if (p->in_console) { CloseHandle(p->in_console); p->in_console = 0; }
-        if (p->console) { CloseHandle(p->console); p->console = 0; }
         pseudo_release(p);
         return HRESULT_FROM_WIN32(error);
     }
-    CloseHandle(t);
+    p->host = host.New(p->host_console, size.X, size.Y, 1);
+    if (!p->host) { pseudo_release(p); return E_OUTOFMEMORY; }
+    if (!pseudo_thread(p, pseudo_output_thread)) { pseudo_release(p); return E_OUTOFMEMORY; }
+    if (!pseudo_thread(p, pseudo_input_thread)) { ClosePseudoConsole((HPCON)p); return E_OUTOFMEMORY; }
     *pc = (HPCON)p;
     return S_OK;
 }
 
 K32 HRESULT WINAPI ResizePseudoConsole(HPCON h, COORD size)
 {
-    HANDLE console = k32_pseudoconsole_handle(h);
-    if (!console || size.X <= 0 || size.Y <= 0) return E_INVALIDARG;
-    ULONG packed = (USHORT)size.X | (ULONG)(USHORT)size.Y << 16;
-    NTSTATUS s = NtNovaConsole(console, CON_PSEUDO_RESIZE, 0, packed, 0);
+    if (!k32_pseudoconsole_handle(h) || size.X <= 0 || size.Y <= 0) return E_INVALIDARG;
+    NTSTATUS s = host.Resize(((PseudoConsole *)h)->host, size.X, size.Y, 1);
     return NT_SUCCESS(s) ? S_OK : HRESULT_FROM_WIN32(RtlNtStatusToDosError(s));
 }
 

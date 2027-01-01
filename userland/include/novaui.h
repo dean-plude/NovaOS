@@ -3,7 +3,7 @@
  *
  * An app is a Windows program (docs/design/small-kernel.md, "App").  It
  * opens a window with callbacks and draws it with the GDI's names
- * (kernel/gdi/gdi.h: GdiFillRect, GdiRoundRect, GdiTextT, ...) in logical
+ * (novaui/paint.h: GdiFillRect, GdiRoundRect, GdiTextT, ...) in logical
  * pixels.  novaui.dll draws them at the display's own scale into a bitmap
  * and gives it to user32, so an app needs nothing here that another
  * Windows program could not have.

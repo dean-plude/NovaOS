@@ -1,15 +1,12 @@
 /*
- * gdi.h — NovaOS Graphics Device Interface (software renderer)
+ * gdi.h — the screens: monitors, showing what dwm.exe drew, and the
+ * pointer.  Programs draw: novaui.dll's shapes and text (paint.h), dwm.exe
+ * the desktop with them
  *
- * Coordinates are LOGICAL pixels.  On high-resolution displays the GDI
- * picks an integer scale factor (GdiScale()) and rasterizes every shape
- * at full DEVICE resolution, so a 2x display shows the same layout with
- * twice the detail rather than bigger pixels.
- *
- * Shapes are anti-aliased (coverage from a signed distance to the edge),
- * and drawing goes to an off-screen back buffer that GdiPresent() copies
- * to the screen.  There is no text here: programs draw it (novaui.dll's
- * paint.h), a window's title too (novashell.h).
+ * Coordinates are LOGICAL pixels.  On high-resolution displays there is an
+ * integer scale factor (GdiScale()) and everything is drawn at full DEVICE
+ * resolution, so a 2x display shows the same layout with twice the detail
+ * rather than bigger pixels.
  */
 
 #pragma once
@@ -86,93 +83,27 @@ void    GdiForgetMonitor(int i);
 void    GdiSetMonitorDpi(int i, int dpi);
 int     GdiMonitorDpi(int i);
 
-/* Copy the back buffer to the screen (whole frame).  With page flipping
- * it lands on the page off screen: anything drawn straight to the screen
- * after it (the pointer) goes there too, and GdiFlip() shows the page. */
-void GdiPresent(void);
-void GdiFlip(void);
-
-/* Clip all drawing to a logical rectangle (e.g. a window's client area). */
-void GdiSetClip(GdiRect r);
-void GdiResetClip(void);
-bool GdiInClip(GdiRect r);
-GdiRect GdiClipRect(void);           /* (logical, rounded out) */
-
-/* The part of the desktop a frame redraws (NULL: all of it): clips stay
- * inside it, GdiCacheRestore and GdiPresent touch only it.  Spoiled: a
- * backdrop blur read pixels outside it, so draw the frame whole. */
-bool GdiSetBounds(const GdiRect *r);
-bool GdiBoundsSpoiled(void);
-
-/* Frame cache: save the back buffer (e.g. after drawing the static desktop
- * background) and restore it at the start of the next frame instead of
- * redrawing.  Save/Restore return false if no cache is available. */
-bool GdiCacheSave(void);
-bool GdiCacheRestore(void);
-void GdiCacheInvalidate(void);
-
-GdiColor GdiLerp(GdiColor a, GdiColor b, int t);   /* t = 0..255 */
-
 /* -----------------------------------------------------------------------
- * Filled shapes (all anti-aliased where edges are not pixel-aligned)
+ * Frames: dwm.exe draws them (novadwm.h)
  * ----------------------------------------------------------------------- */
-void GdiFillRect  (GdiRect r, GdiColor c);
-void GdiAlphaFill (GdiRect r, GdiColor c, int alpha);
-
-/* Rounded rectangle: fill and/or a 1-logical-pixel border.
- * Pass GDI_TRANSPARENT for either to skip it. */
-void GdiRoundRect (GdiRect r, int rad, GdiColor fill, GdiColor border);
-void GdiRoundAlpha(GdiRect r, int rad, GdiColor c, int alpha);
-void GdiRoundGradV(GdiRect r, int rad, GdiColor top, GdiColor bottom);
-/* A 1-logical-pixel border at opacity @alpha (hairlines on glass) */
-void GdiRoundBorderAlpha(GdiRect r, int rad, GdiColor c, int alpha);
-
-/* Frosted glass: blur what is already drawn under the rounded rectangle
- * (radius about @blur logical px), then tint it with @tint at opacity
- * @tint_alpha (0..255). */
-void GdiBackdrop(GdiRect r, int rad, int blur, GdiColor tint, int tint_alpha);
-
-/* Soft shadow around a rounded rectangle: opacity `alpha` at the edge,
- * fading to zero `blur` logical pixels outside it. */
-void GdiDropShadow(GdiRect r, int rad, int blur, int alpha);
-/* The same, for a shadow under an opaque shape @cover (with corner radius
- * @cover_rad) drawn next: skips what that shape will hide. */
-void GdiDropShadowAround(GdiRect r, int rad, int blur, int alpha, GdiRect cover, int cover_rad);
-
-void GdiFillCircle(int cx, int cy, int rad, GdiColor c);
-
-/* Filled polygon, vertices in 1/16 logical pixels (see GDI_PT). */
-void GdiFillPolygon(const GdiPoint *pts, int n, GdiColor c);
-
-/* Anti-aliased line segment; endpoints and width in 1/16 logical px.
- * Use integer arithmetic for run-time points (no floating point in the
- * kernel): e.g. (GdiPoint){ x * 16 + 8, y * 16 + 8 } for a pixel centre. */
-void GdiLine(GdiPoint a, GdiPoint b, int width16, GdiColor c);
-
+/* A number for the screens as they are now, another one after each change
+ * (0: no screen), and the order of their pixels' colours */
+UINT32 GdiLayout(bool *bgr);
+/* The user memory @px has the virtual desktop in device pixels, rows from
+ * its top left corner without a gap: takes @r of it (logical; NULL: all)
+ * and copies it to the screens.  With page flipping it lands on the page
+ * off screen: anything drawn straight to the screen after it (the pointer)
+ * goes there too, and GdiFlip() shows the page.  False: not memory of the
+ * caller's.  Desktop lock. */
+bool GdiShow(const GdiRect *r, UINT64 px);
+void GdiFlip(void);
 void GdiReadScreen(int x, int y, int w, int h, UINT32 *out);   /* logical px as 0x00RRGGBB */
-
-/* Blit a user window bitmap (GdiColor/COLORREF pixels) into a logical rect:
- * @k pixels per logical pixel (1, or a DPI-aware program's 2 at 192 DPI),
- * (dst.w * k) x (dst.h * k) source pixels */
-void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k);
-/* The same over what is drawn there already: each source pixel's high
- * byte is its opacity, and its colour is multiplied by that already (a
- * program's window on frosted glass) */
-void GdiBlendBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k);
-
-/* Draw a w x h image of straight-alpha 0xAARRGGBB pixels scaled into the
- * logical rect @dst at device resolution (area-averaged when shrinking,
- * bilinear when enlarging), blending by alpha. */
-void GdiDrawImage(GdiRect dst, const UINT32 *px, int w, int h);
-/* A picture of coverage only (8 bits a pixel, w x h, @k pixels per logical
- * one) in one colour: text that a program drew */
-void GdiDrawMask(int x, int y, const UINT8 *cov, int w, int h, int k, GdiColor c);
 
 /* -----------------------------------------------------------------------
  * Screen overlay (drawn straight to the screen, not the back buffer)
  *
  * Used for the mouse pointer.  Draw saves the pixels it covers and Erase
- * puts them back; after GdiPresent() the saved pixels are stale, so just
+ * puts them back; after GdiShow() the saved pixels are stale, so just
  * draw again without erasing.  Positions are DEVICE pixels (the arrow's
  * tip), so the pointer is rendered at native resolution.
  * ----------------------------------------------------------------------- */

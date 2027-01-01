@@ -176,10 +176,12 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     `hnetcfg.dll`'s `INetFwPolicy2`, `netsh advfirewall` and Settings >
     Firewall; `netprofm.dll`'s Network List Manager tells programs whether
     they are online, on which network and of what category.
-- **Desktop** (`kernel/wm/`, `userland/programs/novashell.c`): a window
-  manager in the kernel, drawn by its software GDI, and the shell around
-  the windows, `novashell.exe`, one for each sign-in, started again if it
-  ends ([design/native-desktop.md](design/native-desktop.md)).
+- **Desktop** (`kernel/wm/`, `userland/programs/dwm.c`,
+  `userland/programs/novashell.c`): a window manager in the kernel, which
+  knows where each window is and who has the keyboard and the mouse;
+  `dwm.exe`, which draws them all; and the shell around the windows,
+  `novashell.exe`, one for each sign-in. Each is started again if it ends
+  ([design/native-desktop.md](design/native-desktop.md)).
   - Windows 11-style frames, a dock with pinned and running apps, a Start
     menu that searches apps, programs, settings pages and files, Alt+Tab,
     snapping, desktop icons and context menus, the Aurora workspace or the
@@ -383,8 +385,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
   - x64 and x86 structured exception handling, with `CONTEXT` and the AVX
     state as Windows lays them out, and Windows' fix-up of misaligned SSE
     moves.
-  - Consoles: screen buffers on libvterm, and pseudo consoles (ConPTY) for
-    terminal hosts running `cmd.exe`; the Terminal is one, and shows the
+  - Consoles: screen buffers on libvterm, kept by the program that shows the
+    console, and pseudo consoles (ConPTY) for terminal hosts running
+    `cmd.exe`; the Terminal is one, and shows the
     console a program asks for with `CREATE_NEW_CONSOLE`. GUI programs start
     without a console window.
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs

@@ -1,27 +1,19 @@
 /*
- * raster.c — the GDI's drawing: clipping, fills, images, rounded
+ * raster.c — novaui.dll's drawing: clipping, fills, images, rounded
  * rectangles, shadows and blurs, onto the surface in raster.h
  *
  * Public coordinates are logical pixels; everything is rasterized at
  * device resolution (logical × g.s).  Anti-aliasing is computed from a
- * signed distance to each shape's edge in 1/256-pixel fixed point, so no
- * floating point is needed (the kernel is built without SSE).
+ * signed distance to each shape's edge in 1/256-pixel fixed point.
  *
- * Blending works directly on native pixels: RGB and BGR framebuffers both
- * keep one channel per byte, and a per-channel blend doesn't care which
- * byte holds which channel.
- *
- * Two places compile this file until the compositor has left the kernel
- * (docs/design/small-kernel.md): the kernel, for window frames, and
- * novaui.dll, for the programs, which draws text and more shapes besides
- * (userland/novaui/text.c, paint.c).  It needs nothing but a surface,
- * memory (mm/vmm.h) and memcpy.
+ * Blending works directly on the surface's pixels: RGB and BGR both keep
+ * one channel per byte, and a per-channel blend doesn't care which byte
+ * holds which channel.
  */
 
 #include "raster.h"
-#include "../lib/string.h"
-#include "../mm/vmm.h"
-
+#include "../../kernel/lib/string.h"
+#include "../../kernel/mm/vmm.h"
 
 GdiSurface g_gdi;
 
@@ -53,13 +45,10 @@ void GdiResetClip(void)
     g.cx0 = g.kx0; g.cy0 = g.ky0; g.cx1 = g.kx1; g.cy1 = g.ky1;
 }
 
-/* The part of the desktop a frame redraws (logical; the whole desktop
- * when @r is NULL): every clip stays inside it, GdiCacheRestore restores
- * only it and GdiPresent shows only it.  Returns false when it is empty. */
 bool GdiSetBounds(const GdiRect *r)
 {
     g.kx0 = g.bx0; g.ky0 = g.by0; g.kx1 = g.bx1; g.ky1 = g.by1;
-    if (r && !g.direct) {
+    if (r) {
         int s = g.s;
         g.kx0 = imax(r->x * s, g.bx0);               g.ky0 = imax(r->y * s, g.by0);
         g.kx1 = imin((r->x + r->w) * s, g.bx1);      g.ky1 = imin((r->y + r->h) * s, g.by1);
@@ -134,24 +123,6 @@ void GdiAlphaFill(GdiRect r, GdiColor c, int alpha)
     int s = g.s;
     dev_fill(r.x * s, r.y * s, (r.x + r.w) * s, (r.y + r.h) * s, pixof(c),
              imin(alpha, 255));
-}
-
-/* What the screen shows (the back buffer: every window composed, the
- * pointer not) in logical pixels from (@x, @y) on the primary monitor,
- * @w * @h of them as 0x00RRGGBB into @out (@w per row); pixels off the
- * screen are black.  Programs' screen captures (BitBlt from GetDC(NULL)) */
-void GdiReadScreen(int x, int y, int w, int h, UINT32 *out)
-{
-    for (int j = 0; j < h; j++) {
-        UINT32 *o = out + (size_t)j * w;
-        int dy = (y + j) * g.s;
-        for (int i = 0; i < w; i++) {
-            int dx = (x + i) * g.s;
-            if (!g.ready || !g.buf || dx < g.bx0 || dy < g.by0 || dx >= g.bx1 || dy >= g.by1 || dx >= g.dw || dy >= g.dh) { o[i] = 0; continue; }
-            UINT32 v = g.buf[(size_t)dy * g.bstride + dx] & 0xFFFFFF;
-            o[i] = g.bgr ? v : ((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16);
-        }
-    }
 }
 
 void GdiBlitBGRAScaled(GdiRect dst, const UINT32 *src, int src_stride, int k)

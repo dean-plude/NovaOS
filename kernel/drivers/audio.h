@@ -79,3 +79,6 @@ bool        AudioMixerPlay(UINT32 id, UINT64 at, const INT16 *frames, UINT32 n);
 bool        AudioMixerRecord(UINT32 id, bool on);
 /* At most @most frames, that fit into @bytes; how many, of *@frame bytes each */
 UINT32      AudioMixerRecorded(UINT32 id, void *out, UINT32 bytes, UINT32 most, UINT32 *frame);
+/* ... and Bluetooth headsets (nt/bthaudio.c) */
+void        BthAudioList(UINT32 seen, NovaHeadsets *out);
+bool        BthAudioCall(NovaHeadsetAsk *q, UINT8 *data);

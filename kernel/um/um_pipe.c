@@ -756,16 +756,25 @@ static UINT32 listen(PipeEnd *e, UINT64 event, UINT64 iosb)
     for (;;) {
         um_lock(&g_pl);
         UmPipe *p = e->pipe;
+        /* A synchronous listen waits on the pipe's change event, which a
+         * connecting client sets (um_pipe_open's service).  It polled each
+         * tick: a service's idle pipe threads then kept their CPU's tick
+         * going for good (idletest's "CPU 1 stopped its tick while idle",
+         * mpssvc.exe's and audiodg.exe's four each) */
+        UmObject *wait = !e->async && !e->nowait ? change_wait(p) : NULL;   /* (before looking) */
         if (p->state == P_DISCONNECTED) p->state = P_LISTENING;
         st = p->state == P_CONNECTED ? ST_PIPE_CONNECTED :
              p->state == P_CLOSING ? ST_PIPE_CLOSING : ST_PENDING;
         if (st == ST_PENDING && e->async && !e->nowait)
             if (!io_new(e, IO_LISTEN, 0, 0, iosb, ev)) st = ST_NO_MEMORY;
         um_unlock(&g_pl);
+        bool stop = st == ST_PENDING && !e->async && !e->nowait && um_stopping();
+        if (wait && st == ST_PENDING && !e->async && !stop) um_wait_one(wait, 10000000);   /* (a second at most: it looks again) */
+        um_ob_unref(wait);
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_PIPE_LISTENING; break; }
-        if (um_stopping()) { st = ST_CANCELLED; break; }
-        sched_wait();
+        if (stop || um_stopping()) { st = ST_CANCELLED; break; }
+        if (!wait) sched_wait();
         um_lock(&g_pl);
         bool now = e->pipe->state == P_CONNECTED || e->pipe->state == P_CLOSING;
         um_unlock(&g_pl);

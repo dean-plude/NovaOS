@@ -21421,7 +21421,7 @@ for good.
 each step of entering and leaving it, and failed before. `smpstress`
 locks the way x264 does from every thread at once.
 
-## The mixer lets the other processors rest
+## Idle services let the other processors rest
 
 - Since the mixer left the kernel, `audiodg.exe`'s thread slept until the
   next 10 ms tick on whichever processor it last ran on, so that
@@ -21435,6 +21435,12 @@ locks the way x264 does from every thread at once.
   what kept it going (`[IDLE] CPU n has not stopped its tick ...`: the
   sleeping thread due soonest, or a timer), so `idletest` failures name
   their cause.
+- A service waiting for a client in `ConnectNamedPipe` looked again at
+  every tick, so the firewall's and the mixer's four pipe threads each
+  kept whichever processor they slept on from stopping its tick (the
+  kernel log above named `mpssvc.exe`). A synchronous listen now sleeps on
+  the pipe's change event, which a connecting client sets
+  (`kernel/um/um_pipe.c`).
 
 <!-- END generated:history -->
 

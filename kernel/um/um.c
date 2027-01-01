@@ -3449,7 +3449,8 @@ void UmFaultAt(UINT32 status, UINT64 rip, UINT64 addr, UINT64 sp)
                        status == 0xC00000FDu ? "stack overflow" :
                        status == 0xC0000096u ? "privileged instruction" :
                        status == 0x80000003u ? "breakpoint" :
-                       status == 0xC0000409u ? "fail fast (a security check)" :
+                       status == 0xC0000409u ? "fail fast" :      /* (short: a long DLL name and its
+                                                                     offset must fit in p->why) */
                        (status & 0xF0000000u) == 0xC0000000u ? "unhandled exception" : "unhandled software exception";
     const UmModule *mod = um_module_at(p, rip);
     char where[64];

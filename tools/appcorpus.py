@@ -304,6 +304,27 @@ def process_lines(out, width=1500):
     return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
 
 
+CRASH_LINE = re.compile(r'\[UM\] .+ \(PID \d+\) crashed: ')
+
+
+def crash_lines(out, limit=40):
+    """@out's lines on a program's crash: the kernel's line on it and the
+    stack and code lines after it, for a failure's report: thread dumps
+    and window lists after it fill the report's tail, and where the crash
+    came from was cut off (ImageGlass's Magick.NET ended in abort() with no
+    sign of its caller)"""
+    lines, keep, on = out.splitlines(), [], False
+    for l in lines:
+        if CRASH_LINE.search(l):
+            keep.append(l)
+            on = True
+        elif on and re.search(r'\[UM\]   (stack \+|code: )', l):
+            keep.append(l)
+        else:
+            on = False
+    return keep[-limit:]
+
+
 def program_lines(out):
     """@out's lines that the programs printed (not the kernel's), for a
     failure's report: the kernel's lines fill the report's tail, and what
@@ -1255,6 +1276,9 @@ def main():
                         if w.startswith('did not finish') and t.cmd.split() else ''
                     if dump:
                         print('    its threads:\n      ' + dump.replace('\n', '\n      '))
+                    crash = crash_lines(out)
+                    if crash:
+                        print('    its crash:\n      ' + '\n      '.join(crash))
                     said = program_lines(out)
                     if said:
                         print('    its output:\n      ' + '\n      '.join(said)[-4000:])

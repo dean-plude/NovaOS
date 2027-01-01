@@ -92,6 +92,15 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(len(lines[1]), 1500)
         self.assertIn('(PID 7) exited', lines[2])
 
+    def test_crash_lines_keep_the_crash_and_its_stack(self):
+        out = ('[UM] Started a.exe (PID 7): 9 module(s)\n'
+               '[UM] a.exe (PID 7) crashed: fail fast, code 7, at m.dll+0x24c639\n'
+               '[UM]   stack +0008: m.dll+0x1234\n[UM]   stack +0010: a.exe+0x99\n'
+               '[WM] Windows, topmost first:\n[UM]   stack +0018: other.dll+0x1\n')
+        self.assertEqual(appcorpus.crash_lines(out), [
+            '[UM] a.exe (PID 7) crashed: fail fast, code 7, at m.dll+0x24c639',
+            '[UM]   stack +0008: m.dll+0x1234', '[UM]   stack +0010: a.exe+0x99'])
+
     def test_webview_requires_install_success(self):
         app = next(a for a in appcorpus.APPS if a.name == 'WebView2')
         self.assertEqual(app.tests[0].store, 'WebView2 Runtime')

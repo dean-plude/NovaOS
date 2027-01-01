@@ -31,9 +31,20 @@ static ULONGLONG now_ms(void) { return (ULONGLONG)*(volatile ULONG *)(ULONG_PTR)
 /* -----------------------------------------------------------------------
  * Critical sections
  * ----------------------------------------------------------------------- */
+/* DebugInfo is -1 from here until it is deleted, as on Windows (no debug
+ * structure made yet).  Programs tell a section that is set up from a
+ * zeroed one by it: x264 compares the whole structure with zeros before
+ * each lock and sets it up if they match.  With DebugInfo 0 a section
+ * that had never been contended was all zeros for the moment between
+ * RtlLeaveCriticalSection's first and last step (and while it was being
+ * entered); set up again right then, its waiters slept for good.  FFmpeg
+ * and HandBrake stopped in the middle of an encode that way, once in
+ * dozens of runs. */
+#define CS_NO_DEBUG_INFO ((PVOID)(LONG_PTR)-1)
+
 NTSTATUS NTAPI RtlInitializeCriticalSectionAndSpinCount(PRTL_CRITICAL_SECTION cs, ULONG spin)
 {
-    cs->DebugInfo = 0;
+    cs->DebugInfo = CS_NO_DEBUG_INFO;
     cs->LockCount = -1;
     cs->RecursionCount = 0;
     cs->OwningThread = 0;
@@ -120,6 +131,7 @@ NTSTATUS NTAPI RtlDeleteCriticalSection(PRTL_CRITICAL_SECTION cs)
 {
     if (cs->LockSemaphore) NtClose(cs->LockSemaphore);
     cs->LockSemaphore = 0;
+    cs->DebugInfo = 0;
     cs->LockCount = -1;
     return STATUS_SUCCESS;
 }

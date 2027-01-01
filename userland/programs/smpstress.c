@@ -3,7 +3,9 @@
  * threads at once and checks the results:
  *
  *   1. critical sections: a plain counter, incremented under one lock by
- *      every thread (contention parks threads on the kernel event);
+ *      every thread (contention parks threads on the kernel event), also
+ *      through a lock that sets a zeroed section up, as x264's does: one
+ *      in use must never look like that;
  *   2. events: pairs of threads ping-pong through two auto-reset events;
  *   3. semaphores: producers release, consumers wait, the counts balance;
  *   4. memory: threads allocate, fill, check and free their own blocks;
@@ -43,6 +45,20 @@ static DWORD WINAPI cs_worker(LPVOID arg)
         if (i % 64 == 0) SwitchToThread();        /* hold it a while sometimes */
         g_plain = v + 1;
         LeaveCriticalSection(&g_cs);
+    }
+    return 0;
+}
+
+static CRITICAL_SECTION g_lazy;
+static volatile LONG g_lazy_inits;
+static DWORD WINAPI lazy_worker(LPVOID arg)
+{
+    static const CRITICAL_SECTION zeros;
+    for (int i = 0; i < (arg ? 1 : ITER); i++) {
+        if (!memcmp(&g_lazy, &zeros, sizeof(zeros))) { InterlockedIncrement(&g_lazy_inits); InitializeCriticalSection(&g_lazy); }
+        EnterCriticalSection(&g_lazy);
+        g_plain++;
+        LeaveCriticalSection(&g_lazy);
     }
     return 0;
 }
@@ -405,6 +421,11 @@ int main(int argc, char **argv)
     g_plain = 0;
     run("critical section (spin count)", cs_worker, g_threads, NULL);
     if (g_plain == (long)g_threads * ITER) pass++; else { fail++; printf("  counter %ld, expected %ld\n", g_plain, (long)g_threads * ITER); }
+    lazy_worker(&g_lazy);                            /* (once: it is set up here) */
+    g_plain = 0;
+    run("critical section (zeroed)", lazy_worker, g_threads, NULL);
+    if (g_plain == (long)g_threads * ITER && g_lazy_inits == 1) pass++;
+    else { fail++; printf("  counter %ld, expected %ld, set up %ld times\n", g_plain, (long)g_threads * ITER, g_lazy_inits); }
 
     Pair pairs[8];
     void *pa[16];

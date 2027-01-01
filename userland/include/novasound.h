@@ -35,6 +35,8 @@ enum {
     SOUND_PLAY,             /* ptr = NovaSoundIo: into an output's ring; 0 */
     SOUND_RECORD,           /* arg an input's id, ptr = 1 or 0: it records, or stops; 0 */
     SOUND_RECORDED,         /* ptr = NovaSoundIo: an input's new frames; how many */
+    SOUND_HEADSETS,         /* arg = @changes as last seen (sleeps until there are more, or a second); ptr -> NovaHeadsets; 0 */
+    SOUND_HEADSET,          /* ptr = NovaHeadsetAsk; 0 */
 };
 
 #define NOVASOUND_IO  0x4000            /* the most bytes one operation carries */
@@ -54,6 +56,35 @@ typedef struct { char name[96], key[96]; } NovaSoundName;       /* (the key: the
 
 /* @frames at frame @at of output @id; or from input @id, at most @frames */
 typedef struct { unsigned id, frames; unsigned long long at, buffer; } NovaSoundIo;
+
+/* Bluetooth headsets that are paired and whose sound services are on.  The
+ * service speaks their profiles (audiodg/headset.c); the kernel has their
+ * links (kernel/nt/bthaudio.c), and answers one call about each at a time */
+#define NOVASOUND_HEADSETS 7
+#define NOVASOUND_PACKET   2048         /* the most one packet carries */
+
+typedef struct {
+    unsigned id, kicks;                 /* kicks: how often it connected to us by itself */
+    unsigned char addr[6], channel, stereo;     /* channel: its Hands-Free service's (0: off); stereo: its Audio Sink is on */
+    char     name[64];
+} NovaHeadset;
+typedef struct { unsigned count, changes; NovaHeadset set[NOVASOUND_HEADSETS]; } NovaHeadsets;
+
+enum {
+    HEADSET_CONNECT,                    /* the radio's link to it, secured; links left open are closed */
+    HEADSET_OPEN,                       /* @link, to the L2CAP channel @value; @size: the most a packet to it may carry */
+    HEADSET_CLOSE,                      /* @link */
+    HEADSET_SEND,                       /* @size bytes at @buffer, on @link */
+    HEADSET_RECEIVE,                    /* what it sent next, at @buffer (NOVASOUND_PACKET of room): @size bytes on @link
+                                         * (HEADSET_LINKS: nothing came within @value ms) */
+};
+enum { HEADSET_RFCOMM, HEADSET_SIGNAL, HEADSET_MEDIA, HEADSET_VOICE, HEADSET_LINKS };      /* voice: 16-bit 8 kHz samples */
+#define HEADSET_UP 0x80000000u
+typedef struct {
+    unsigned id, op, link, value, size;
+    unsigned open;                      /* -> a bit for each link that is open, HEADSET_UP while it is connected */
+    unsigned long long buffer;
+} NovaHeadsetAsk;
 
 /* ---------------------------------------------------------------------------
  * The service and the programs

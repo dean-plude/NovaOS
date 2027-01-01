@@ -953,7 +953,7 @@ online over Wi-Fi, takes a video call and runs a day on battery with sleep.
   mouse and a headset in range in the devices suite's `bluetooth` boot:
   inquiry, pairing both, the mouse moving the cursor and reconnecting
   after a restart, an `ibtusb`-style filter installed with `pnputil`.
-  Headset audio is done in QEMU too (`kernel/nt/bthaudio.c`): A2DP stereo
+  Headset audio is done in QEMU too (`audiodg/headset.c`): A2DP stereo
   with NovaOS's own SBC encoder and the hands-free profile's voice link
   (eSCO on the radio's isochronous endpoints) give a paired headset two
   outputs and a microphone, as a USB headset has; the `bluetooth` boot

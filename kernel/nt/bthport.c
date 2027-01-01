@@ -1554,13 +1554,14 @@ void BthScoClose(BthRadio *r, BthDev *d)
     if (r->t.sco_links && !r->gone) r->t.sco_links(r->ctx, 0);
 }
 
-/* A headset's audio services: bthaudio.c runs them while they are on */
+/* A headset's audio services: the mixer finds them in bthaudio.c while they are on */
 static void audio_update(BthRadio *r, BthDev *d)
 {
     if (d->audio) { BthAudioStop(d->audio); d->audio = NULL; }
     if (r->gone || !d->paired) return;
-    bool hfp = d->hfp_on && d->hf_chan;
-    if (hfp || d->a2dp_on) d->audio = BthAudioStart(r, d, d->named ? d->name : "Bluetooth Headset", hfp, d->hf_chan, d->a2dp_on);
+    UINT8 hands_free = d->hfp_on ? d->hf_chan : 0;
+    if (hands_free || d->a2dp_on)
+        d->audio = BthAudioStart(r, d, d->named ? d->name : "Bluetooth Headset", d->addr, hands_free, d->a2dp_on);
 }
 
 /* ---- the radio ---- */

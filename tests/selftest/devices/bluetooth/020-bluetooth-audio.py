@@ -5,9 +5,9 @@
 # radio's isochronous SCO endpoints, interface 1 setting 2) and Audio Sink
 # (A2DP over AVDTP: an SBC stream endpoint, configured to 48 kHz joint
 # stereo).  bttest pairs it again (the bluetooth tests before removed it)
-# and switches both services on: kernel/nt/bthaudio.c connects them and
-# gives the mixer (kernel/drivers/audio.c) two outputs and an input, as a
-# USB headset does.  The stereo output, the default, plays a tone that
+# and switches both services on: the mixer connects them (audiodg/headset.c,
+# which tests/tools/test_headset.py tries without a machine) and has two
+# outputs and an input more, as with a USB headset.  The stereo output, the default, plays a tone that
 # btpeer keeps as SBC frames (decoded into bt-a2dp.wav once the boot is
 # over); the hands-free output plays one over the voice link into
 # bt-hfp.wav; the headset's microphone (a 600 Hz tone from btpeer) records

@@ -7,14 +7,14 @@
  * per band, bits shared out among the bands by the loudness or SNR rule
  * from a bitpool, each band's samples quantized to its bits, and, in joint
  * stereo, the bands where mid and side cost fewer bits sent that way.  The
- * kernel has no floating point, so the filter runs in fixed point: the
+ * filter runs in fixed point: the
  * window's coefficients (the specification's table of 80, the prototype
  * filter with every other group of 16 negated) in Q31, the cosine matrix
  * in Q15, and the band samples kept with 12 fractional bits.  (Linux's and
  * Android's SBC code is LGPL and Apache, so this is new.)
  */
 #include "sbc.h"
-#include "../lib/string.h"
+#include <string.h>
 
 #define FRAC 12                        /* fractional bits of a band sample */
 

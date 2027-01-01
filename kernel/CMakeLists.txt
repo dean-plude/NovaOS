@@ -263,7 +263,6 @@ set(KERNEL_C_SOURCES
     nt/usbvideo.c
     nt/bthport.c
     nt/bthaudio.c
-    nt/sbc.c
     nt/bthusb.c
     nt/hidbth.c
     nt/win10.c

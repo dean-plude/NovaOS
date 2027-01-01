@@ -1066,7 +1066,13 @@ WINADVAPI BOOL WINAPI StartServiceW(SC_HANDLE h, DWORD argc, LPCWSTR *argv)
     BOOL started = FALSE;
     for (int t = 0; t < 600; t++) {
         if (get_dword(k, L"NovaConnected", 0)) { started = TRUE; break; }
-        if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) break;
+        if (WaitForSingleObject(pi.hProcess, 50) != WAIT_OBJECT_0) continue;
+        /* It ended.  It may have connected first, since the last look, and
+         * then it did start; services.exe may even have started it again
+         * (which it does only to a service that had connected) */
+        DWORD now = get_dword(k, L"NovaPid", 0);
+        started = get_dword(k, L"NovaConnected", 0) || (now && now != pi.dwProcessId);
+        break;
     }
     if (!started) {
         if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, ERROR_SERVICE_REQUEST_TIMEOUT);

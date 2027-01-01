@@ -1078,7 +1078,8 @@ void sched_idle_stop_tick(void)
 {
     uint32_t cpu = this_cpu();
     if (!cpu || g_cpu_count < 2 || g_tick_stopped[cpu] || !g_tsc_per_tick) return;
-    static uint32_t kept[MAX_CPUS];        /* idle periods in a row that could not stop it */
+    static uint32_t kept[MAX_CPUS];        /* ticks in a row that could not be stopped */
+    static uint64_t kept_at[MAX_CPUS];     /* (the last of them: it may go idle many times in one) */
     char who[THREAD_NAME_MAX] = "";
     uint64_t tsc = rdtsc(), at = tsc + 100 * g_tsc_per_tick;
     RunQueue *rq = my_rq();
@@ -1095,6 +1096,8 @@ void sched_idle_stop_tick(void)
         spin_unlock(&rq->lock);
     }
     if (at <= g_armed[cpu] || at <= g_next_tick[cpu]) {         /* (due by the next tick anyway) */
+        if (kept_at[cpu] == g_next_tick[cpu]) return;
+        kept_at[cpu] = g_next_tick[cpu];
         if (kept[cpu]++ == KEPT_MAX) kprintf("[IDLE] CPU %u never stops its tick: thread '%s' wakes on every one\n", cpu, who);
         return;
     }

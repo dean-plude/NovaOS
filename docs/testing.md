@@ -433,19 +433,20 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   32-bit), `chrometest` (Chromium start-up: read-only shared memory,
   handle lists, ordinal exports; 64- and 32-bit), `svctest` (a real
   service: start with arguments, status handshake, controls, stop and
-  delete; a LocalSystem service runs elevated; CopyFile keeps file
-  times; 64- and 32-bit), `comoop` (cross-process COM: LocalServer32
-  activation, the standard marshaler and RPC channel, the IDispatch
-  proxy/stub, BSTR/VARIANT marshalling; 64- and 32-bit clients and
-  servers), `etwtest` (event-tracing controllers with no sessions:
-  StartTrace, StopTrace, ControlTrace, EnableTrace, QueryAllTraces,
-  OpenTrace, ProcessTrace, CloseTrace; 64- and 32-bit), `qtwebtest` (the
-  calls Qt WebEngine imports: Bluetooth and SDP records, Direct3D 12,
-  WinUSB, AppContainer profiles, proxy resolver, security zones and
-  more; 64- and 32-bit), `cachetest` (C: reports the data disk's FAT32
-  and size; saved files of drive C: let go of and read back from the
-  data disk: memory, ReadFile, a mapped view, renamed, hard-linked and
-  emptied files, `shutdown /r`, `cachetest after`), `qtthemetest`
+  delete; a LocalSystem service runs elevated; one that ends as soon as
+  it has connected did start; CopyFile keeps file times; 64- and
+  32-bit), `comoop` (cross-process COM: LocalServer32 activation, the
+  standard marshaler and RPC channel, the IDispatch proxy/stub,
+  BSTR/VARIANT marshalling; 64- and 32-bit clients and servers),
+  `etwtest` (event-tracing controllers with no sessions: StartTrace,
+  StopTrace, ControlTrace, EnableTrace, QueryAllTraces, OpenTrace,
+  ProcessTrace, CloseTrace; 64- and 32-bit), `qtwebtest` (the calls Qt
+  WebEngine imports: Bluetooth and SDP records, Direct3D 12, WinUSB,
+  AppContainer profiles, proxy resolver, security zones and more; 64-
+  and 32-bit), `cachetest` (C: reports the data disk's FAT32 and size;
+  saved files of drive C: let go of and read back from the data disk:
+  memory, ReadFile, a mapped view, renamed, hard-linked and emptied
+  files, `shutdown /r`, `cachetest after`), `qtthemetest`
   (Windows.UI.ViewManagement UISettings and UIViewSettings as Qt reads
   them, ColorValuesChanged, Schannel's cipher suites; 64- and 32-bit),
   `samplertest` (a sampling profiler: GetThreadContext of a waiting

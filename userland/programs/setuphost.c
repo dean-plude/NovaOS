@@ -141,10 +141,12 @@ int main(void)
     InterlockedExchange64(&g_asked, (LONGLONG)GetTickCount64());
     HANDLE p = make_pipe(FILE_FLAG_FIRST_PIPE_INSTANCE);
     if (p == INVALID_HANDLE_VALUE) return 0;            /* (another one is running) */
+    /* (every instance has its thread: who asks may get any of them) */
     for (int i = 0; i < 3 && p != INVALID_HANDLE_VALUE; i++) {
         HANDLE t = CreateThread(NULL, 0, serve, p, 0, NULL);
         if (t) CloseHandle(t);
-        p = make_pipe(0);
+        else CloseHandle(p);
+        p = i < 2 ? make_pipe(0) : INVALID_HANDLE_VALUE;
     }
     while (installing() || g_answering || (LONGLONG)GetTickCount64() - g_asked < IDLE_MS) Sleep(500);
     return 0;

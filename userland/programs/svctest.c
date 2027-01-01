@@ -18,7 +18,8 @@
  * Its failure actions are kept, and carried out: a service that ends
  * without saying so is started again by services.exe as often as they say,
  * then left stopped, and one that was asked to stop stays stopped.  What
- * services.exe starts runs as the system.
+ * services.exe starts runs as the system.  One that ends as soon as it has
+ * connected to the control manager did start.
  *
  * Also: run any other way, StartServiceCtrlDispatcher fails with
  * ERROR_FAILED_SERVICE_CONTROLLER_CONNECT; CopyFile keeps the source's
@@ -166,6 +167,7 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv)
     note("registered %d", g_status != NULL);
     g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     report(SERVICE_START_PENDING, 0, 1, 5000);
+    if (argc > 1 && !wcscmp(argv[1], L"end")) TerminateProcess(GetCurrentProcess(), 3);
     char line[400];
     int at = snprintf(line, sizeof(line), "argc %lu", (unsigned long)argc);
     for (DWORD i = 0; i < argc && at < (int)sizeof(line) - 64; i++)
@@ -263,6 +265,11 @@ static void failure_test(SC_HANDLE s)
     pid = sp.dwProcessId;
     CHECK("SERVICE_CONTROL_STOP", ControlService(s, SERVICE_CONTROL_STOP, &st));
     CHECK("asked to stop, it stays stopped", !wait_other(s, pid, 3000, &sp) && sp.dwCurrentState == SERVICE_STOPPED);
+    LPCWSTR end[] = { L"end" };
+    for (int i = 0; i < 5; i++) {
+        CHECK("StartService of one that ends at once", StartServiceW(s, 1, end));
+        CHECK("it is stopped then", wait_state(s, SERVICE_STOPPED, &sp) == SERVICE_STOPPED);
+    }
 }
 
 static char *read_log(void)

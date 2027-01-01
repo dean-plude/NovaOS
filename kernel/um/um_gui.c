@@ -32,7 +32,7 @@
 #include "../hal/display.h"
 #include "../hal/pci.h"
 #include "../io/pnp.h"
-#include "../fs/setupapi.h"
+#include "../../userland/include/novasetup.h"
 #include "../../userland/include/novasys.h"
 #include "../../userland/include/novashell.h"
 #include "../drivers/virtio_gpu.h"
@@ -1515,7 +1515,7 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  * of low integrity (a browser's sandbox).  hwnd and arg are 0.  Returns 1
  * if there is such a file, folder or app */
 #define CTL_SHELL_OPEN     66
-/* 67: SETUP_CTL, the installer (fs/setupapi.h, um_setup.c)
+/* 67: SETUP_CTL, the installer (novasetup.h, um_setup.c)
  * 68: SYSTEM_CTL, what Settings asks (userland/include/novasys.h, um_system.c) */
 /* Other processes' desktop windows, by user32 handle (hwnd is 0):
  *  69 WINDOWS     arg: a class' name hashed as SET_HWND has it, or 0 for any;

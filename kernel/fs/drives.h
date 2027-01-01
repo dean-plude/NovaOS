@@ -4,9 +4,9 @@
  * Every partition of every disk is a volume, as on Windows, with a number
  * (\Device\HarddiskVolumeN; drive C: is 1) and a GUID (\\?\Volume{...}\).
  * The NTFS and FAT volumes are mounted as drive letters; Disk Management
- * (diskmgmt.exe, through kernel/um/um_disk.c) lists them, formats them,
- * changes their letters and the disks' partition tables.  Letters chosen
- * are kept in HKLM\SYSTEM\MountedDevices, as Windows keeps them.
+ * (diskmgmt.exe, through kernel/um/um_disk.c) lists them, formats them
+ * (fmifs.dll writes the new file system), changes their letters and the
+ * disks' partition tables.  Letters chosen are kept in HKLM\SYSTEM\MountedDevices, as Windows keeps them.
  */
 
 #pragma once
@@ -69,10 +69,19 @@ bool   DrivesGuidOfNumber(UINT32 number, UINT8 guid[16]);
 /* What the changes below report */
 enum { DRIVES_OK = 0, DRIVES_NOT_FOUND, DRIVES_IN_USE, DRIVES_LETTER_TAKEN, DRIVES_INVALID, DRIVES_FAILED };
 
-/* Format the volume @guid as NTFS (or FAT32) labelled @label: its old
- * files are gone; it mounts again with its letter (a new one if it had
- * none and the registry does not say it should stay without) */
-int  DrivesFormat(const UINT8 guid[16], bool ntfs, const char *label);
+/* A program (fmifs.dll's FormatEx) formats the volume @guid itself, writing
+ * its sectors: the files changed on it are written and its drive goes, and
+ * nobody else changes it until it is given back.  @owner (the program's
+ * handle) names who took it.  DrivesTakenVolume: the disk and sectors @owner
+ * may write (under the big lock; NULL once the volume is gone).
+ * DrivesGiveVolume mounts it again with its letter (a new one if it had none
+ * and the registry does not say it should stay without);
+ * DrivesGiveVolumeLater has DrivesPoll do it (for a handle that is closed
+ * with whatever locks held) */
+int  DrivesTakeVolume(const UINT8 guid[16], const void *owner);
+BlockDev *DrivesTakenVolume(const UINT8 guid[16], const void *owner, UINT64 *lba, UINT64 *sectors);
+int  DrivesGiveVolume(const UINT8 guid[16], const void *owner);
+void DrivesGiveVolumeLater(const UINT8 guid[16], const void *owner);
 /* Give the volume @guid drive letter @letter (0: take its letter away) */
 int  DrivesSetLetter(const UINT8 guid[16], char letter);
 /* Write @l as @d's partition table (IOCTL_DISK_SET_DRIVE_LAYOUT_EX,
@@ -80,5 +89,13 @@ int  DrivesSetLetter(const UINT8 guid[16], char letter);
  * NovaOS's own) must keep its partition as it is.  A new partition's
  * first sectors are cleared, so no old volume shows up there. */
 int  DrivesSetLayout(BlockDev *d, const DiskLayout *l);
+/* A program (Setup) writes @d itself: the files changed on its volumes are
+ * written and its drives go, drive C:'s too (to memory only) with @let_go_c;
+ * nothing else changes the disk until it is given back.  DrivesGive brings
+ * its drives back; DrivesGiveLater has DrivesPoll do it (for a handle that
+ * is closed with whatever locks held) */
+int  DrivesTake(BlockDev *d, bool let_go_c);
+void DrivesGive(BlockDev *d);
+void DrivesGiveLater(BlockDev *d);
 /* @d's number (\\.\PhysicalDriveN), or -1 */
 int  DrivesDiskNumber(BlockDev *d);

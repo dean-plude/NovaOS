@@ -7,6 +7,7 @@
 #include "logon.h"
 #include "wm.h"
 #include "../fs/persist.h"
+#include "../fs/volumes.h"
 #include "../fs/ramfs.h"
 #include "../fs/recovery.h"
 #include "../fs/setup.h"
@@ -181,7 +182,7 @@ static bool first_start(void)
     BlockDev *d = PersistDevice();
     char labels[64];
     bool blank;
-    return d && PersistDiskLabels(d, labels, sizeof(labels), &blank) >= 2 &&
+    return d && DiskLabels(d, labels, sizeof(labels), &blank) >= 2 &&
            strstr(labels, "NOVA_EFI") && strstr(labels, "NOVADATA");
 }
 

@@ -1,7 +1,7 @@
 /*
  * winmm.dll's joystick functions (joyGetPosEx, joyGetDevCaps, ...): the
- * game controllers NovaOS's kernel keeps (kernel/drivers/gamepad.c, read
- * through novapad.h, as xinput1_4 and dinput8 read them).
+ * game controllers there are (novahidpad.h, which dinput8 reads them
+ * through too).
  *
  * Joystick IDs 0-15 are the plugged-in controllers in slot order, as
  * Windows numbers the controllers its Game Controllers panel lists.  The
@@ -17,7 +17,7 @@
  */
 
 #include <windows.h>
-#include <novapad.h>
+#include <novahidpad.h>
 
 #define MMAPI __declspec(dllexport)
 typedef UINT MMRESULT;
@@ -80,10 +80,10 @@ typedef struct { JOYCAPS_FIELDS(WCHAR) } JOYCAPSW;
 /* The slot of joystick @id (the id-th plugged-in controller), or -1 */
 static int joy_slot(UINT id, NovaPadInfo *info)
 {
-    DWORD present = nova_pad_present();
-    for (int s = 0; s < NOVA_PAD_SLOTS; s++)
+    DWORD present = PadsPresent();
+    for (int s = 0; s < PADS_MAX; s++)
         if (present & (1u << s) && id-- == 0)
-            return nova_pad_info(s, info) && info->serial ? s : -1;
+            return PadsInfo(s, info) && info->serial ? s : -1;
     return -1;
 }
 
@@ -167,7 +167,7 @@ static MMRESULT joy_read(UINT id, JOYINFOEX *j)
     int ax[6];
     if (id >= JOY_IDS) return JOYERR_PARMS;
     int slot = joy_slot(id, &info);
-    if (slot < 0 || !nova_pad_state(slot, &st)) return JOYERR_UNPLUGGED;
+    if (slot < 0 || !PadsState(slot, &st)) return JOYERR_UNPLUGGED;
     joy_axes(&info, ax);
     DWORD *pos = &j->dwXpos;
     for (int i = 0; i < 6; i++) pos[i] = ax[i] >= 0 ? st.axis[ax[i]] : 32767;

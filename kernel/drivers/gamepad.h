@@ -1,16 +1,14 @@
 /*
- * gamepad.h — game controllers (gamepads and joysticks)
+ * gamepad.h — game controllers that are not HID devices: Xbox ones
  *
- * The drivers (xpad.c: Xbox 360 and Xbox One controllers, which are not
- * HID devices; the "gamehid" class driver, nt/kbdhid.c, through
- * gamepad.c: HID gamepads and joysticks, Generic Desktop usages 4 and 5,
- * on the HID class driver's collections) keep the state of each controller in a slot here.
- * Programs read it through NtNovaGuiCtl's CTL_GAMEPAD (um_gui.c):
- * xinput1_4.dll sees the Xbox controllers, dinput8.dll every controller,
- * as on Windows.  Every controller has the generic view DirectInput
- * shows (buttons, eight axes, a point-of-view hat); Xbox controllers
- * also have XInput's, and an XInput user index 0-3 given when they are
- * plugged in (the lowest free one, shown on the controller's ring).
+ * The driver (xpad.c: Xbox 360 and Xbox One controllers) keeps the state
+ * of each controller in a slot here.  Programs read it through
+ * NtNovaGuiCtl's CTL_GAMEPAD (um_gui.c): xinput1_4.dll, and dinput8.dll and
+ * winmm.dll, which find HID controllers themselves (userland/hidpad/).
+ * Every controller has the generic view DirectInput shows (buttons, eight
+ * axes, a point-of-view hat) and XInput's, and an XInput user index 0-3
+ * given when it is plugged in (the lowest free one, shown on the
+ * controller's ring).
  */
 
 #pragma once
@@ -23,7 +21,6 @@
 /* Kinds */
 #define PAD_XBOX360   1               /* XInput: Xbox 360 wired controller protocol */
 #define PAD_XBOXONE   2               /* XInput: Xbox One (GIP) protocol */
-#define PAD_HID       3               /* a HID gamepad or joystick */
 
 /* Axes, in DirectInput's order (Generic Desktop usages 0x30-0x37) */
 enum { PAD_X, PAD_Y, PAD_Z, PAD_RX, PAD_RY, PAD_RZ, PAD_SLIDER, PAD_DIAL, PAD_AXES };
@@ -35,7 +32,7 @@ typedef struct {
     UINT32 buttons;                   /* bit n: button n + 1 */
     UINT16 axis[PAD_AXES];            /* 0..65535 (32768: centred); X right, Y down */
     INT32  pov;                       /* hundredths of a degree clockwise from up; -1 centred */
-    /* Xbox controllers: XInput's view */
+    /* XInput's view */
     UINT16 xbuttons;                  /* XINPUT_GAMEPAD_* (0x0400: the guide button) */
     UINT8  lt, rt;                    /* 0..255 */
     INT16  lx, ly, rx, ry;            /* Y up */
@@ -52,8 +49,7 @@ typedef struct {
     UINT8  rumble;                    /* 1: it has motors */
     UINT16 usage;                     /* HID usage page << 8 | usage: 0x0104 joystick, 0x0105 gamepad */
     char   name[64];
-    UINT32 node;                      /* a HID controller: its collection's Plug and Play node (Raw Input,
-                                       * hid.dll and setupapi reach it there, by its interface path) */
+    UINT32 node;                      /* 0 (novapad.h: a HID controller's Plug and Play node) */
 } PadInfo;
 
 /* For the drivers.  A controller gets a slot (-1: none free) with its
@@ -76,8 +72,7 @@ bool   PadSetRumble(int slot, UINT16 left, UINT16 right);
  * (um_hid.c) on the Xbox controllers: each has the HID report descriptor
  * Windows' Xbox driver gives its HID side (X/Y the left stick, Rx/Ry the
  * right, Z both triggers, ten buttons and a hat) and its input reports go
- * through a ring programs read.  (A HID controller's are its collection's,
- * read through the HID class driver.)  A report starts
+ * through a ring programs read.  A report starts
  * with its report ID byte (0 when the device uses none), as Windows
  * hands them out, and is the device's input report length long. */
 #define PAD_DESC_MAX    1024
@@ -91,19 +86,6 @@ typedef struct {
     UINT16 reserved;
     UINT8  data[PAD_REPORT_MAX];
 } PadRaw;
-
-/* For the game controller class driver (nt/kbdhid.c's "gamehid") on a
- * HID collection: PadHidOpen takes the device's report descriptor and,
- * when it is a joystick or a game pad, gives it a slot (NULL: not one, or
- * no slot free); @node is the collection's Plug and Play node, @what
- * (@cap bytes) gets what it is ('gamepad "Name" (16 buttons, 4 axes, a
- * hat)').  PadHidInput takes each input report as the device sends it
- * (its ID byte first only when it uses report IDs); PadHidClose frees
- * the slot. */
-void *PadHidOpen(const UINT8 *desc, int len, UINT16 vid, UINT16 pid, const char *product, UINT32 node,
-                 char *what, int cap);
-void  PadHidInput(void *pad, const UINT8 *r, int len);
-void  PadHidClose(void *pad);
 
 /* The mouse's and the keyboard's raw input (user32's RIM_TYPEMOUSE and
  * RIM_TYPEKEYBOARD) go through the same ring, as reports of these two

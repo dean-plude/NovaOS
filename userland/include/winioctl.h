@@ -160,8 +160,12 @@ typedef struct _MOUNTDEV_NAME { USHORT NameLength; WCHAR Name[1]; } MOUNTDEV_NAM
 /* NovaOS's own, on a volume handle (kernel/um/um_disk.c): what fmifs.dll's
  * FormatEx and SetVolumeMountPoint/DeleteVolumeMountPoint use */
 #define IOCTL_NOVA_VOLUME_INFO       CTL_CODE(0x8E56, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_NOVA_VOLUME_FORMAT     CTL_CODE(0x8E56, 0x801, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_NOVA_VOLUME_TAKE       CTL_CODE(0x8E56, 0x801, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_NOVA_VOLUME_SET_LETTER CTL_CODE(0x8E56, 0x802, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+/* ... and on a disk's (novasetup.h), for Setup */
+#define IOCTL_NOVA_DISK_INFO         CTL_CODE(0x8E56, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NOVA_DISK_TAKE         CTL_CODE(0x8E56, 0x804, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+#define IOCTL_NOVA_DISK_ADOPT_C      CTL_CODE(0x8E56, 0x805, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define NOVA_VOLUME_SYSTEM    0x01      /* an EFI System Partition */
 #define NOVA_VOLUME_BOOT      0x02      /* drive C: */
 #define NOVA_VOLUME_NOVA      0x04      /* NovaOS's own: not formatted or given another letter */
@@ -178,5 +182,7 @@ typedef struct {
     DWORD     Partition;
     ULONGLONG Offset, Length;
 } NOVA_VOLUME_INFO;
-typedef struct { DWORD FileSystem; WCHAR Label[33]; } NOVA_VOLUME_FORMAT;   /* 0: NTFS, 1: FAT32 */
+/* _TAKE's input, a DWORD, 1: its drive goes and the volume is this handle's to
+ * write (whole sectors; an administrator reads them too), 0: given back, and
+ * it is mounted again.  Closing the handle gives it back as well. */
 typedef struct { WCHAR Letter; } NOVA_VOLUME_LETTER;                        /* 0: none */

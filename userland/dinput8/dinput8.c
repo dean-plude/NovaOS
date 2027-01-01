@@ -2,9 +2,9 @@
  * dinput8.dll — DirectInput 8: the keyboard, the mouse and game controllers
  *
  * IDirectInput8 lists the system keyboard and mouse and every game
- * controller the kernel has (kernel/drivers/gamepad.h: Xbox controllers
- * and HID gamepads and joysticks, read with NtNovaGuiCtl CTL_GAMEPAD,
- * novapad.h), and makes an IDirectInputDevice8 for each.  A device is a
+ * controller (novahidpad.h: Xbox controllers from the kernel's slots, HID
+ * gamepads and joysticks read through hid.dll), and makes an
+ * IDirectInputDevice8 for each.  A device is a
  * list of objects (axes, buttons, a point-of-view hat, keys), each with a
  * type GUID, a DIDFT_* type and an instance number; SetDataFormat matches
  * a program's data format (c_dfDIJoystick, c_dfDIKeyboard, ... which
@@ -34,7 +34,7 @@
  */
 #define DINPUTAPI __declspec(dllexport)
 #include <dinput.h>
-#include <novapad.h>
+#include <novahidpad.h>
 #include <novapnp.h>
 #include <string.h>
 
@@ -193,8 +193,8 @@ static void build_objects(Dev *d)
 static BOOL pad_here(Dev *d, NovaPadState *st)
 {
     NovaPadInfo i;
-    if (!nova_pad_info(d->slot, &i) || i.serial != d->serial) return FALSE;
-    return nova_pad_state(d->slot, st);
+    if (!PadsInfo(d->slot, &i) || i.serial != d->serial) return FALSE;
+    return PadsState(d->slot, st);
 }
 
 static DWORD axis_value(Dev *d, int i, WORD raw)
@@ -314,7 +314,7 @@ static Dev *new_dev(int kind, int slot)
     d->slot = slot;
     d->ref = 1;
     if (kind == DEV_PAD) {
-        if (!nova_pad_info(slot, &d->info)) { HeapFree(GetProcessHeap(), 0, d); return NULL; }
+        if (!PadsInfo(slot, &d->info)) { HeapFree(GetProcessHeap(), 0, d); return NULL; }
         d->serial = d->info.serial;
     }
     InitializeCriticalSection(&d->cs);
@@ -463,7 +463,7 @@ static HRESULT STDMETHODCALLTYPE dw_caps(IDirectInputDevice8W *This, LPDIDEVCAPS
     ZeroMemory(&c, sizeof(c));
     c.dwSize = caps->dwSize;
     NovaPadInfo i;
-    BOOL here = d->kind != DEV_PAD || (nova_pad_info(d->slot, &i) && i.serial == d->serial);
+    BOOL here = d->kind != DEV_PAD || (PadsInfo(d->slot, &i) && i.serial == d->serial);
     c.dwFlags = (here ? DIDC_ATTACHED : 0) | (d->kind == DEV_PAD ? DIDC_POLLEDDATAFORMAT : 0);
     c.dwDevType = dev_type(d->kind, &d->info);
     for (int k = 0; k < d->nobj; k++) {
@@ -1141,10 +1141,10 @@ static int device_of(REFGUID guid, int *slot)
 {
     if (IsEqualGUID(guid, &GUID_SysKeyboard)) return DEV_KBD;
     if (IsEqualGUID(guid, &GUID_SysMouse)) return DEV_MOUSE;
-    DWORD present = nova_pad_present();
-    for (int s = 0; s < NOVA_PAD_SLOTS; s++) {
+    DWORD present = PadsPresent();
+    for (int s = 0; s < PADS_MAX; s++) {
         NovaPadInfo i;
-        if (!(present & (1u << s)) || !nova_pad_info(s, &i)) continue;
+        if (!(present & (1u << s)) || !PadsInfo(s, &i)) continue;
         GUID g, p;
         instance_guid(s, &i, &g);
         product_guid(&i, &p);
@@ -1203,10 +1203,10 @@ static HRESULT enum_devices(DInput *di, DWORD type, DWORD flags, BOOL (*each)(co
         device_instance(kind, 0, &none, &inst);
         if (!each(&inst, ctx)) return DI_OK;
     }
-    DWORD present = nova_pad_present();
-    for (int s = 0; s < NOVA_PAD_SLOTS; s++) {
+    DWORD present = PadsPresent();
+    for (int s = 0; s < PADS_MAX; s++) {
         NovaPadInfo i;
-        if (!(present & (1u << s)) || !nova_pad_info(s, &i) || !type_wanted(type, DEV_PAD, &i)) continue;
+        if (!(present & (1u << s)) || !PadsInfo(s, &i) || !type_wanted(type, DEV_PAD, &i)) continue;
         device_instance(DEV_PAD, s, &i, &inst);
         if (!each(&inst, ctx)) return DI_OK;
     }

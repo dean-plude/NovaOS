@@ -1,0 +1,6 @@
+{
+  "system": true,
+  "sources": ["userland/programs/setuphost/*.c", "kernel/fs/fat.c", "kernel/fs/partition.c", "kernel/fs/volumes.c",
+              "userland/fmifs/kernfs.c"],
+  "libs": ["advapi32"]
+}

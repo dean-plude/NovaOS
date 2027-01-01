@@ -1,4 +1,4 @@
-"""Shrinking an NTFS volume, on the host: the real kernel/fs/ntfs.c on a RAM
+"""Shrinking an NTFS volume, on the host: the real kernel/fs/ntfs.c and Setup's shrink.c on a RAM
 disk (tests/host/ntfs_shrink.c), as Setup shrinks Windows' volume to make
 room for NovaOS.  The shrunk volume must mount from a disk of its new size
 with every file byte for byte and nothing for the check to put right, and
@@ -19,7 +19,9 @@ class NtfsShrinkTests(unittest.TestCase):
     def test_shrink_moves_everything_and_survives_cuts(self):
         with tempfile.TemporaryDirectory() as d:
             exe = str(Path(d) / 'ntfs_shrink')
-            subprocess.run(['gcc', '-O2', '-w', f'-I{ROOT / "kernel"}', f'-I{ROOT / "include"}',
+            # (the header alone: the other files beside it are Windows' own headers)
+            shutil.copy(ROOT / 'userland/include/novasetup.h', d)
+            subprocess.run(['gcc', '-O2', '-w', f'-I{d}',
                             str(ROOT / 'tests/host/ntfs_shrink.c'), '-o', exe], check=True, capture_output=True)
             checker = f'{sys.executable} -I {ROOT / "scripts/ntfs-check.py"}'
             r = subprocess.run([exe, checker, str(Path(d) / 'shrink.img'), '3'], capture_output=True, text=True)

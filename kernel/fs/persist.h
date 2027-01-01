@@ -73,17 +73,11 @@ UINT64 PersistDosToFiletime(UINT32 dos);
 /* A FILETIME as a FAT date and time (0 for 0) */
 UINT32 PersistFiletimeToDos(UINT64 ft);
 
-/* For the installer (fs/setup.c) */
-#include "fat.h"
-/* The FAT volumes on @d (a whole-disk volume, or MBR/GPT partitions);
- * mounted, the caller unmounts them.  *blank: the disk's first sectors are
- * all zero. */
-int  PersistFindVolumes(BlockDev *d, FatVol **out, int max, bool *blank);
-/* The labels of the FAT and NTFS volumes on @d, as "NOVA_EFI, NOVADATA";
- * returns how many volumes there are */
-int  PersistDiskLabels(BlockDev *d, char *out, int cap, bool *blank);
+/* For Setup, through um/um_disk.c */
 /* The disk C: is saved to, or NULL */
 BlockDev *PersistDevice(void);
+/* C:'s volume has a sector of the @count at @lba on @d */
+bool PersistHolds(BlockDev *d, UINT64 lba, UINT64 count);
 /* Stop saving to the current volume (its disk is about to be erased) */
 void PersistDetach(void);
 /* Save C: to the volume (FAT or NTFS) at @lba on @d from now on, starting

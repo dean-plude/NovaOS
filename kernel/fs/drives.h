@@ -80,5 +80,13 @@ int  DrivesSetLetter(const UINT8 guid[16], char letter);
  * NovaOS's own) must keep its partition as it is.  A new partition's
  * first sectors are cleared, so no old volume shows up there. */
 int  DrivesSetLayout(BlockDev *d, const DiskLayout *l);
+/* A program (Setup) writes @d itself: the files changed on its volumes are
+ * written and its drives go, drive C:'s too (to memory only) with @let_go_c;
+ * nothing else changes the disk until it is given back.  DrivesGive brings
+ * its drives back; DrivesGiveLater has DrivesPoll do it (for a handle that
+ * is closed with whatever locks held) */
+int  DrivesTake(BlockDev *d, bool let_go_c);
+void DrivesGive(BlockDev *d);
+void DrivesGiveLater(BlockDev *d);
 /* @d's number (\\.\PhysicalDriveN), or -1 */
 int  DrivesDiskNumber(BlockDev *d);

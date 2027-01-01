@@ -659,8 +659,61 @@ void DrivesRestoreLetters(void)
     DesktopUnlock();
 }
 
+/* ---- a disk that a program writes itself ---- */
+static struct { BlockDev *dev; volatile bool give; } g_taken[BLOCK_MAX_DEVICES];
+
+static int taken_slot(const BlockDev *d)
+{
+    for (int i = 0; i < BLOCK_MAX_DEVICES; i++) if (g_taken[i].dev == d) return i;
+    return -1;
+}
+
+int DrivesTake(BlockDev *d, bool let_go_c)
+{
+    bool c = let_go_c && PersistDevice() == d;
+    if (d->gone || d == BootLogDevice() || taken_slot(d) >= 0 || (c && PersistDirect())) return DRIVES_IN_USE;
+    if (c) {
+        bkl_acquire();
+        PersistDetach();
+        bkl_release();
+    }
+    if (!DrivesSync()) return DRIVES_FAILED;
+    DesktopLock();
+    bkl_acquire();
+    int i = taken_slot(d) < 0 ? taken_slot(NULL) : -1;
+    if (i >= 0) {
+        g_taken[i].give = false;
+        g_taken[i].dev = d;
+        DrivesDetach(d);
+    }
+    bkl_release();
+    DesktopUnlock();
+    return i >= 0 ? DRIVES_OK : DRIVES_IN_USE;
+}
+
+void DrivesGive(BlockDev *d)
+{
+    DesktopLock();
+    bkl_acquire();
+    int i = taken_slot(d);
+    if (i >= 0) {
+        g_taken[i].dev = NULL;
+        if (!d->gone) DrivesAttach(d);
+    }
+    bkl_release();
+    DesktopUnlock();
+}
+
+void DrivesGiveLater(BlockDev *d)
+{
+    int i = taken_slot(d);
+    if (i >= 0) g_taken[i].give = true;
+}
+
 void DrivesPoll(void)
 {
+    for (int i = 0; i < BLOCK_MAX_DEVICES; i++)
+        if (g_taken[i].dev && g_taken[i].give) DrivesGive(g_taken[i].dev);
     static UINT32 seen;
     static UINT64 since;
     UINT32 c = RamfsExtChanges() + g_ops;
@@ -941,7 +994,7 @@ int DrivesSetLayout(BlockDev *d, const DiskLayout *l)
     DesktopLock();
     bkl_acquire();
     int r = DRIVES_OK;
-    if (d->gone || d == BootLogDevice()) r = DRIVES_IN_USE;
+    if (d->gone || d == BootLogDevice() || taken_slot(d) >= 0) r = DRIVES_IN_USE;
     for (int i = 0; i < MAX_VOLS && !r; i++) {
         Vol *v = &g_vols[i];
         if (!v->used || v->dev != d || !in_use(v)) continue;

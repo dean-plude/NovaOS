@@ -40,6 +40,8 @@
 #include <string.h>
 #include <wchar.h>
 
+__declspec(dllimport) BOOL WINAPI IsUserAnAdmin(void);      /* (shlobj_core.h) */
+
 #define ID_LIST        100
 #define ID_MAP         101
 #define IDM_EXIT       200
@@ -1049,6 +1051,25 @@ static int blank_disk(void)
     return -1;
 }
 
+/* The sectors of the blank disk @number: an administrator's to read, and
+ * nobody's to write before the disk was taken (as Setup does) */
+static void test_sectors(DWORD number)
+{
+    static BYTE b[512];
+    WCHAR path[32];
+    DWORD got = 0;
+    OVERLAPPED at = { 0 };                                   /* (the first sector) */
+    _snwprintf(path, 32, L"\\\\.\\PhysicalDrive%lu", number);
+    HANDLE h = open_dev(path, GENERIC_READ | GENERIC_WRITE);
+    CHECK("the blank disk opens for writing", h != INVALID_HANDLE_VALUE);
+    if (h == INVALID_HANDLE_VALUE) return;
+    BOOL admin = IsUserAnAdmin(), ok = ReadFile(h, b, sizeof(b), &got, &at);
+    CHECK("only an administrator reads a disk's sectors", admin ? ok && got == sizeof(b) : !ok && GetLastError() == ERROR_ACCESS_DENIED);
+    ok = WriteFile(h, b, sizeof(b), &got, &at);
+    CHECK("a disk in use by the system takes no sectors", !ok && GetLastError() == ERROR_ACCESS_DENIED);
+    CloseHandle(h);
+}
+
 static void run_test(void)
 {
     int d = blank_disk();
@@ -1060,6 +1081,7 @@ static void run_test(void)
         BOOL r = TRUE;
         for (int i = 0; i < g_nvol; i++) if (refused(&g_vol[i]) && g_vol[i].disk >= 0) { r = !format_volume(g_vol[i].name, TRUE, L"X"); break; }
         r; }));
+    test_sectors(number);
     set_sel(SEL_DISK, d, -1, -1);
     CHECK("Initialize Disk (GPT)", initialize_disk(d, TRUE));
     refresh();

@@ -1,5 +1,5 @@
 /* Shrinking an NTFS volume (tests/tools/test_ntfs_shrink.py): the real
- * kernel/fs/ntfs.c on a RAM disk, as Setup shrinks Windows' volume to make
+ * kernel/fs/ntfs.c, with Setup's shrink.c, on a RAM disk, as Setup shrinks Windows' volume to make
  * room beside it (docs/design/installer.md).  NovaOS's own format puts
  * $MFTMirr and $LogFile in the middle of the volume; files are written
  * until it is about two thirds full, two in three deleted, and one large
@@ -13,7 +13,7 @@
  * old size or new, with every file whole, and pass the check.
  *
  *   ntfs_shrink CHECKER IMAGE [STEP]   every STEP-th cut */
-#include "../../kernel/fs/ntfs.c"
+#include "../../userland/programs/setuphost/shrink.c"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>

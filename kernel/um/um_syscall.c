@@ -1198,6 +1198,14 @@ static UINT64 sys_read_file(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         set_io_event(a2);
         return iosb(iosb_ptr, st, info);
     }
+    UmObject *dk = um_handle_object(p, a1, UO_DISK);
+    if (dk) {                               /* a disk's sectors (um_disk.c) */
+        UINT64 info;
+        UINT32 st = um_disk_rw(dk, false, buf, len, um_stack_arg(8), &info);
+        um_ob_unref(dk);
+        set_io_event(a2);
+        return iosb(iosb_ptr, st, info);
+    }
     FsLockShared();                         /* keeps the handle and its file alive */
     UmHandle *h = handle(p, a1);
     if (!h) { FsUnlockShared(); return ST_INVALID_HANDLE; }
@@ -1259,6 +1267,14 @@ static UINT64 sys_write_file(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         UINT32 st = um_driver_rw(dv, true, buf, len, um_stack_arg(8), a2, iosb_ptr, &info);
         um_ob_unref(dv);
         if (st == ST_PENDING) return st;    /* (overlapped: finished later) */
+        set_io_event(a2);
+        return iosb(iosb_ptr, st, info);
+    }
+    UmObject *dk = um_handle_object(p, a1, UO_DISK);
+    if (dk) {                               /* a disk's sectors (um_disk.c) */
+        UINT64 info;
+        UINT32 st = um_disk_rw(dk, true, buf, len, um_stack_arg(8), &info);
+        um_ob_unref(dk);
         set_io_event(a2);
         return iosb(iosb_ptr, st, info);
     }

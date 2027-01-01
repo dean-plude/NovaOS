@@ -1,5 +1,6 @@
 {
   "gui": true,
   "system": true,
-  "libs": ["novaui"]
+  "sources": ["userland/programs/novasetup/*.c"],
+  "libs": ["novaui", "advapi32"]
 }

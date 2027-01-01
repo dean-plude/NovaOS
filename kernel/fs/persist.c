@@ -49,6 +49,7 @@
 #include "../mm/pmm.h"
 #include "setup.h"
 #include "drives.h"
+#include "volumes.h"
 
 #define DATA_ROOT     "\\NOVA\\C"
 #define DELETED_FILE  "DELETED.TXT"          /* in \NOVA */
@@ -161,96 +162,6 @@ void PersistForgetDeleted(bool (*keep)(const char *path))
 /* ---------------------------------------------------------------------------
  * Choosing the volume
  * ------------------------------------------------------------------------- */
-typedef struct { FatVol *vol; NtfsVol *ntfs; BlockDev *dev; UINT64 lba; } Cand;
-
-static bool is_zero(const UINT8 *p, int n)
-{
-    for (int i = 0; i < n; i++) if (p[i]) return false;
-    return true;
-}
-
-static bool mount_at(BlockDev *d, UINT64 lba, Cand *c)
-{
-    FatVol *v = FatMount(d, lba);
-    if (v) { *c = (Cand){ v, NULL, d, lba }; return true; }
-    NtfsVol *n = NtfsMount(d, lba);
-    if (n) { *c = (Cand){ NULL, n, d, lba }; return true; }
-    return false;
-}
-
-static void cand_free(Cand *c)
-{
-    if (c->vol) FatUnmount(c->vol);
-    if (c->ntfs) NtfsUnmount(c->ntfs);
-}
-
-static const char *cand_label(const Cand *c) { return c->vol ? FatLabel(c->vol) : NtfsLabel(c->ntfs); }
-
-/* The FAT and NTFS volumes on @d (a whole-disk volume, or MBR/GPT partitions) */
-static int find_volumes(BlockDev *d, Cand *out, int max, bool *blank)
-{
-    UINT8 *s = kmalloc(2 * BLOCK_SECTOR);
-    int n = 0;
-    *blank = false;
-    if (!s || !d->read(d, 0, 2, s)) { kfree(s); return 0; }
-    if (mount_at(d, 0, &out[n])) {                                /* a whole-disk volume */
-        n++;
-    } else if (is_zero(s, 2 * BLOCK_SECTOR)) {
-        *blank = true;
-    } else if (s[510] == 0x55 && s[511] == 0xAA) {
-        bool gpt = false;
-        for (int i = 0; i < 4 && n < max; i++) {
-            const UINT8 *e = s + 446 + 16 * i;
-            UINT32 lba = *(const UINT32 *)(e + 8);
-            if (e[4] == 0xEE) gpt = true;
-            else if (e[4] && lba && mount_at(d, lba, &out[n])) n++;
-        }
-        if (gpt && !memcmp(s + BLOCK_SECTOR, "EFI PART", 8)) {
-            UINT64 table = *(UINT64 *)(s + BLOCK_SECTOR + 72);
-            UINT32 count = *(UINT32 *)(s + BLOCK_SECTOR + 80), esize = *(UINT32 *)(s + BLOCK_SECTOR + 84);
-            UINT8 *ent = kmalloc(BLOCK_SECTOR);
-            if (esize >= 128 && esize <= BLOCK_SECTOR && count <= 1024 && ent) {   /* (128 entries is usual; xorriso writes 248) */
-                UINT32 per = BLOCK_SECTOR / esize;
-                for (UINT32 i = 0; i < count && n < max; i++) {
-                    if (i % per == 0 && !d->read(d, table + i / per, 1, ent)) break;
-                    const UINT8 *e = ent + (i % per) * esize;
-                    if (is_zero(e, 16)) continue;
-                    UINT64 first = *(const UINT64 *)(e + 32);
-                    if (mount_at(d, first, &out[n])) n++;
-                }
-            }
-            kfree(ent);
-        }
-    }
-    kfree(s);
-    return n;
-}
-
-int PersistFindVolumes(BlockDev *d, FatVol **out, int max, bool *blank)
-{
-    Cand c[16];
-    int n = find_volumes(d, c, 16, blank), k = 0;
-    for (int i = 0; i < n; i++) {
-        if (c[i].vol && k < max) { out[k++] = c[i].vol; c[i].vol = NULL; }
-        cand_free(&c[i]);
-    }
-    return k;
-}
-
-int PersistDiskLabels(BlockDev *d, char *out, int cap, bool *blank)
-{
-    Cand c[16];
-    int n = find_volumes(d, c, 16, blank), len = 0;
-    if (cap) out[0] = '\0';
-    for (int i = 0; i < n; i++) {
-        const char *l = cand_label(&c[i]);
-        if (*l && len < cap - 16)
-            len += ksnprintf(out + len, (size_t)(cap - len), "%s%s", len ? ", " : "", l);
-        cand_free(&c[i]);
-    }
-    return n;
-}
-
 /* An MBR with one FAT32 (LBA) partition from 1 MiB to the end, formatted */
 static FatVol *format_blank(BlockDev *d)
 {
@@ -308,17 +219,17 @@ void PersistInit(void)
 {
     AhciInit();
     NvmeInit();
-    Cand c[16];
+    DiskVol c[16];
     int n = 0;
     BlockDev *blank = NULL;
     for (int i = 0; i < BlockCount(); i++) {
         bool is_blank;
-        n += find_volumes(BlockGet(i), c + n, 16 - n, &is_blank);
+        n += DiskVolumes(BlockGet(i), c + n, 16 - n, &is_blank);
         if (is_blank && !blank) blank = BlockGet(i);
     }
     int pick = -1;
     for (int i = 0; i < n && pick < 0; i++)
-        if (path_eq(cand_label(&c[i]), DATA_LABEL) && (c[i].vol || use_ntfs(c[i].ntfs, c[i].dev))) pick = i;
+        if (path_eq(DiskVolLabel(&c[i]), DATA_LABEL) && (c[i].vol || use_ntfs(c[i].ntfs, c[i].dev))) pick = i;
     if (pick < 0 && blank) g_vol = format_blank(blank);
     for (int i = 0; i < n && pick < 0 && !g_vol; i++) {
         FatEntry e;
@@ -329,7 +240,7 @@ void PersistInit(void)
     else if (g_vol) g_lba = 2048;                                 /* (format_blank's partition) */
     g_dev = g_vol ? FatDevice(g_vol) : g_ntfs_dev;
     for (int i = 0; i < n; i++)
-        if (i != pick) cand_free(&c[i]);
+        if (i != pick) DiskVolFree(&c[i]);
     RamfsSetRemovedHook(removed_hook);
     if (g_vol) reclaim();
     /* An installed system's C: on NTFS is the volume itself, mounted as
@@ -357,6 +268,13 @@ bool PersistActive(void) { return have_vol(); }
 bool PersistOwns(BlockDev *d, UINT64 lba) { return have_vol() && PersistDevice() == d && g_lba == lba; }
 
 BlockDev *PersistDevice(void) { return g_dev; }
+
+bool PersistHolds(BlockDev *d, UINT64 lba, UINT64 count)
+{
+    if (!have_vol() || g_dev != d) return false;
+    UINT64 bytes = g_vol ? FatTotalBytes(g_vol) : NtfsTotalBytes(g_ntfs);
+    return lba < g_lba + bytes / BLOCK_SECTOR + 1 && g_lba < lba + count;     /* (+ 1: the boot sector's backup) */
+}
 
 /* ---------------------------------------------------------------------------
  * The kernel crash slot (FAT): \NOVA\PANIC.TXT, PANIC_BYTES of zeros whose
@@ -462,14 +380,14 @@ static bool save_locked(void);
 
 bool PersistAdopt(BlockDev *d, UINT64 lba)
 {
-    Cand c;
+    DiskVol c;
     if (g_direct) return false;                                   /* (C: is this system's own volume) */
-    if (!mount_at(d, lba, &c)) return false;
+    if (!DiskVolMount(d, lba, &c)) return false;
     FsLock();
     save_lock();
     if (have_vol() && bring_back(RamfsRoot(), 0)) {               /* (the old volume holds contents memory does not) */
         kprintf("[PERSIST] Drive C: stays on %s: files whose contents are only there could not be read back\n", g_dev->name);
-        cand_free(&c);
+        DiskVolFree(&c);
         save_unlock();
         FsUnlock();
         return false;

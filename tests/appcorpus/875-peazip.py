@@ -6,7 +6,9 @@
 # output through a pipe), and its window must match
 # tests/reference/peazip.png, its toolbar and sidebar icons drawn with their
 # transparency (the LCL makes them with CreateBitmap), and its menu bar's
-# names apart (the LCL draws them itself, as owner-drawn items).  Windowed.
+# names apart and whole (the LCL draws them itself, as owner-drawn items,
+# in the width it measures and the two average characters Windows adds).
+# Windowed.
 import os, time, zipfile
 
 DOC = 'PeaZip (Free Pascal and Lazarus: opens an archive)'

@@ -285,6 +285,23 @@
       ]
     },
     {
+      "name": "Paint.NET",
+      "publisher": "dotPDN",
+      "summary": "Image and photo editor: layers, effects, adjustments and a wide set of drawing tools",
+      "category": "graphics",
+      "url": "https://github.com/paintdotnet/release/releases/download/v5.1.12/paint.net.5.1.12.portable.x64.zip",
+      "file": "paint.net.5.1.12.portable.x64.zip",
+      "dest": "Paint.NET",
+      "exe": "Paint.NET\\paintdotnet.exe",
+      "kind": "archive",
+      "size_mb": 126,
+      "note": "Portable zip; carries its own .NET 9",
+      "label": "PN",
+      "color": "#1565C0",
+      "id": "dotPDN.PaintDotNet",
+      "version": "5.1.12"
+    },
+    {
       "name": "Subtitle Edit",
       "publisher": "Nikolaj Olsson",
       "summary": "Subtitle editor: open, fix, time and convert subtitles between formats such as SubRip and WebVTT",

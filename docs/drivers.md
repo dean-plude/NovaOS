@@ -523,17 +523,18 @@ installs a filter packaged the same way and checks the radio's traffic
 goes through it.
 
 Turning a paired headset's Hands-Free (`0x111E`) or Audio Sink
-(`0x110B`) service on gives it sound devices (`kernel/nt/bthaudio.c`, in
-place of Windows' `BthA2dp.sys` and `BthHfAud.sys`), registered with the
-kernel mixer as a USB headset's are, so `winmm`, WASAPI and Settings'
-Sound page see them:
+(`0x110B`) service on gives it sound devices, so `winmm`, WASAPI and
+Settings' Sound page see them. In place of Windows' `BthA2dp.sys` and
+`BthHfAud.sys`, the mixer speaks the profiles itself
+(`userland/programs/audiodg/headset.c`), over the L2CAP channels and the
+voice link that the kernel opens for it (`kernel/nt/bthaudio.c`):
 
 - **"Headphones (NAME)"**: A2DP stereo. NovaOS is the A2DP source: it
   finds the headset's SBC stream endpoint over AVDTP, configures it
   (48 kHz, or 44.1 kHz, joint stereo, the largest bitpool it takes up to
   53) and sends SBC frames in RTP packets on a second L2CAP channel. The
-  encoder (`kernel/nt/sbc.c`) is NovaOS's own, written from the A2DP
-  specification in fixed point (the kernel has no floating point). When
+  encoder (`userland/programs/audiodg/sbc.c`) is NovaOS's own, written from the A2DP
+  specification in fixed point. When
   sending falls behind (a slow link or radio), it lowers the bitpool, down
   to 16, and raises it again once it keeps up, as Android's and BlueZ's
   sources do; each frame says its bitpool, so the headset follows. The

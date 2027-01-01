@@ -49,6 +49,21 @@ static UINT64 carry(UINT64 op, UINT64 ptr)
     return r;
 }
 
+static UINT64 headset(UINT64 ptr)
+{
+    NovaHeadsetAsk q;
+    if (!NT_SUCCESS(CopyFromUser(&q, (const void *)(uintptr_t)ptr, sizeof(q))) || q.size > NOVASOUND_PACKET) return FAILED;
+    void *user = (void *)(uintptr_t)q.buffer;
+    UINT8 *b = kmalloc(NOVASOUND_PACKET);
+    if (!b) return FAILED;
+    bool ok = q.op != HEADSET_SEND || NT_SUCCESS(CopyFromUser(b, user, q.size));
+    UINT32 op = q.op;
+    ok = ok && BthAudioCall(&q, b);
+    if (ok && op == HEADSET_RECEIVE) ok = NT_SUCCESS(CopyToUser(user, b, q.size));
+    kfree(b);
+    return NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &q, sizeof(q))) && ok ? 0 : FAILED;
+}
+
 /* NtNovaAudioCtl(h, SOUND_*, arg, ptr) */
 static UINT64 sys_ctl(UINT64 a1, UINT64 op, UINT64 arg, UINT64 ptr)
 {
@@ -65,6 +80,12 @@ static UINT64 sys_ctl(UINT64 a1, UINT64 op, UINT64 arg, UINT64 ptr)
         NovaSoundName n;
         return AudioMixerName((UINT32)arg, &n) && NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &n, sizeof(n))) ? 0 : FAILED;
     }
+    if (op == SOUND_HEADSETS) {
+        NovaHeadsets s;
+        BthAudioList((UINT32)arg, &s);
+        return NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, &s, sizeof(s))) ? 0 : FAILED;
+    }
+    if (op == SOUND_HEADSET) return headset(ptr);
     if (op == SOUND_RECORD) return AudioMixerRecord((UINT32)arg, ptr != 0) ? 0 : FAILED;
     return op == SOUND_PLAY || op == SOUND_RECORDED ? carry(op, ptr) : FAILED;
 }

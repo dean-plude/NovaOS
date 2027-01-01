@@ -262,8 +262,10 @@ connection point and takes 14,769 lines out.
    service, which the kernel has no part in (done)
 2. Game controllers: DirectInput and winmm read HID ones through `hid.dll`,
    in the program that plays (`userland/hidpad/`), as on Windows (done).
-   Xbox controllers stay with their driver. Bluetooth audio and Hyper-V's
-   extras are next
+   Xbox controllers stay with their driver. Bluetooth headsets: the mixer
+   speaks their profiles and encodes what they play
+   (`userland/programs/audiodg/headset.c`), over the links the kernel opens
+   for it (done). Hyper-V's extras are next
 3. USB class drivers in driver hosts
 4. FAT and removable drives in a file-system host
 
@@ -306,3 +308,4 @@ Lines under `kernel/`, from
 | Formatting, in `fmifs.dll` | 124,131 | 123,552 |
 | HID game controllers, in `dinput8.dll` and `winmm.dll` | 123,552 | 123,167 |
 | Console screen buffers, in `novacon.dll` | 123,167 | 122,423 |
+| Bluetooth headsets' sound, into `audiodg.exe` | 122,423 | 121,534 |

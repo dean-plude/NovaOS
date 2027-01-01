@@ -21418,6 +21418,16 @@ the kernel, in a service, `wlansvc.exe` ("WLAN AutoConfig").
 - When a pseudo console's host stops reading its output, programs on the
   console go on instead of waiting for it.
 
+## The mixer speaks with Bluetooth headsets
+
+- A Bluetooth headset's stereo sound (A2DP, with NovaOS's SBC encoder) and
+  its hands-free voice and microphone (HFP) are handled by the mixer,
+  `audiodg.exe`. The kernel keeps the radio and the links to the headset.
+- A headset's volume, and the choice of it as the default device, are kept
+  under its Bluetooth address, so they last past a restart.
+- `tests/tools/test_headset.py` runs that code against the test headset of
+  the bluetooth boot without a machine.
+
 ## A lock in use never looks like one that isn't set up
 
 FFmpeg stopped in the middle of an encode in one of some thirty app test

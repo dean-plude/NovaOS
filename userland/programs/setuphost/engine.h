@@ -12,6 +12,7 @@
 #include "../../../kernel/ke/printf.h"
 #include "../../../kernel/lib/string.h"
 #include "../../../kernel/mm/vmm.h"
+#include "../../fmifs/ntfs_format.h"
 #include "host.h"
 
 #define MIB_SECTORS 2048ull

@@ -192,9 +192,10 @@ int main(void) {
 '''
         self.assertIn('preserves exact baseline', self.execute(harness))
 
-    def test_actual_loader_critical_section_retains_one_lazy_event_not_a_leak(self):
+    def critical_section(self):
+        """The host's side of the critical sections in ntdll_sync.c, and the sections themselves"""
         source = (ROOT / 'userland/ntdll/ntdll_sync.c').read_text()
-        routines = source[source.index('NTSTATUS NTAPI RtlInitializeCriticalSectionAndSpinCount'):source.index('/* -----------------------------------------------------------------------\n * Waiting on an address')]
+        routines = source[source.index('#define CS_NO_DEBUG_INFO'):source.index('/* -----------------------------------------------------------------------\n * Waiting on an address')]
         harness = r'''
 #include <assert.h>
 #include <pthread.h>
@@ -202,6 +203,7 @@ int main(void) {
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #define NTAPI
 #define STATUS_SUCCESS 0
 #define NT_SUCCESS(s) ((s) == 0)
@@ -212,7 +214,8 @@ int main(void) {
 typedef int NTSTATUS;
 typedef uint32_t ULONG;
 typedef uintptr_t ULONG_PTR;
-typedef void *HANDLE;
+typedef intptr_t LONG_PTR;
+typedef void *HANDLE, *PVOID;
 typedef bool BOOLEAN;
 typedef struct { void *DebugInfo; int LockCount, RecursionCount; HANDLE OwningThread, LockSemaphore; ULONG_PTR SpinCount; } RTL_CRITICAL_SECTION, *PRTL_CRITICAL_SECTION;
 static _Thread_local ULONG tid = 1;
@@ -230,8 +233,10 @@ static void NtClose(HANDLE h) { assert(h); __atomic_sub_fetch(&handles, 1, __ATO
 static void *InterlockedCompareExchangePointer(void **p, void *value, void *expected) {
     __atomic_compare_exchange_n(p, &expected, value, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return expected;
 }
-static int InterlockedIncrement(int *p) { return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
-static int InterlockedDecrement(int *p) { return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
+/* (around each step on LockCount another thread may look at the section) */
+static void (*look)(void);
+static int InterlockedIncrement(int *p) { int n = __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); if (look) look(); return n; }
+static int InterlockedDecrement(int *p) { if (look) look(); return __atomic_sub_fetch(p, 1, __ATOMIC_SEQ_CST); }
 static int InterlockedCompareExchange(int *p, int v, int e) {
     __atomic_compare_exchange_n(p, &e, v, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e;
 }
@@ -245,8 +250,29 @@ static void NtSetEvent(HANDLE h, void *old) {
     pthread_cond_signal(&condition); pthread_mutex_unlock(&mutex);
 }
 '''
-        harness += routines
-        harness += r'''
+        return harness + routines
+
+    def test_actual_critical_section_in_use_is_never_all_zeros(self):
+        # (x264 sets up a section that is: its waiters would sleep for good)
+        harness = self.critical_section() + r'''
+static RTL_CRITICAL_SECTION cs;
+static const RTL_CRITICAL_SECTION zeros;
+static int looks;
+static void zeroed(void) { looks++; assert(memcmp(&cs, &zeros, sizeof(cs))); }
+int main(void) {
+    assert(!memcmp(&cs, &zeros, sizeof(cs)));
+    RtlInitializeCriticalSection(&cs); look = zeroed; zeroed();
+    for (int i = 0; i < 3; i++) { RtlEnterCriticalSection(&cs); zeroed(); RtlLeaveCriticalSection(&cs); zeroed(); }
+    assert(RtlTryEnterCriticalSection(&cs)); zeroed(); RtlLeaveCriticalSection(&cs);
+    look = NULL;
+    RtlDeleteCriticalSection(&cs); assert(!cs.DebugInfo);
+    printf("looked %d times\n", looks);
+}
+'''
+        self.assertIn('looked 15 times', self.execute(harness, pthread=True))
+
+    def test_actual_loader_critical_section_retains_one_lazy_event_not_a_leak(self):
+        harness = self.critical_section() + r'''
 static RTL_CRITICAL_SECTION loader;
 static void *worker(void *unused) {
     (void)unused; tid = 2;

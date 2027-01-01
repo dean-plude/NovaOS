@@ -12,7 +12,6 @@
 #include <novasetup.h>
 
 /* ---- disk.c ---- */
-void HostLog(const char *line);
 
 /* Disk @i (\\.\PhysicalDriveN), or false.  *@handle, unless NULL, is for the
  * calls below: @write opens it for HostTake */

@@ -330,6 +330,9 @@ typedef struct {
     char      fs[8], label[34];            /* from its boot sector */
     UINT64    fs_bytes;                    /* the file system's size, from its boot sector (0: the partition's) */
     bool      seen;                        /* (a rescan found it again) */
+    const void *owner;                     /* the handle that took it (DrivesTakeVolume): only that writes it */
+    volatile bool give;                    /* that was closed: DrivesPoll gives it back */
+    char      letter;                      /* the letter it had */
 } Vol;
 
 static Mount  g_mounts[MAX_MOUNTS];
@@ -545,7 +548,7 @@ static Mount *record(BlockDev *d, UINT64 lba, char letter, bool ntfs, bool rw, v
 static bool try_mount(Vol *v, char want)
 {
     BlockDev *d = v->dev;
-    if (!d || mount_of(d, v->lba) || PersistOwns(d, v->lba)) return false;  /* (drive C:'s volume is not D: too) */
+    if (!d || v->owner || mount_of(d, v->lba) || PersistOwns(d, v->lba)) return false;  /* (drive C:'s volume is not D: too) */
     if (v->sectors < 16 || v->mbr_type == 0xEE) return false;
     char letter = want;
     if (!letter) {
@@ -681,6 +684,8 @@ int DrivesTake(BlockDev *d, bool let_go_c)
     DesktopLock();
     bkl_acquire();
     int i = taken_slot(d) < 0 ? taken_slot(NULL) : -1;
+    for (int k = 0; k < MAX_VOLS; k++)
+        if (g_vols[k].used && g_vols[k].dev == d && g_vols[k].owner) i = -1;   /* (one of its volumes is being formatted) */
     if (i >= 0) {
         g_taken[i].give = false;
         g_taken[i].dev = d;
@@ -714,6 +719,13 @@ void DrivesPoll(void)
 {
     for (int i = 0; i < BLOCK_MAX_DEVICES; i++)
         if (g_taken[i].dev && g_taken[i].give) DrivesGive(g_taken[i].dev);
+    for (int i = 0; i < MAX_VOLS; i++)
+        if (g_vols[i].used && g_vols[i].give) {
+            UINT8 guid[16];
+            memcpy(guid, g_vols[i].guid, 16);
+            g_vols[i].give = false;
+            DrivesGiveVolume(guid, &g_vols[i]);
+        }
     static UINT32 seen;
     static UINT64 since;
     UINT32 c = RamfsExtChanges() + g_ops;
@@ -912,7 +924,7 @@ int DrivesSetLetter(const UINT8 guid[16], char letter)
     Vol *v = vol_by_guid(guid);
     Mount *m = v && v->dev ? mount_of(v->dev, v->lba) : NULL;
     if (!v) r = DRIVES_NOT_FOUND;
-    else if (is_nova(v)) r = DRIVES_IN_USE;
+    else if (is_nova(v) || v->owner) r = DRIVES_IN_USE;
     else if (m && m->letter == letter) r = DRIVES_OK;
     else if (letter && RamfsDriveRoot(letter)) r = DRIVES_LETTER_TAKEN;
     else if (!m && !v->fs[0]) r = DRIVES_INVALID;            /* (nothing to mount: format it first) */
@@ -930,51 +942,24 @@ int DrivesSetLetter(const UINT8 guid[16], char letter)
     return r;
 }
 
-static UINT64 serial64(void)
-{
-    UINT64 x = rdtsc() * 0x9E3779B97F4A7C15ull;
-    return x ^ (x >> 29);
-}
+/* ---- a volume that a program writes itself, to format it ---- */
 
-int DrivesFormat(const UINT8 guid[16], bool ntfs, const char *label)
+int DrivesTakeVolume(const UINT8 guid[16], const void *owner)
 {
     DesktopLock();
     bkl_acquire();
     int r = DRIVES_OK;
     Vol *v = vol_by_guid(guid);
-    if (!v || !v->dev) r = v ? DRIVES_IN_USE : DRIVES_NOT_FOUND;
-    else if (is_nova(v) || v->dev->gone) r = DRIVES_IN_USE;
-    else if (v->sectors < (ntfs ? (32ull << 20) : (34ull << 20)) / BLOCK_SECTOR) r = DRIVES_INVALID;   /* (too small) */
+    if (!v) r = DRIVES_NOT_FOUND;
+    else if (!v->dev || is_nova(v) || v->dev->gone || v->owner) r = DRIVES_IN_USE;
     else {
-        BlockDev *d = v->dev;
-        Mount *m = mount_of(d, v->lba);
-        char letter = m ? m->letter : 0;
+        Mount *m = mount_of(v->dev, v->lba);
+        v->letter = m ? m->letter : 0;
         if (m) { flush_mount(m); unmount(m); }
-        kprintf("[DRIVES] Formatting volume %u on %s as %s \"%s\" (%u MiB)\n", v->number, d->name,
-                ntfs ? "NTFS" : "FAT32", label, (unsigned)(v->sectors >> 11));
-        bool ok;
-        if (ntfs) ok = NtfsFormat(d, v->lba, v->sectors, label, serial64());
-        else {
-            FatVol *f = FatFormat(d, v->lba, v->sectors, label);
-            ok = f && FatSync(f);
-            if (f) FatUnmount(f);
-        }
-        if (ok && d->flush) d->flush(d);
-        /* An MBR entry gets the type for its file system, as Windows sets it */
-        DiskLayout *l = kmalloc(sizeof(DiskLayout));
-        if (ok && l && !v->gpt && DiskReadLayout(d, l) && !l->superfloppy)
-            for (int i = 0; i < l->count; i++)
-                if (l->part[i].lba == v->lba && l->part[i].mbr_type != (ntfs ? 0x07 : 0x0C)) {
-                    l->part[i].mbr_type = ntfs ? 0x07 : 0x0C;
-                    ok = DiskWriteLayout(d, l);
-                }
-        if (l) scan_vols(d, l);                              /* (its file system and label, read again) */
-        kfree(l);
-        v = vol_by_guid(guid);
-        if (!ok || !v) r = DRIVES_FAILED;
-        else if (!try_mount(v, letter && !RamfsDriveRoot(letter) ? letter : 0) && saved_letter(v) != 0)
-            r = DRIVES_FAILED;
-        kprintf("[DRIVES] Formatting volume %u: %s\n", v ? v->number : 0, r ? "failed" : "done");
+        v->give = false;
+        v->owner = owner;
+        kprintf("[DRIVES] Volume %u on %s (%u MiB) is a program's to format\n", v->number, v->dev->name,
+                (unsigned)(v->sectors >> 11));
         WmInvalidate();
     }
     bkl_release();
@@ -982,10 +967,63 @@ int DrivesFormat(const UINT8 guid[16], bool ntfs, const char *label)
     return r;
 }
 
-/* A volume of @d that is in use: mounted, or NovaOS's own */
+static Vol *taken_vol(const UINT8 guid[16], const void *owner)
+{
+    Vol *v = vol_by_guid(guid);
+    return v && v->owner == owner && v->dev && !v->dev->gone ? v : NULL;
+}
+
+BlockDev *DrivesTakenVolume(const UINT8 guid[16], const void *owner, UINT64 *lba, UINT64 *sectors)
+{
+    Vol *v = taken_vol(guid, owner);
+    if (!v) return NULL;
+    *lba = v->lba;
+    *sectors = v->sectors;
+    return v->dev;
+}
+
+int DrivesGiveVolume(const UINT8 guid[16], const void *owner)
+{
+    DesktopLock();
+    bkl_acquire();
+    int r = DRIVES_OK;
+    Vol *v = taken_vol(guid, owner);
+    DiskLayout *l = kmalloc(sizeof(DiskLayout));
+    if (!v || !l) r = v ? DRIVES_FAILED : DRIVES_NOT_FOUND;
+    else {
+        BlockDev *d = v->dev;
+        v->owner = NULL;
+        scan_vols(d, l);                                     /* (its file system and label, read again) */
+        /* An MBR entry gets the type for its file system, as Windows sets it */
+        UINT8 type = !strcmp(v->fs, "NTFS") ? 0x07 : !strcmp(v->fs, "FAT32") ? 0x0C : 0;
+        for (int i = 0; i < l->count && type && !v->gpt && !l->superfloppy; i++)
+            if (l->part[i].lba == v->lba && l->part[i].mbr_type != type) {
+                l->part[i].mbr_type = type;
+                if (DiskWriteLayout(d, l)) v->mbr_type = type;
+                else r = DRIVES_FAILED;
+            }
+        char letter = v->letter && !RamfsDriveRoot(v->letter) ? v->letter : 0;
+        if (!try_mount(v, letter) && saved_letter(v) != 0) r = DRIVES_FAILED;
+        kprintf("[DRIVES] Volume %u: %s %s\n", v->number, r ? "given back, not a drive:" : "formatted as",
+                v->fs[0] ? v->fs : "RAW");
+        WmInvalidate();
+    }
+    kfree(l);
+    bkl_release();
+    DesktopUnlock();
+    return r;
+}
+
+void DrivesGiveVolumeLater(const UINT8 guid[16], const void *owner)
+{
+    Vol *v = vol_by_guid(guid);
+    if (v && v->owner == owner) { v->owner = v; v->give = true; }
+}
+
+/* A volume of @d that is in use: mounted, being formatted, or NovaOS's own */
 static bool in_use(const Vol *v)
 {
-    return is_nova(v) || mount_of(v->dev, v->lba);
+    return is_nova(v) || v->owner || mount_of(v->dev, v->lba);
 }
 
 int DrivesSetLayout(BlockDev *d, const DiskLayout *l)

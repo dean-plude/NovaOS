@@ -33,7 +33,9 @@ typedef struct {
 
 /* Find a FAT volume at @lba on @dev.  NULL if there is none. */
 FatVol *FatMount(BlockDev *dev, UINT64 lba);
-/* Create a FAT32 volume of @sectors sectors at @lba; then mount it. */
+/* Create a FAT32 volume of @sectors sectors at @lba (FatMake; it reads
+ * nothing); then mount it (FatFormat). */
+bool    FatMake(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label);
 FatVol *FatFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label);
 void    FatUnmount(FatVol *v);
 /* Forget a volume that was only read, writing nothing (FatUnmount syncs:

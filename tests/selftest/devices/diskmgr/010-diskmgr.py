@@ -117,8 +117,11 @@ TESTS = [
           r'diskmgmt: Disk \d+: [^\n]*, 256 MB, GPT, 2 partition\(s\), 0 unallocated',
           r'diskmgmt: volume NOVANTFS \([D-Z]:\): NTFS, 1\d\d MB, Healthy \(Basic Data Partition\)',
           r'diskmgmt: volume NOVAFAT \(T:\): FAT32, 1\d\d MB, Healthy \(Basic Data Partition\)',
-          r'\[DRIVES\] Formatting volume \d+ on \S+ as NTFS "NOVANTFS" \(128 MiB\)',
-          r'\[DRIVES\] Formatting volume \d+ on \S+ as FAT32 "NOVAFAT"'],
+          r'\[DRIVES\] Volume \d+ on \S+ \(128 MiB\) is a program\'s to format',
+          r'\[UM\] diskmgmt\.exe: \[NTFS\] volume \d+: formatted "NOVANTFS"',
+          r'\[DRIVES\] Volume \d+: formatted as NTFS',
+          r'\[UM\] diskmgmt\.exe: \[FAT\] formatted volume \d+ at LBA \d+: FAT32 "NOVAFAT"',
+          r'\[DRIVES\] Volume \d+: formatted as FAT32'],
          timeout=180, before=_from_start_menu, shot=r'diskmgmt: showing the disks', settle=3,
          boot_expect=[r'command line: "C:\\Windows\\System32\\diskmgmt\.exe"']),     # (the Start menu's launch)
     Test('disk management restart', 'shutdown /r',

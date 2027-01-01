@@ -1194,12 +1194,12 @@ void FatUnmount(FatVol *v)
     kfree(v);
 }
 
-FatVol *FatFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label)
+bool FatMake(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label)
 {
     if (sectors > 0xFFFFFFFFull) sectors = 0xFFFFFFFFull;
     UINT32 total = (UINT32)sectors, reserved = 32, nfats = 2, spc = 8;
     while (spc > 1 && total / spc < 70000) spc /= 2;
-    if (total / spc < 66000) return NULL;                 /* too small for FAT32 (about 34 MiB) */
+    if (total / spc < 66000) return false;                /* too small for FAT32 (about 34 MiB) */
     UINT32 fs = 1;
     for (int i = 0; i < 8; i++) {
         UINT32 clusters = (total - reserved - nfats * fs) / spc;
@@ -1209,7 +1209,7 @@ FatVol *FatFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label)
     UINT32 clusters = (total - data_start) / spc;
 
     UINT8 *buf = kzalloc(64 * BLOCK_SECTOR);
-    if (!buf) return NULL;
+    if (!buf) return false;
     bool ok = true;
     /* zero the reserved area, both FATs and the root directory's cluster */
     for (UINT32 s = 0; ok && s < data_start + spc; s += 64) {
@@ -1265,8 +1265,13 @@ FatVol *FatFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label)
     ok = ok && dev->write(dev, lba + data_start, 1, buf);
     if (dev->flush) ok = dev->flush(dev) && ok;
     kfree(buf);
-    if (!ok) return NULL;
+    if (!ok) return false;
     kprintf("[FAT] formatted %s at LBA %llu: FAT32 \"%s\", %u clusters of %u bytes\n", dev->name,
             (unsigned long long)lba, label, clusters, spc * BLOCK_SECTOR);
-    return FatMount(dev, lba);
+    return true;
+}
+
+FatVol *FatFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label)
+{
+    return FatMake(dev, lba, sectors, label) ? FatMount(dev, lba) : NULL;
 }

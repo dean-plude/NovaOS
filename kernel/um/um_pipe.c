@@ -32,7 +32,7 @@
 #include "um_internal.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
-#include "../ke/smp.h"
+#include "../ke/waitq.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 
@@ -91,6 +91,8 @@ typedef struct UmPipe {
     Ring     r[2];                          /* [0] client -> server, [1] server -> client */
     UmObject *change;                       /* a manual event set by every change, or NULL (made by
                                              * the first synchronous read that waits) */
+    WaitQueue changed;                      /* woken by every change: a synchronous listen (a wait
+                                             * queue, as a reader may reset the event meanwhile) */
 } UmPipe;
 
 struct PipeEnd {
@@ -320,6 +322,7 @@ static void io_finish(PipeIo *io, UINT32 st, UINT64 info, Defer *d)
 static void service(UmPipe *p, Defer *d)
 {
     ev_signal(p->change);                   /* synchronous readers look again */
+    waitq_wake(&p->changed);                /* and listens */
     bool again = true;
     while (again) {
         again = false;
@@ -757,31 +760,24 @@ static UINT32 listen(PipeEnd *e, UINT64 event, UINT64 iosb)
     for (;;) {
         um_lock(&g_pl);
         UmPipe *p = e->pipe;
-        /* A synchronous listen waits on the pipe's change event, which a
-         * connecting client sets (um_pipe_open's service).  It polled each
-         * tick: a service's idle pipe threads then kept their CPU's tick
-         * going for good (idletest's "CPU 1 stopped its tick while idle",
-         * mpssvc.exe's and audiodg.exe's four each) */
-        UmObject *wait = !e->async && !e->nowait ? change_wait(p) : NULL;   /* (before looking) */
+        /* A synchronous listen sleeps until the pipe changes (a client
+         * connecting: um_pipe_open's service).  It polled each tick: a
+         * service's idle pipe threads then kept their CPU's tick going
+         * for good (idletest's "CPU 1 stopped its tick while idle",
+         * mpssvc.exe's and audiodg.exe's four each).  Not on the change
+         * event: the client's first synchronous read resets that before
+         * the listen has woken to see it */
+        UINT32 gen = waitq_gen(&p->changed);                /* (before looking) */
         if (p->state == P_DISCONNECTED) p->state = P_LISTENING;
         st = p->state == P_CONNECTED ? ST_PIPE_CONNECTED :
              p->state == P_CLOSING ? ST_PIPE_CLOSING : ST_PENDING;
         if (st == ST_PENDING && e->async && !e->nowait)
             if (!io_new(e, IO_LISTEN, 0, 0, iosb, ev)) st = ST_NO_MEMORY;
         um_unlock(&g_pl);
-        bool stop = st == ST_PENDING && !e->async && !e->nowait && um_stopping();
-        if (wait && st == ST_PENDING && !e->async && !stop) {
-            /* (NtFsControlFile holds the big lock, which a client's
-             * NtCreateFile of a pipe wants: not while asleep) */
-            UINT32 depth = bkl_drop();
-            um_wait_one(wait, 10000000);                    /* (a second at most: it looks again) */
-            bkl_restore(depth);
-        }
-        um_ob_unref(wait);
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_PIPE_LISTENING; break; }
-        if (stop || um_stopping()) { st = ST_CANCELLED; break; }
-        if (!wait) sched_wait();
+        if (um_stopping()) { st = ST_CANCELLED; break; }
+        waitq_wait(&e->pipe->changed, gen, 10);             /* (100 ms at most: a thread being ended looks) */
         um_lock(&g_pl);
         bool now = e->pipe->state == P_CONNECTED || e->pipe->state == P_CLOSING;
         um_unlock(&g_pl);

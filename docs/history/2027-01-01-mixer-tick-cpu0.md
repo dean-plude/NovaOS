@@ -15,6 +15,5 @@
 - A service waiting for a client in `ConnectNamedPipe` looked again at
   every tick, so the firewall's and the mixer's four pipe threads each
   kept whichever processor they slept on from stopping its tick (the
-  kernel log above named `mpssvc.exe`). A synchronous listen now sleeps on
-  the pipe's change event, which a connecting client sets
-  (`kernel/um/um_pipe.c`).
+  kernel log above named `mpssvc.exe`). A synchronous listen now sleeps until
+  a client connects (`kernel/um/um_pipe.c`).

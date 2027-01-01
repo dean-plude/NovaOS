@@ -13,6 +13,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "term.h"
+#include "../../include/novaconhost.h"
 
 #define CTRL_C_EXIT 0xC000013Au
 #define TICK_REST   10                                   /* ms between ticks, for the window to draw and take keys */
@@ -21,6 +22,7 @@ struct SysJob {
     volatile LONG refs, state;
     HWND   window;
     HANDLE console, process;
+    ConHost *host;                                       /* of the console */
     HANDLE stop, served;                                 /* events */
     char  *exe, *cmdline, cwd[T_PATH_MAX];
     bool   sudo;
@@ -38,6 +40,7 @@ static void job_release(SysJob *j)
 {
     if (InterlockedDecrement(&j->refs)) return;
     if (j->process) CloseHandle(j->process);
+    ConHostEnd(j->host);
     if (j->console) CloseHandle(j->console);
     if (j->stop) CloseHandle(j->stop);
     if (j->served) CloseHandle(j->served);
@@ -85,7 +88,7 @@ static DWORD WINAPI watch(LPVOID arg)
         UiWake(j->window);
         if (!ok) { job_release(j); return 0; }
     }
-    HANDLE any[3] = { j->stop, j->process, j->console }, rest[2] = { j->stop, j->served };
+    HANDLE any[3] = { j->stop, j->process, ConHostOutput(j->host) }, rest[2] = { j->stop, j->served };
     for (;;) {
         DWORD r = WaitForMultipleObjects(3, any, FALSE, INFINITE);
         if (r != WAIT_OBJECT_0 + 1 && r != WAIT_OBJECT_0 + 2) break;
@@ -113,10 +116,11 @@ static SysJob *job_new(void *window)
 }
 
 /* The console is this window's from now on, and the thread watches it */
-static bool job_go(SysJob *j)
+static bool job_go(SysJob *j, int cols, int rows)
 {
     NovaConInfo i;
-    if (!j->stop || !j->served || !NT_SUCCESS(console_call(j, CON_HOST_INFO, &i, sizeof(i), NULL))) return false;
+    j->host = ConHostNew(j->console, cols, rows, 0);
+    if (!j->host || !j->stop || !j->served || !NT_SUCCESS(console_call(j, CON_HOST_INFO, &i, sizeof(i), NULL))) return false;
     InterlockedIncrement(&j->refs);
     HANDLE t = CreateThread(NULL, 0, watch, j, 0, NULL);
     if (!t) { InterlockedDecrement(&j->refs); return false; }
@@ -134,7 +138,8 @@ SysJob *SysStart(void *window, const char *exe, const char *cmdline, bool sudo, 
     j->cmdline = _strdup(cmdline);
     current_folder(j->cwd, sizeof(j->cwd));
     if (j->exe && j->cmdline &&
-        NT_SUCCESS(NtNovaConsole(0, CON_PSEUDO_CREATE, &j->console, (ULONG)cols | (ULONG)rows << 16, NULL)) && job_go(j)) return j;
+        NT_SUCCESS(NtNovaConsole(0, CON_PSEUDO_CREATE, &j->console, (ULONG)cols | (ULONG)rows << 16, NULL)) &&
+        job_go(j, cols, rows)) return j;
     job_release(j);
     return NULL;
 }
@@ -177,8 +182,8 @@ SysJob *SysAdopt(void *window, int cols, int rows, char *title, int cap)
         j->state = SYS_RUNNING;
         j->console = (HANDLE)(ULONG_PTR)con;
         j->process = (HANDLE)(ULONG_PTR)proc;
-        SysSize(j, cols, rows);
-        if (!job_go(j)) { job_release(j); j = NULL; }
+        console_call(j, CON_HOST_RESIZE, NULL, (ULONG)cols | (ULONG)rows << 16, NULL);
+        if (!job_go(j, cols, rows)) { job_release(j); j = NULL; }
     }
     free(args);
     return j;
@@ -192,8 +197,8 @@ int SysState(const SysJob *j, const char **error)
 
 int SysRead(SysJob *j, char *buf, int cap)
 {
-    ULONG got = 0;
-    return NT_SUCCESS(console_call(j, CON_PSEUDO_OUTPUT, buf, (ULONG)cap, &got)) ? (int)got : 0;
+    int n = ConHostRead(j->host, buf, cap);
+    return n > 0 ? n : 0;
 }
 
 void SysServed(SysJob *j) { SetEvent(j->served); }
@@ -202,11 +207,12 @@ void SysModes(const SysJob *j, NovaConInfo *out)
 {
     memset(out, 0, sizeof(*out));
     console_call(j, CON_HOST_INFO, out, sizeof(*out), NULL);
+    out->cursor = ConHostCursor(j->host);
 }
 
 void SysSize(SysJob *j, int cols, int rows)
 {
-    console_call(j, CON_HOST_RESIZE, NULL, (ULONG)cols | (ULONG)rows << 16, NULL);
+    ConHostResize(j->host, cols, rows, 0);
 }
 
 static NovaConKey press(unsigned vk, unsigned scan, unsigned ch, unsigned ctrl)

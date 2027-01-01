@@ -362,8 +362,8 @@ item ends when a named program or test demonstrates it.
   `linktest` and a restart in the core suite).
 - ~~Interactive MSYS2 `sh` sessions~~ Done, with Neovim: console input
   is waitable and the Terminal runs full-screen programs (Phase 17.2).
-- Win32 console screen buffers: the console keeps each buffer's cells,
-  cursor and text attributes, so `GetConsoleScreenBufferInfo` reports the
+- Win32 console screen buffers: a console's host keeps each buffer's cells,
+  cursor and text attributes (`novacon.dll`), so `GetConsoleScreenBufferInfo` reports the
   cursor, and cell reads and writes, fills, scrolling, colours and
   independent buffers work (`consolecursortest`, x64 and x86); the first
   buffer follows the Terminal's size.  libvterm, the Terminal's own VT

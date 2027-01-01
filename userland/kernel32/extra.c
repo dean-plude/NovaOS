@@ -3152,6 +3152,7 @@ static BOOL console_linear(HANDLE h, ULONG op, COORD at, DWORD count, WORD value
     DWORD actual = 0;
     NTSTATUS s = NtNovaConsole(h, op, payload, bytes, &actual);
     if (NT_SUCCESS(s)) {
+        if (actual > count) actual = count;
         if (reading && actual) memcpy(output, payload + unit, actual * sizeof(WORD));
         if (done) *done = actual;
     } else SetLastError(RtlNtStatusToDosError(s));

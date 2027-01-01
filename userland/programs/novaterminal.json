@@ -3,5 +3,5 @@
   "system": true,
   "sources": ["userland/programs/novaterminal/*.c", "third_party/libvterm/src/*.c"],
   "include": ["third_party/libvterm/include"],
-  "libs": ["novaui"]
+  "libs": ["novaui", "novacon"]
 }

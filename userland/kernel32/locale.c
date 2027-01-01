@@ -33,7 +33,6 @@ size_t strlen(const char *s);
 
 #define K32 __declspec(dllexport)
 #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
-#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
 
 #define LOCALE_NOUSEROVERRIDE_       0x80000000u

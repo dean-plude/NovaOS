@@ -89,7 +89,7 @@ typedef struct Thread {
     bool            balance_boost;  /* raised for starving (sched_tick): back to base after a quantum, or once it waits */
     bool            timed_ready;    /* queued by its wait's deadline and not run since (unblock) */
     bool            no_boost;       /* no wake-up boosts (SetThreadPriorityBoost) */
-    bool            pinned;         /* stays on CPU 0 (never stolen or handed off): sched_create_pinned_thread */
+    bool            pinned;         /* stays on CPU 0 (never stolen or handed off): sched_create_pinned_thread, sched_pin_current */
     uint64_t        ready_tick;     /* when it was last queued (the balance-set boost) */
     /* The Multimedia Class Scheduler (sched_set_mmcss): the real-time
      * priority it runs at (0: not registered), its own base for when it
@@ -237,6 +237,7 @@ Thread *sched_new_thread(const char *name, ThreadEntry entry,
                          void *arg, uint8_t priority, size_t stack_size);
 Thread *sched_create_pinned_thread(const char *name, ThreadEntry entry, void *arg, uint8_t priority,
                                    size_t stack_size);   /* (on CPU 0: scheduler.c) */
+void sched_pin_current(void);           /* the calling thread too, from now on */
 void sched_start_thread(Thread *t);
 
 /* End the current thread (never returns).  Its stack and Thread are
@@ -256,6 +257,10 @@ bool sched_yield_goes_lower(void);
 /* True when a foreground thread (priority above 4) is waiting to run. */
 /* Sleep until the next timer tick (10 ms): for threads waiting on something. */
 void sched_sleep_tick(void);
+/* The tick at which a wait that looks again ten times a second does so next:
+ * all of them at the same one, so that a CPU whose threads all wait stays
+ * idle in between (each on ticks of its own, they filled every tick) */
+uint64_t sched_look_again(void);
 /* Sleep until *flag is set (by a waker that then calls sched_unblock) or
  * the tick count reaches @deadline, whichever comes first. */
 void sched_sleep_until(volatile uint32_t *flag, uint64_t deadline);

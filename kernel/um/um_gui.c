@@ -999,8 +999,9 @@ static UINT64 sys_gui_getmessage(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (um_stopping()) return 0;
         UINT64 now = sched_ticks();
         if (a3 >= 2 && now >= until) return (UINT64)(INT64)-1;
-        UINT64 nap = a3 >= 2 && until - now < 10 ? until - now : 10;
-        waitq_wait_tag(&g_guiq, gen, (UINT32)nap, tid);   /* until a message comes (or 100 ms) */
+        UINT64 nap = sched_look_again() - now;
+        if (a3 >= 2 && until - now < nap) nap = until - now;
+        waitq_wait_tag(&g_guiq, gen, (UINT32)nap, tid);   /* until a message comes (or the next look) */
     }
 }
 

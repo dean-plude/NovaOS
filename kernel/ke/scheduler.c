@@ -189,10 +189,15 @@ static void rq_enqueue_preempted(RunQueue *rq, Thread *t)
 
 /* A thread became runnable (not merely preempted or yielding): let a
  * halted CPU run it — its own, or any idle one, which will steal it */
+static void kick_for(const Thread *t)
+{
+    if (!t->pinned || t->cpu != this_cpu()) smp_kick(t->cpu);      /* (nobody else may take a pinned one) */
+}
+
 static void ready_wake(RunQueue *rq, Thread *t)
 {
     rq_enqueue(rq, t);
-    smp_kick(t->cpu);
+    kick_for(t);
 }
 
 /* The same for a thread woken by a timer (its deadline, or the timer it
@@ -205,7 +210,7 @@ static void ready_wake(RunQueue *rq, Thread *t)
 static void ready_wake_timer(RunQueue *rq, Thread *t)
 {
     rq_enqueue_front(rq, t);
-    smp_kick(t->cpu);
+    kick_for(t);
 }
 
 /* A thread woken from a wait (sched_unblock) that should run before the
@@ -243,8 +248,7 @@ static Thread *rq_dequeue(RunQueue *rq)
  * at again under the lock.) */
 static bool rq_work_for(uint32_t c, uint32_t me)
 {
-    Thread *h = __atomic_load_n(&g_rq[c].head, __ATOMIC_RELAXED);
-    return h && (c == me || !h->pinned || __atomic_load_n(&g_rq[c].count, __ATOMIC_RELAXED) > 1);
+    return c == me ? __atomic_load_n(&g_rq[c].head, __ATOMIC_RELAXED) != NULL : __atomic_load_n(&g_rq[c].top, __ATOMIC_RELAXED) != 0;
 }
 
 /* The first queued thread another CPU may take: not a pinned one (those
@@ -612,7 +616,7 @@ void sched_start_thread(Thread *t)
 }
 
 /* A kernel thread that polls on the tick (the desktop, the network, the
- * mixer, the device polls): kept on CPU 0, whose tick runs anyway (the
+ * device polls): kept on CPU 0, whose tick runs anyway (the
  * global tick), so that it never wakes another CPU each tick and stops
  * that CPU's tickless idle (sched_idle_stop_tick) */
 Thread *sched_create_pinned_thread(const char *name, ThreadEntry entry, void *arg, uint8_t priority,
@@ -1139,8 +1143,7 @@ void sched_tick(void)
     bool preempt = rq->sleepers ? wake_sleepers(rq, &soonest) : false;
     timer_arm(cpu, soonest < g_next_tick[cpu] ? soonest : g_next_tick[cpu]);
     /* Threads wait here while a CPU idles with its tick stopped: wake it to steal one */
-    Thread *waiting = __atomic_load_n(&rq->head, __ATOMIC_RELAXED);
-    if (__atomic_load_n(&g_ticks_stopped, __ATOMIC_RELAXED) && waiting && (!waiting->pinned || rq->count > 1))
+    if (__atomic_load_n(&g_ticks_stopped, __ATOMIC_RELAXED) && __atomic_load_n(&rq->top, __ATOMIC_RELAXED))
         smp_kick(MAX_CPUS);
     if (!current_thread) return;
 
@@ -1190,6 +1193,8 @@ void sched_tick(void)
         perform_switch();
     }
 }
+
+uint64_t sched_look_again(void) { return (tick_count / 10 + 1) * 10; }
 
 /* Timer ticks since boot (100 Hz) */
 uint64_t sched_ticks(void)
@@ -1279,6 +1284,26 @@ void sched_sleep_until_tsc(volatile uint32_t *flag, uint64_t tsc)
     if (tsc < g_armed[cpu]) timer_arm(cpu, tsc);
     else if (g_armed[cpu] <= now) timer_arm(cpu, g_armed[cpu]);
     switch_locked(rq);
+    irq_restore(irq);
+}
+
+/* The calling thread stays on CPU 0 from now on, as one made by
+ * sched_create_pinned_thread does (the mixer's, a program's) */
+void sched_pin_current(void)
+{
+    Thread *t = current_thread;
+    if (t->pinned) return;
+    IrqState irq = irq_save();
+    leave_sleepers(t);
+    t->pinned = true;
+    if (this_cpu()) {
+        RunQueue *rq = &g_rq[0];
+        spin_lock(&rq->lock);
+        __atomic_store_n(&t->cpu, 0, __ATOMIC_RELEASE);
+        ready_wake(rq, t);                          /* (CPU 0 waits until we are off this one: on_cpu) */
+        spin_unlock(&rq->lock);
+        perform_switch();
+    }
     irq_restore(irq);
 }
 

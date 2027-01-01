@@ -51,15 +51,16 @@ static DWORD WINAPI cs_worker(LPVOID arg)
 
 static CRITICAL_SECTION g_lazy;
 static volatile LONG g_lazy_inits;
-static DWORD WINAPI lazy_worker(LPVOID arg)
+static void lazy_lock(void)
 {
     static const CRITICAL_SECTION zeros;
-    for (int i = 0; i < (arg ? 1 : ITER); i++) {
-        if (!memcmp(&g_lazy, &zeros, sizeof(zeros))) { InterlockedIncrement(&g_lazy_inits); InitializeCriticalSection(&g_lazy); }
-        EnterCriticalSection(&g_lazy);
-        g_plain++;
-        LeaveCriticalSection(&g_lazy);
-    }
+    if (!memcmp(&g_lazy, &zeros, sizeof(zeros))) { InterlockedIncrement(&g_lazy_inits); InitializeCriticalSection(&g_lazy); }
+    EnterCriticalSection(&g_lazy);
+}
+static DWORD WINAPI lazy_worker(LPVOID arg)
+{
+    (void)arg;
+    for (int i = 0; i < ITER; i++) { lazy_lock(); g_plain++; LeaveCriticalSection(&g_lazy); }
     return 0;
 }
 
@@ -421,7 +422,8 @@ int main(int argc, char **argv)
     g_plain = 0;
     run("critical section (spin count)", cs_worker, g_threads, NULL);
     if (g_plain == (long)g_threads * ITER) pass++; else { fail++; printf("  counter %ld, expected %ld\n", g_plain, (long)g_threads * ITER); }
-    lazy_worker(&g_lazy);                            /* (once: it is set up here) */
+    lazy_lock();                                     /* (it is set up here, once) */
+    LeaveCriticalSection(&g_lazy);
     g_plain = 0;
     run("critical section (zeroed)", lazy_worker, g_threads, NULL);
     if (g_plain == (long)g_threads * ITER && g_lazy_inits == 1) pass++;

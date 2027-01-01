@@ -1072,23 +1072,33 @@ bool sched_tick_stopped(uint32_t cpu) { return cpu < MAX_CPUS && g_tick_stopped[
  * an IPI (smp_kick; and sched_tick kicks an idle CPU when its own queue
  * has threads waiting, as the idle CPU's tick used to come stealing). */
 static volatile uint32_t g_ticks_stopped;      /* how many CPUs have it stopped */
+#define KEPT_MAX 200                           /* (two seconds or so: then it is said who keeps it) */
 
 void sched_idle_stop_tick(void)
 {
     uint32_t cpu = this_cpu();
     if (!cpu || g_cpu_count < 2 || g_tick_stopped[cpu] || !g_tsc_per_tick) return;
+    static uint32_t kept[MAX_CPUS];        /* idle periods in a row that could not stop it */
+    char who[THREAD_NAME_MAX] = "";
     uint64_t tsc = rdtsc(), at = tsc + 100 * g_tsc_per_tick;
     RunQueue *rq = my_rq();
     if (rq->sleepers) {
         if (!spin_trylock(&rq->lock)) return;
         for (Thread *t = rq->sleepers; t; t = t->sleep_next) {
             if (t->state != THREAD_WAITING) continue;
-            if (t->wake_tsc && t->wake_tsc < at) at = t->wake_tsc;
-            if (t->wake_tick != UINT64_MAX && sched_tick_tsc(t->wake_tick) < at) at = sched_tick_tsc(t->wake_tick);
+            uint64_t due = t->wake_tsc ? t->wake_tsc : UINT64_MAX;
+            if (t->wake_tick != UINT64_MAX && sched_tick_tsc(t->wake_tick) < due) due = sched_tick_tsc(t->wake_tick);
+            if (due >= at) continue;
+            at = due;
+            if (kept[cpu] == KEPT_MAX) ksnprintf(who, sizeof(who), "%s", t->name);
         }
         spin_unlock(&rq->lock);
     }
-    if (at <= g_armed[cpu] || at <= g_next_tick[cpu]) return;   /* (due by the next tick anyway) */
+    if (at <= g_armed[cpu] || at <= g_next_tick[cpu]) {         /* (due by the next tick anyway) */
+        if (kept[cpu]++ == KEPT_MAX) kprintf("[IDLE] CPU %u never stops its tick: thread '%s' wakes on every one\n", cpu, who);
+        return;
+    }
+    kept[cpu] = 0;
     g_tick_stopped[cpu] = true;
     __atomic_fetch_add(&g_ticks_stopped, 1, __ATOMIC_RELAXED);
     timer_arm(cpu, at);
@@ -1194,7 +1204,7 @@ void sched_tick(void)
     }
 }
 
-uint64_t sched_look_again(void) { return (tick_count / 10 + 1) * 10; }
+uint64_t sched_to_look(void) { return 10 - tick_count % 10; }
 
 /* Timer ticks since boot (100 Hz) */
 uint64_t sched_ticks(void)

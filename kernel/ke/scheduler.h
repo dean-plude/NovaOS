@@ -257,10 +257,10 @@ bool sched_yield_goes_lower(void);
 /* True when a foreground thread (priority above 4) is waiting to run. */
 /* Sleep until the next timer tick (10 ms): for threads waiting on something. */
 void sched_sleep_tick(void);
-/* The tick at which a wait that looks again ten times a second does so next:
- * all of them at the same one, so that a CPU whose threads all wait stays
+/* How many ticks a wait that looks again ten times a second sleeps: all of
+ * them look at the same tick, so that a CPU whose threads all wait stays
  * idle in between (each on ticks of its own, they filled every tick) */
-uint64_t sched_look_again(void);
+uint64_t sched_to_look(void);
 /* Sleep until *flag is set (by a waker that then calls sched_unblock) or
  * the tick count reaches @deadline, whichever comes first. */
 void sched_sleep_until(volatile uint32_t *flag, uint64_t deadline);

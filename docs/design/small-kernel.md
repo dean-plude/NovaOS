@@ -315,4 +315,4 @@ Lines under `kernel/`, from
 | Bluetooth headsets' sound, into `audiodg.exe` | 122,423 | 121,534 |
 | Drawing the desktop, as `dwm.exe` | 121,534 | 120,605 |
 | The pointers' shapes, in `user32.dll` | 120,605 | 120,160 |
-| (Waiting threads look again together) | 120,160 | 120,203 |
+| (Waiting threads sleep until there is something) | 120,160 | 120,205 |

@@ -1,39 +1,28 @@
 /*
- * raster.h — inside the GDI: the surface being drawn on, and the pixel
- * helpers raster.c, gdi.c and novaui.dll's share.  Apps include gdi.h.
+ * raster.h — inside novaui.dll's drawing: the surface being drawn on, and
+ * the pixel helpers raster.c, paint.c and text.c share.  Apps use paint.h.
  */
 
 #pragma once
 
-#include "gdi.h"
+#include "../../kernel/gdi/gdi.h"
+#include "paint.h"
 
 #define FX            256     /* fixed-point one: 1/256 device pixel */
 
 /* -----------------------------------------------------------------------
- * Surface state
- *
- * In the kernel the back buffer covers the whole virtual desktop: every
- * monitor's rectangle, laid out around the primary one at (0, 0) (so
- * coordinates left of or above it are negative).  g.buf points at the
- * primary's top left corner inside it; [bx0, bx1) x [by0, by1) are its
- * device bounds.  In novaui.dll it is the client area of the window being
- * painted.
+ * The surface: the client area of the window being painted, or what
+ * UiSurface said.  g.buf points at logical (0, 0), which a picture of
+ * monitors left of or above the primary one has inside it;
+ * [bx0, bx1) x [by0, by1) are its bounds.
  * ----------------------------------------------------------------------- */
 typedef struct {
-    UINT32 *vram;  int vstride;   /* the primary's framebuffer (page being drawn) */
-    UINT32 *base;                 /* back buffer allocation */
-    UINT32 *buf;   int bstride;   /* back buffer at device (0, 0) (== vram if none) */
-    int     bx0, by0, bx1, by1;   /* back buffer bounds, device px */
-    int     dw, dh;               /* the primary's device size */
+    UINT32 *buf;   int bstride;   /* the pixel at device (0, 0), and the pixels in a row */
+    int     bx0, by0, bx1, by1;   /* the surface's bounds, device px */
     int     s;                    /* scale: device px per logical px */
-    int     lw, lh;               /* the primary's logical size */
     int     cx0, cy0, cx1, cy1;   /* clip rectangle, device px, [x0,x1) */
-    int     kx0, ky0, kx1, ky1;   /* what this frame redraws (GdiSetBounds): the clip never leaves it */
-    int     px0, py0, px1, py1;   /* ... the last frame's, for the page off screen */
-    bool    outside;              /* a backdrop wanted pixels outside the bounds */
-    UINT32 *cache;                /* saved copy of the back buffer */
-    bool    cache_valid;
-    bool    direct;               /* no back buffer: drawing goes to vram */
+    int     kx0, ky0, kx1, ky1;   /* what is drawn now (GdiSetBounds): the clip never leaves it */
+    bool    outside;              /* a backdrop wanted pixels outside that */
     bool    bgr, ready;
 } GdiSurface;
 extern GdiSurface g_gdi;
@@ -43,7 +32,7 @@ static inline int imin(int a, int b) { return a < b ? a : b; }
 static inline int imax(int a, int b) { return a > b ? a : b; }
 static inline int iabs(int a)        { return a < 0 ? -a : a; }
 
-/* Logical GdiColor (0x00BBGGRR) → native framebuffer pixel */
+/* Logical GdiColor (0x00BBGGRR) → the surface's pixel */
 static inline UINT32 pixof(GdiColor c)
 {
     UINT32 r = c & 0xFF, gg = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
@@ -63,7 +52,7 @@ static inline UINT32 blend(UINT32 d, UINT32 s, UINT32 a)
     return rb | gg;
 }
 
-/* Blend one device pixel into the back buffer; a = coverage 0..255 */
+/* Blend one device pixel into the surface; a = coverage 0..255 */
 static inline void plot(int x, int y, UINT32 n, int a)
 {
     if (a <= 0 || x < g.cx0 || x >= g.cx1 || y < g.cy0 || y >= g.cy1)

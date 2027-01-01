@@ -5,8 +5,9 @@ prototype, kept unchanged as a design reference in
 [novaos-2030-reference.html](novaos-2030-reference.html). NovaOS does not
 run the prototype: the desktop is drawn natively, by the shell
 (`userland/programs/novashell.c`, with `novashell/desk.c` for the
-workspace) and the kernel's window manager (`kernel/wm/wm.c`), and none of the prototype's remote scripts, fonts,
-images or API calls are loaded.
+workspace) and `dwm.exe` (`userland/programs/dwm.c`: windows' frames and the
+glass), and none of the prototype's remote scripts, fonts, images or API
+calls are loaded.
 
 ## From prototype to native code
 

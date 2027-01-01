@@ -26,6 +26,7 @@
 #include "../ke/waitq.h"
 #include "../wm/desktop.h"
 #include "../wm/shell.h"
+#include "../wm/dwm.h"
 #include "../wm/tablet.h"
 #include "../drivers/gamepad.h"
 #include "../wm/kbdlayout.h"
@@ -34,6 +35,7 @@
 #include "../io/pnp.h"
 #include "../../userland/include/novasetup.h"
 #include "../../userland/include/novasys.h"
+#include "../../userland/include/novadwm.h"
 #include "../../userland/include/novashell.h"
 #include "../drivers/virtio_gpu.h"
 #include "../ke/scheduler.h"
@@ -118,7 +120,6 @@ typedef struct {
     int         maxw, maxh;         /* the largest client area, logical px (pmaxw / scale) */
     int         pmaxw, pmaxh;       /* the bitmap's size in pixels */
     int         lmaxw, lmaxh;       /* the largest monitor's size, logical px (maxw at scale 1) */
-    bool        glass;              /* CTL_GLASS: drawn over frosted glass, by each pixel's opacity */
     int         scale;              /* bitmap pixels per logical pixel: 1, or 2 for a DPI-aware
                                        program's window on a 192 DPI monitor (CTL_SET_SCALE) */
     volatile int cw, ch;            /* client size (logical px) */
@@ -419,10 +420,11 @@ static void embed_release(GuiWin *g, bool host_gone)
  * WM callbacks (desktop thread, DesktopLock held; the queue side takes
  * g_gui_lock itself)
  * ----------------------------------------------------------------------- */
-static void gui_paint(WND *w)
+/* What a program drew, for dwm.exe (dwm.h) */
+int UmWindowPixels(WND *w, GdiRect *part, UINT64 out, int stride, int rows)
 {
     GuiWin *g = w->user;
-    if (!g || !g->proc || g->proc->exited) return;
+    if (!g || !g->proc || g->proc->exited || part->x < 0 || part->y < 0) return 0;
     GdiRect cr = WmClientRect(w);
     int k = g->scale > 1 ? g->scale : 1;
     int sx = g->host ? g->src_x : 0, sy = g->host ? g->src_y : 0;   /* (an embedded window clipped by its parent) */
@@ -430,25 +432,18 @@ static void gui_paint(WND *w)
     int h_px = cr.h < g->ch - sy ? cr.h : g->ch - sy;
     if ((w_px + sx) * k > g->pmaxw) w_px = g->pmaxw / k - sx;
     if ((h_px + sy) * k > g->pmaxh) h_px = g->pmaxh / k - sy;
-    /* Only what the clip lets through (a frame that redraws a part of
-     * the screen): reading the program's pixels is most of the cost */
-    GdiRect c = GdiClipRect();
-    int x0 = c.x - cr.x, x1 = c.x + c.w - cr.x, y0 = c.y - cr.y, y1 = c.y + c.h - cr.y;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > w_px) x1 = w_px;
-    if (y1 > h_px) y1 = h_px;
-    int n = x1 - x0;
-    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];   /* desktop thread only: k bitmap rows */
-    for (int y = y0; y < y1 && n > 0; y++) {
-        bool ok = true;
-        for (int j = 0; j < k && ok; j++)
-            ok = um_read(g->proc, g->bitmap + (((UINT64)(y + sy) * k + j) * g->stride + (UINT64)(sx + x0) * k) * 4,
-                         row + j * n * k, (UINT64)n * k * 4);
-        if (!ok) break;
-        (g->glass ? GdiBlendBGRAScaled : GdiBlitBGRAScaled)(RECT(cr.x + x0, cr.y + y, n, 1), row, n * k, k);
-        DisplayStatAdd(DISPLAY_STAT_PAINTED, (UINT64)n * k * k * 4);
+    if (part->w > w_px - part->x) part->w = w_px - part->x;
+    if (part->h > h_px - part->y) part->h = h_px - part->y;
+    if (part->w <= 0 || part->h <= 0 || stride < part->w * k || rows < part->h * k) return 0;
+    static UINT32 row[GUI_MAX_W * GDI_MAX_SCALE];   /* (the desktop lock's) */
+    size_t n = (size_t)part->w * k;
+    for (int y = 0; y < part->h * k; y++) {
+        UINT64 from = g->bitmap + ((UINT64)((part->y + sy) * k + y) * g->stride + (UINT64)(part->x + sx) * k) * 4;
+        if (!um_read(g->proc, from, row, n * 4) ||
+            !NT_SUCCESS(CopyToUser((void *)(uintptr_t)(out + (UINT64)y * stride * 4), row, n * 4))) return 0;
     }
+    DisplayStatAdd(DISPLAY_STAT_PAINTED, (UINT64)n * part->h * k * 4);
+    return k;
 }
 
 /* The foreground process: the one whose window is active (an owned
@@ -463,7 +458,7 @@ static void gui_paint(WND *w)
 static UmProcess *active_process(void)
 {
     WND *w = WmActiveWindow();
-    if (!w || w->on_paint != gui_paint || !w->user) return NULL;
+    if (!w || !w->user) return NULL;
     UmProcess *p = ((GuiWin *)w->user)->proc, *c = um_console_front(p);
     return c ? c : p;                           /* a console program while its Terminal is active */
 }
@@ -647,10 +642,10 @@ static void plm_thaw(UmProcess *p, const char *why)
 
 /* Every pass of the desktop loop: timers, and what the user did to the
  * window (resized, moved, focused, minimized) */
-static bool gui_tick(WND *w)
+static void gui_tick(WND *w)
 {
     GuiWin *g = w->user;
-    if (!g) return false;
+    if (!g) return;
     UINT64 now = sched_ticks();
     bool any = false;
 
@@ -723,7 +718,6 @@ static bool gui_tick(WND *w)
         }
     spin_unlock_irqrestore(&g_gui_lock, s);
     if (any) gui_wake(g->tid, 0);
-    return false;
 }
 
 /* The close button or Alt+F4: ask the program (it may refuse, or ask the
@@ -806,7 +800,7 @@ static GdiRect frame_for(UINT32 style, GdiRect c)
 }
 
 /* Room for two bitmap pixels per logical pixel (CTL_SET_SCALE 2): a new,
- * larger bitmap (under DesktopLock: gui_paint reads it).  64-bit programs
+ * larger bitmap (under DesktopLock: UmWindowPixels reads it).  64-bit programs
  * keep the address (each window's slot has GUI_BITMAP_STRIDE bytes). */
 static bool gui_grow_bitmap(GuiWin *g)
 {
@@ -912,7 +906,7 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     GuiWin *owner = gc.owner ? win_of_handle(p, gc.owner) : NULL;
     bool activate = !(gc.flags & (GUI_POPUP | GUI_NOACTIVATE | GUI_HIDDEN));
     WND *w = WmCreateWindowEx(title[0] ? title : popup ? "" : "Program", frame, style,
-                              GDI_C(0xF3, 0xF3, 0xF3), GDI_C(0x00, 0x78, 0xD4), gui_paint, g, activate);
+                              GDI_C(0xF3, 0xF3, 0xF3), GDI_C(0x00, 0x78, 0xD4), g, activate);
     if (w) {
         if (!popup) {                       /* its icon: the program's own file */
             const char *path = p->name;
@@ -920,7 +914,6 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             strncpy(w->program, path, sizeof(w->program) - 1);
         }
         w->fixed_size = !(gc.flags & GUI_RESIZABLE);
-        w->paint_lock_free = true;          /* gui_paint: the program's memory, under DesktopLock */
         w->popup = popup;
         w->no_activate = popup || (gc.flags & GUI_NOACTIVATE);
         w->hover = true;                    /* programs track the pointer (hot buttons, menus) */
@@ -928,13 +921,11 @@ static UINT64 sys_gui_create(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         w->owner = owner && owner->wnd ? owner->wnd->id : 0;
         w->on_key = gui_key;
         w->key_releases = true;             /* WM_KEYUP */
-        w->presents = true;                 /* (CTL_PRESENT) */
         w->on_mouse = gui_mouse;
         w->on_touch = popup ? NULL : gui_touch;   /* (menus: the touch works the mouse) */
         w->on_close = gui_close;
         w->on_close_request = gui_close_request;
         w->on_tick = gui_tick;
-        w->tick_lock_free = true;           /* (messages only, no files) */
         if (gc.flags & GUI_HIDDEN) WmShowWindow(w, false);
         w->cursor = p->cursor;
         g->wnd = w;
@@ -2931,6 +2922,7 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)a4, out, sizeof(out))) ? 1 : 0;
     }
     if (a2 == SHELL_CTL) return ShellCtl(a1, a3, a4);
+    if (a2 == DWM_CTL) return DwmCtl(a1, a3, a4);
     if (a2 == CTL_HOTKEY) return hotkey_ctl(p, a1, a3, a4);
     if (a2 == CTL_TRAY) return tray_ctl(p, a1, a3, a4);
     if (a2 == CTL_JUMP) return jump_ctl(p, a3, a4);
@@ -3277,12 +3269,12 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
             if (layer.layer == LAYER_SECURE ? !um_is_system(UM_LOGONUI) : !layer.layer || !um_is_shell()) break;
             if (w->visible && w->look.layer != layer.layer) break;
             WmSetLook(w, &layer);
-            g->glass = layer.layer != LAYER_DESKTOP;     /* (that is all there is behind the windows) */
+            w->glass = layer.layer != LAYER_DESKTOP;     /* (that is all there is behind the windows) */
             rv = 1;
             break;
         case CTL_GLASS:
-            g->glass = w->acrylic = (a3 & 1) != 0;
-            if (g->glass) w->client_bg = (GdiColor)(a3 >> 8 & 0xFFFFFF);
+            w->glass = w->acrylic = (a3 & 1) != 0;
+            if (w->glass) w->client_bg = (GdiColor)(a3 >> 8 & 0xFFFFFF);
             rv = 1;
             break;
         case CTL_SET_FRAME: {

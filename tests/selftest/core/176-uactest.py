@@ -68,6 +68,8 @@ DOC = ('`uactest` (standard users and UAC: the consent prompt on the secure desk
        'kept from writing, reading or ending a high-integrity one; programs that are not elevated refused changes to '
        '`C:\\Windows`, `C:\\Programs` and `HKLM`, which they read, and the elevated one making them)')
 TESTS = [
+    # dwm draws the desktop: the next one has to draw the prompts below
+    Test('dwm killed', 'sudo taskkill /f /im dwm.exe', [r'SUCCESS: .*"dwm\.exe"'], builtin=True),
     # logonui draws the prompts; the desktop starts it again, and the next prompt waits for it
     Test('logonui killed', 'sudo taskkill /f /im logonui.exe', [r'SUCCESS: .*"logonui\.exe"'], builtin=True),
     Test('uactest', 'uactest', [r'uactest: \d+ passed, 0 failed'],
@@ -76,6 +78,6 @@ TESTS = [
                (r'uactest: prompt 2', _answer(('alt', 'n'))),
                (r'uactest: prompt 3', _standard_user),
                (r'uactest: prompt 4', _answer(('alt', 'y')))],
-         boot_expect=[r'\[SHELL\] logonui\.exe ended: starting it again', r'\[UAC\] Wrong administrator name or password', r'\[SEC\] Integrity: uactest\.exe',
+         boot_expect=[r'\[SHELL\] dwm\.exe ended: starting it again', r'\[SHELL\] logonui\.exe ended: starting it again', r'\[UAC\] Wrong administrator name or password', r'\[SEC\] Integrity: uactest\.exe',
                       r'\[SEC\] Registry: uactest\.exe \(not elevated\) may not change machine key']),
 ]

@@ -1,10 +1,10 @@
 /*
  * wm.h — NovaOS Window Manager
  *
- * Owns top-level windows: z-order, focus, Windows 11 style frames with
- * caption buttons, dragging, minimize/maximize/close, and routing of mouse
- * and keyboard input to the focused window.  Applications are callbacks
- * that run on the desktop thread (there are no user-mode GUI apps yet).
+ * Owns top-level windows: z-order, focus, dragging, minimize/maximize/
+ * close, and routing of mouse and keyboard input to the focused window.
+ * The callbacks (um_gui.c's: every window is a program's) run on the
+ * desktop thread.  dwm.exe draws them all (novadwm.h).
  *
  * All coordinates are logical pixels (see gdi.h).
  */
@@ -14,7 +14,7 @@
 #include "../include/types.h"
 #include "../gdi/gdi.h"
 #include "input.h"
-#include "../../userland/include/novalayer.h"
+#include "../../userland/include/novadwm.h"
 
 #define WM_MAX_WINDOWS   64
 #define WM_TITLE_MAX     64
@@ -42,14 +42,12 @@ typedef struct {
 #define WM_TOUCH_PRIMARY  8    /* the first contact while none was down */
 
 struct WND;
-typedef void (*WndPaintFn)(struct WND *w);
 typedef void (*WndKeyFn)(struct WND *w, const KeyEvent *k);
 typedef void (*WndMouseFn)(struct WND *w, WmMouseMsg msg, int x, int y);
 typedef void (*WndCloseFn)(struct WND *w);
 typedef void (*WndTouchFn)(struct WND *w, const WmTouch *t, int n);
-/* Called every pass of the desktop loop; return true to request a redraw
- * (used for work that completes asynchronously, e.g. network requests). */
-typedef bool (*WndTickFn)(struct WND *w);
+/* Called every pass of the desktop loop */
+typedef void (*WndTickFn)(struct WND *w);
 
 typedef struct WND {
     int        id;
@@ -66,7 +64,8 @@ typedef struct WND {
                               * at @scale (kmalloc'd); it shows until the next one is there */
     UINT32     style;
     GdiColor   client_bg;
-    bool       acrylic;      /* native app opts into Aurora backdrop rendering */
+    bool       glass;        /* its pixels have an opacity of their own */
+    bool       acrylic;      /* ... and in the Aurora theme what is behind it shows blurred */
     NovaLayer  look;         /* a window of the desktop's own programs, not among the others
                               * (look.layer): what is drawn behind its pixels */
     GdiColor   accent;       /* colour of the small app mark in the title */
@@ -111,14 +110,8 @@ typedef struct WND {
     int        owner;        /* id of the window this one belongs to (0: none);
                               * it stays above its owner */
 
-    WndPaintFn on_paint;     /* draw the client area (clip is set) */
-    bool       paint_lock_free; /* on_paint needs only the desktop lock (else it
-                              * runs under the big kernel lock: smp.h, and the
-                              * file-system lock) */
     WndKeyFn   on_key;       /* key pressed while focused */
     bool       key_releases; /* on_key also gets releases (pressed = false) */
-    bool       presents;     /* a program's: it redraws itself and says where
-                              * (WmInvalidateRect), so its input needs no frame */
     WndMouseFn on_mouse;     /* mouse in / captured by the client area */
     WndTouchFn on_touch;     /* touch contacts that went down in the client area (else
                               * the first contact works the mouse there) */
@@ -126,8 +119,6 @@ typedef struct WND {
     WndCloseFn on_close_request; /* if set, the close button and Alt+F4 call this
                               * instead of closing (the owner decides) */
     WndTickFn  on_tick;      /* optional periodic work */
-    bool       tick_lock_free; /* on_tick takes the file-system lock itself
-                              * if it needs it (else WmTick holds it) */
     const GdiCursorShape *cursor; /* the pointer over the client area (a program's
                               * SetCursor), or NULL: the arrow.  Set under the
                               * desktop lock, then WmCursorShapeChanged() */
@@ -146,7 +137,7 @@ void WmInitialize(void);
 /* The same, optionally without taking the focus (popups) */
 WND *WmCreateWindowEx(const char *title, GdiRect frame, UINT32 style,
                       GdiColor client_bg, GdiColor accent,
-                      WndPaintFn on_paint, void *user, bool activate);
+                      void *user, bool activate);
 /* Move/resize by the outer frame (a program asking) */
 void WmSetFrame(WND *w, GdiRect frame);
 /* Every mouse event goes to @w's on_mouse until released (NULL) */
@@ -278,8 +269,13 @@ void WmInvalidateRect(GdiRect r);       /* only that part (logical) changed */
 void WmInvalidateBackground(void);
 bool WmNeedsRedraw(void);
 
-/* Render one full frame into the back buffer and present it. */
-void WmComposite(void);
+/* For dwm.c, with the desktop lock.  All that the next frame shows, and
+ * what of it changed since the last one that WmScene told of */
+void WmScene(NovaDwmScene *o);
+/* Shows @part (NULL: all) of the frame at user address @px (GdiShow) with
+ * the pointer over it; false: that is no memory of the caller's.  @twice:
+ * drawing a part did not do, so all of it was drawn */
+bool WmShowFrame(const GdiRect *part, UINT64 px, bool twice);
 
 /* -----------------------------------------------------------------------
  * Software mouse cursor (drawn directly to the screen with save-under, so

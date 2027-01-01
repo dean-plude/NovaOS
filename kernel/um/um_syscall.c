@@ -2689,7 +2689,8 @@ static UINT64 sys_nova_firmware_table(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4
 static UINT64 sys_terminate_process(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     UmProcess *p = UmCurrent();
-    if (a1 != 0 && a1 != UINT64_C(0xFFFFFFFFFFFFFFFF)) {
+    if (!a1) { um_end_other_threads((UINT32)a2); return ST_SUCCESS; }
+    if (a1 != UINT64_C(0xFFFFFFFFFFFFFFFF)) {
         UmObject *o = um_handle_object(p, a1, UO_PROCESS);
         if (!o && (o = um_handle_object_limited(p, a1, UO_PROCESS))) {   /* (no PROCESS_TERMINATE: a higher level's) */
             um_ob_unref(o);

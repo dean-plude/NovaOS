@@ -83,18 +83,19 @@ fail and the rest run), ACPI test tables compiled from `tests/acpi/` with
   they are, and a second process finds them at the same addresses),
   `smap` (the kernel turned SMEP and SMAP on, and a program's system
   calls still copy its memory in and out), `filetest`, `linktest`,
-  `pipetest`, `proctest`, `dlltest` (DllMain, static TLS, and a DllMain
-  returning FALSE stopping the program with 0xC0000142, module file
-  names past the 64th module, exports by ordinal alone, image lists in
-  streams, the shell's desktop folder and the system's delay-load
-  helper, 64- and 32-bit), `sectest`, `acltest` (64- and 32-bit),
-  `consolecursortest` (classic console screen buffers: cursor, cell I/O,
-  fills, scrolling, attributes and independent buffers; 64- and 32-bit),
-  `ptyscreentest` (a full-screen program drawn in a console window and
-  through a pseudo console gives the same cells), `conptytest` (a
-  terminal host types into, resizes and exits an interactive `cmd.exe`
-  through `CreatePseudoConsole`), `kbhittest` (`_kbhit` counts only a
-  key pressed with a character, as Windows' CRT: a key release or Shift
+  `pipetest`, `proctest`, `dlltest` (DllMain, static TLS, a program's
+  other threads ended before its DLLs clean up, and a DllMain returning
+  FALSE stopping the program with 0xC0000142, module file names past the
+  64th module, exports by ordinal alone, image lists in streams, the
+  shell's desktop folder and the system's delay-load helper, 64- and
+  32-bit), `sectest`, `acltest` (64- and 32-bit), `consolecursortest`
+  (classic console screen buffers: cursor, cell I/O, fills, scrolling,
+  attributes and independent buffers; 64- and 32-bit), `ptyscreentest`
+  (a full-screen program drawn in a console window and through a pseudo
+  console gives the same cells), `conptytest` (a terminal host types
+  into, resizes and exits an interactive `cmd.exe` through
+  `CreatePseudoConsole`), `kbhittest` (`_kbhit` counts only a key
+  pressed with a character, as Windows' CRT: a key release or Shift
   alone waiting in the console's input does not, and `_getch` reads past
   them; 64- and 32-bit), `reg export` and `reg import` (.reg files in
   regedit's UTF-16 format; findstr reads them), a variable `reg add`

@@ -2,7 +2,7 @@
  * text.c — text in the desktop's own faces (paint.h): the glyphs of
  * font_inter.c, blended onto the surface that raster.c draws on
  */
-#include "../../kernel/gdi/raster.h"
+#include "raster.h"
 #include "../../kernel/lib/string.h"
 #include "../../kernel/mm/vmm.h"
 #include "paint.h"

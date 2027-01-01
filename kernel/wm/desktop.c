@@ -12,6 +12,7 @@
 #include "../um/um.h"
 #include "desktop.h"
 #include "logon.h"
+#include "dwm.h"
 #include "shell.h"
 #include "../hal/display.h"
 #include "../fs/ramfs.h"
@@ -86,7 +87,7 @@ static void power_leave(int what)
 static void leave_poll(void)
 {
     UINT64 now = sched_ticks();
-    if (!g_leaving.shown && LogonLeaveShown()) g_leaving.shown = now;    /* (this pass of the loop draws it) */
+    if (!g_leaving.shown && LogonLeaveShown() && !WmNeedsRedraw()) g_leaving.shown = now;    /* (and dwm.exe drew it) */
     if (now < g_leaving.until && !(g_leaving.shown && now - g_leaving.shown >= 5)) return;
     if (g_leaving.stayed) halt();
     power_now(g_leaving.what);
@@ -688,6 +689,7 @@ void DesktopRun(void *arg)
     if (!g_ready) return;
     g_desktop_kt = sched_current();
 
+    start_system(UM_DWM, "dwm", "dwm");         /* (it draws everything else: dwm.c) */
     start_system(UM_LOGONUI, "logonui", "logonui");
     start_system(UM_LSASS, "lsass", "lsass");
     /* The sign-in screen when an account must be chosen or its password
@@ -697,7 +699,6 @@ void DesktopRun(void *arg)
     bool live = SetupIsLive(), services = false;
     if (!live) LogonStart();
     VirtioInputInit();                          /* touch screens (polled here) */
-    WmComposite();
     WmCursorShow(GdiScreenW() / 2, GdiScreenH() / 2);
 
     bool   prev_left = false, prev_right = false, prev_mid = false;
@@ -720,6 +721,10 @@ void DesktopRun(void *arg)
             services = true;
             signed_in = !live;
             start_system(UM_SERVICES, "services", !first ? "services /watch" : live ? "services /live" : "services /autostart");
+        }
+        if (UmSystemEnded(UM_DWM)) {
+            kprintf("[SHELL] dwm.exe ended: starting it again\n");
+            start_system(UM_DWM, "dwm", "dwm");
         }
         if (UmSystemEnded(UM_LSASS)) {
             kprintf("[SHELL] lsass.exe ended: starting it again\n");
@@ -848,18 +853,7 @@ void DesktopRun(void *arg)
         UmUpdateForeground();                   /* (the active window's process) */
         KbdCurrent();                           /* follow a program's change to the keyboard layout */
 
-        if (WmNeedsRedraw()) {
-            /* Drawing needs only the desktop lock (built-in apps' painters
-             * take the big one back, see WND.paint_lock_free): the other
-             * CPUs keep entering the kernel meanwhile.  What draws from
-             * files (icons, the desktop's files, Start, most built-in
-             * apps' painters) takes the file-system lock itself, only for
-             * that: a whole redraw takes 50-100 ms in QEMU without KVM,
-             * which file services would otherwise wait out */
-            bkl_release();
-            WmComposite();              /* redraws the pointer too */
-            bkl_acquire();
-        }
+        DwmPoll();                              /* (dwm.exe draws what changed) */
         DesktopUnlockAlone();
         /* Sleep until the next tick (10 ms: input is collected at the
          * tick) instead of spinning.  Sleeping in the scheduler, not

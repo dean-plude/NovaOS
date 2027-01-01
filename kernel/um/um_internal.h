@@ -8,7 +8,7 @@
 #include "../ke/scheduler.h"
 #include "../ke/syscall.h"
 
-#define UM_MAX_PROCS     32
+#define UM_MAX_PROCS     48
 #define UM_MAX_HANDLES   16384    /* (Windows allows millions; a browser's main process can pass 4,096) */
 #define UM_HANDLES_MANY  4096     /* held at once: the log says by kind what they are (um_syscall.c) */
 #define UM_MAX_REGIONS   8192     /* (runtimes such as CoreCLR reserve thousands of ranges) */

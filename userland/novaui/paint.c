@@ -3,7 +3,7 @@
  * curves and unscaled pictures, on the surface that raster.c
  * draws on
  */
-#include "../../kernel/gdi/raster.h"
+#include "raster.h"
 #include "paint.h"
 
 static void dev_fill(int y, int x0, int x1, UINT32 n)

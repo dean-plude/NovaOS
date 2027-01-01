@@ -773,6 +773,9 @@ static const char *ascii_fit(UINT16 c)
     case 0x2022: case 0x00B7: return "*";
     case 0x2026: return "...";
     case 0x2212: return "-";
+    case 0x00D7: return "x";                            /* multiplication sign: "3,871x2,579" */
+    case 0x00A6: case 0x01C0: case 0x2223: case 0x2502: case 0x2503:
+    case 0xFE31: case 0xFE32: case 0xFF5C: return "|";  /* vertical bars and lines (ImageGlass's separator) */
     }
     return "?";
 }

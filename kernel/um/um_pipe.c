@@ -32,6 +32,7 @@
 #include "um_internal.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
+#include "../ke/smp.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 
@@ -769,7 +770,13 @@ static UINT32 listen(PipeEnd *e, UINT64 event, UINT64 iosb)
             if (!io_new(e, IO_LISTEN, 0, 0, iosb, ev)) st = ST_NO_MEMORY;
         um_unlock(&g_pl);
         bool stop = st == ST_PENDING && !e->async && !e->nowait && um_stopping();
-        if (wait && st == ST_PENDING && !e->async && !stop) um_wait_one(wait, 10000000);   /* (a second at most: it looks again) */
+        if (wait && st == ST_PENDING && !e->async && !stop) {
+            /* (NtFsControlFile holds the big lock, which a client's
+             * NtCreateFile of a pipe wants: not while asleep) */
+            UINT32 depth = bkl_drop();
+            um_wait_one(wait, 10000000);                    /* (a second at most: it looks again) */
+            bkl_restore(depth);
+        }
         um_ob_unref(wait);
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_PIPE_LISTENING; break; }

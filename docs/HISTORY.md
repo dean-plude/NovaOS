@@ -20965,6 +20965,42 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   discoverable there) is a small window of Settings' now, which the tray's
   network icon starts.
 
+## Formatting is done by the program that asks for it
+
+- `fmifs.dll`'s `FormatEx`, which Disk Management uses, writes the new NTFS
+  or FAT32 file system itself. The kernel did that before; now it takes the
+  drive away, lets that program write the volume, and mounts it again with
+  its letter. The code is the kernel's, moved.
+- The rest of the PC goes on meanwhile. The desktop used to stand still
+  until a format was done.
+- Only the program that took a volume writes it, and only inside it.
+  NovaOS's own volumes can't be taken. What the old files left on the disk
+  is for administrators to read; formatting needs none of it.
+- If the program ends half way, the volume goes back to the system, to be
+  formatted again.
+- `tests/host/format_volume.c` formats a volume inside a disk full of old
+  data: nothing old is read, nothing outside it changes, and
+  `scripts/ntfs-check.py` finds nothing wrong.
+
+## The installer writes disks from a program of its own
+
+- Installing NovaOS (partitions, formatting, shrinking Windows, copying
+  the system, the firmware's boot entry) was done by the kernel for Setup's
+  window. `setuphost.exe` does it now, for the window and for `install` in
+  the Terminal. It goes on if the window is closed, as before.
+- It writes the disk through `\\.\PhysicalDriveN`. An administrator's
+  program can read any disk's sectors that way, and write a disk once it
+  has taken it from the system, which unmounts that disk's drives
+  meanwhile. Drive C:'s own volume can't be written while it is in use, and
+  an ordinary program can do neither.
+- If `setuphost.exe` ends half way, the disk goes back to the system and
+  Setup says that the installation failed.
+- `NtQuerySystemEnvironmentValueEx` and `NtSetSystemEnvironmentValueEx`
+  read and write the firmware's variables, for administrators.
+- `tests/host/setup_install.c` runs the engine on disks in memory: each way
+  to install, and a disk that fails part way, after which Windows'
+  partitions and files must be whole.
+
 ## The sign-in screen and the administrator prompt are a program
 
 - The sign-in and lock screen and User Account Control's prompt were drawn
@@ -21369,6 +21405,23 @@ The kernel's line for a fail fast now says "fail fast" instead of "fail fast
 (a security check)". The longer wording cut off the last digit of the
 offset after a long DLL name: ImageGlass's "+0x24c63" was really
 "+0x24c639", Magick.NET's copy of abort().
+
+## A lock in use never looks like one that isn't set up
+
+FFmpeg stopped in the middle of an encode in one of some thirty app test
+runs, and HandBrake had done the same twice. Both encode with x264, which
+compares a critical section with zeros before each lock and sets it up if
+they match. On Windows a critical section that is set up has -1 in its
+`DebugInfo`, so it never matches. NovaOS left `DebugInfo` at zero, and a
+section that no thread had waited for yet was then all zeros for a moment
+each time it was entered or left. A thread that looked right then set the
+section up again under the one using it, and whoever waited for it slept
+for good.
+
+`RtlInitializeCriticalSection` now puts -1 there and
+`RtlDeleteCriticalSection` takes it out. A host test looks at a section at
+each step of entering and leaving it, and failed before. `smpstress`
+locks the way x264 does from every thread at once.
 
 <!-- END generated:history -->
 

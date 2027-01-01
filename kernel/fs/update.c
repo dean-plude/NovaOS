@@ -10,6 +10,7 @@
 #include "update.h"
 #include "fat.h"
 #include "persist.h"
+#include "volumes.h"
 #include "setup.h"
 #include "recovery.h"
 #include "../mm/vmm.h"
@@ -68,7 +69,7 @@ static FatVol *open_esp(UINT32 *nova_dir)
             if ((pass == 0) != (d == pref)) continue;
             FatVol *v[8];
             bool blank;
-            int n = PersistFindVolumes(d, v, 8, &blank), found = -1;
+            int n = DiskFatVolumes(d, v, 8, &blank), found = -1;
             for (int k = 0; k < n; k++) {
                 if (found < 0 && (has_file(v[k], NOVA_DIR "\\" F_KERNEL) || has_file(v[k], NOVA_DIR "\\" F_TRYING) ||
                                   has_file(v[k], NOVA_DIR "\\" F_NEW))) {

@@ -118,7 +118,7 @@ The renames use `FatRename` (`kernel/fs/fat.c`), which writes the new
 directory entry before it erases the old one, so a crash in between leaves
 both names, never neither.
 
-**ESP size.** The current installer (`kernel/fs/setup.c`) sizes the ESP
+**ESP size.** The current installer (`userland/programs/setuphost/`) sizes the ESP
 for two copies of the kernel and boot loader it installs plus 32 MiB,
 rounded up to 32 MiB, and never less than 128 MiB. NovaOS 0.1.0's installer
 made a fixed 128 MiB ESP. An update much larger than the installed kernel

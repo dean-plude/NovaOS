@@ -7,21 +7,20 @@
  *
  * onto DISK, erasing it; with /beside in its free space next to the systems
  * already there (/shrink: after shrinking Windows' volume to make that
- * space), or with /reinstall over NovaOS, keeping drive C:.  The kernel does
- * the work (kernel/fs/setupapi.h), and goes on if this ends.
+ * space), or with /reinstall over NovaOS, keeping drive C:.  setuphost.exe
+ * does the work (novasetup.h), and goes on if this ends.
  */
 #include <stdio.h>
 #include <string.h>
-#include "../../../kernel/fs/setupapi.h"
+#include <novasetup.h>
 #include "install.h"
 
-__declspec(dllimport) UINT64 NtNovaGuiCtl(UINT64 hwnd, UINT64 op, UINT64 arg, void *p);
 __declspec(dllimport) void Sleep(unsigned long ms);
 __declspec(dllimport) int _stricmp(const char *a, const char *b);
 
 static SetupDisk g_disk[SETUP_MAX_DISKS];
 
-static unsigned mib(UINT64 sectors) { return (unsigned)(sectors >> 11); }
+static unsigned mib(unsigned long long sectors) { return (unsigned)(sectors >> 11); }
 
 static void list(int n, const SetupInfo *info)
 {
@@ -79,12 +78,18 @@ int NovaInstall(int argc, char **argv)
 {
     static SetupInfo info;
     static SetupStatus st;
-    static SetupRequest q;
-    if (!NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_INFO, &info)) {
-        puts("The requested operation requires elevation: run it with sudo.");
+    static SetupQuestion q;
+    static SetupAnswer a;
+    q.what = SETUP_ASK_INFO;
+    if (!SetupAsk(&q, &a)) {
+        puts(a.ok < 0 ? "The requested operation requires elevation: run it with sudo." : a.status.error);
         return 1;
     }
-    int n = (int)NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_DISKS, g_disk);
+    info = a.info;
+    q.what = SETUP_ASK_DISKS;
+    if (!SetupAsk(&q, &a)) { puts(a.status.error); return 1; }
+    int n = a.ok;
+    memcpy(g_disk, a.disk, sizeof(g_disk));
     if (argc < 2) { list(n, &info); return 0; }
     bool fat = false;                           /* (/fat: refused, drive C: is NTFS now) */
     q.how = SETUP_ERASE;
@@ -101,9 +106,9 @@ int NovaInstall(int argc, char **argv)
     const char *why = refused(d, q.how, fat);
     if (why) { puts(why); return 1; }
     q.disk = *d;
-    if (!NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_START, &q)) {
-        NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_STATUS, &st);
-        puts(st.error[0] ? st.error : "The installer is already running.");
+    q.what = SETUP_ASK_START;
+    if (!SetupAsk(&q, &a) || !a.ok) {
+        puts(a.status.error[0] ? a.status.error : "The installer is already running.");
         return 1;
     }
     printf(q.how == SETUP_REINSTALL ? "Reinstalling NovaOS on %s (drive C: and your files are kept)...\n"
@@ -112,7 +117,9 @@ int NovaInstall(int argc, char **argv)
          : "Installing NovaOS on %s (everything on it is erased)...\n", d->name);
     char shown[sizeof(st.step)] = "";
     for (;;) {
-        if (!NtNovaGuiCtl(0, SETUP_CTL, SETUP_CTL_STATUS, &st)) { puts("The installation cannot be followed."); return 1; }
+        q.what = SETUP_ASK_STATUS;
+        if (!SetupAsk(&q, &a)) { puts("The installation cannot be followed."); return 1; }
+        st = a.status;
         if (st.state != SETUP_RUNNING) break;
         if (st.step[0] && strcmp(st.step, shown)) {
             memcpy(shown, st.step, sizeof(shown));

@@ -262,6 +262,9 @@
 #define SYSCALL_NtUnloadDriver                    0x01C0
 #define SYSCALL_NtTestAlert                       0x01BA
 #define SYSCALL_NtRaiseHardError                  0x0161
+/* The firmware's variables (um_services.c) */
+#define SYSCALL_NtQuerySystemEnvironmentValueEx   0x015A
+#define SYSCALL_NtSetSystemEnvironmentValueEx     0x01A3
 /* NovaOS GUI (user32/gdi32's kernel half) */
 #define SYSCALL_NtNovaGuiCreate                   0x0220
 #define SYSCALL_NtNovaGuiGetMessage               0x0221

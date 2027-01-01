@@ -10,7 +10,8 @@
  * of (transactions, job objects), byte-range locks, quotas, extended
  * attributes, memory locking, device I/O controls, NtSignalAndWait and
  * NtTestAlert.  NtRaiseHardError reports the error (a program's own error
- * box, STATUS_SERVICE_NOTIFICATION) on the serial log.
+ * box, STATUS_SERVICE_NOTIFICATION) on the serial log.  The firmware's
+ * variables (NtQuery- and NtSetSystemEnvironmentValueEx) are here too.
  *
  * 32-bit programs keep ntdll's C versions (ntdll_rtl.c).
  */
@@ -19,6 +20,7 @@
 #include "../ke/printf.h"
 #include "../ke/kpcr.h"
 #include "../ke/idle.h"
+#include "../hal/efi.h"
 #include "../hal/firmware.h"
 #include "../mm/vmm.h"
 #include "../mm/pmm.h"
@@ -457,8 +459,8 @@ static UINT64 sys_is_process_in_job(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 }
 
 /* -----------------------------------------------------------------------
- * Files: every write reaches the disk anyway, so only a pipe has
- * something to wait for in a flush; byte-range locks always
+ * Files: every write reaches the disk anyway, so only a pipe and a disk
+ * written by its sectors have something to wait for in a flush; byte-range locks always
  * succeed (no one else holds one); no quotas, no volume labels to set,
  * no extended attributes, and no driver that answers device I/O controls
  * (pipes and the file system use NtFsControlFile)
@@ -468,8 +470,10 @@ static UINT64 sys_flush_buffers(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 {
     (void)a3; (void)a4;
     UmObject *pipe = um_handle_object(UmCurrent(), a1, UO_PIPE);
-    UINT32 st = pipe ? um_pipe_flush(pipe) : ST_SUCCESS;
+    UmObject *disk = pipe ? NULL : um_handle_object(UmCurrent(), a1, UO_DISK);
+    UINT32 st = pipe ? um_pipe_flush(pipe) : disk ? um_disk_flush(disk) : ST_SUCCESS;
     if (pipe) um_ob_unref(pipe);
+    if (disk) um_ob_unref(disk);
     return io_done(a2, st);
 }
 
@@ -647,6 +651,72 @@ static UINT64 sys_raise_hard_error(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     return put(um_stack_arg(6), &response, 4) ? ST_SUCCESS : ST_ACCESS_VIOLATION;
 }
 
+/* -----------------------------------------------------------------------
+ * The firmware's variables (hal/efi.h), for administrators, as
+ * SeSystemEnvironmentPrivilege is on Windows
+ * ----------------------------------------------------------------------- */
+#define ST_NOT_IMPLEMENTED        0xC0000002u
+#define ST_BUFFER_TOO_SMALL       0xC0000023u
+#define ST_VARIABLE_NOT_FOUND     0xC0000100u
+#define ST_UNSUCCESSFUL           0xC0000001u
+#define EFI_NAME_MAX  128
+#define EFI_VALUE_MAX 65536u
+
+/* The variable's name (a UNICODE_STRING) and vendor GUID, and whether it may be asked for */
+static UINT32 efi_args(UINT64 name, UINT64 vendor, UINT16 out[EFI_NAME_MAX], UINT8 guid[16])
+{
+    struct { UINT16 len, max; UINT32 pad; UINT64 text; } us;
+    if (!um_caller_is_admin()) return ST_PRIVILEGE_NOT_HELD;
+    if (!EfiRuntimeAvailable()) return ST_NOT_IMPLEMENTED;
+    if (!NT_SUCCESS(CopyFromUser(&us, (const void *)(uintptr_t)name, sizeof(us))) ||
+        !NT_SUCCESS(CopyFromUser(guid, (const void *)(uintptr_t)vendor, 16))) return ST_ACCESS_VIOLATION;
+    if (!us.len || us.len % 2 || us.len / 2 >= EFI_NAME_MAX) return ST_INVALID_PARAMETER;
+    memset(out, 0, EFI_NAME_MAX * 2);
+    return NT_SUCCESS(CopyFromUser(out, (const void *)(uintptr_t)us.text, us.len)) ? ST_SUCCESS : ST_ACCESS_VIOLATION;
+}
+
+static UINT32 efi_status(UINT64 st)
+{
+    return st == EFI_OK ? ST_SUCCESS : st == EFI_NOT_FOUND_ERR ? ST_VARIABLE_NOT_FOUND :
+           st == EFI_BUFFER_SMALL ? ST_BUFFER_TOO_SMALL : st == EFI_UNSUPPORTED_ERR ? ST_NOT_IMPLEMENTED : ST_UNSUCCESSFUL;
+}
+
+/* NtQuerySystemEnvironmentValueEx(PUNICODE_STRING, LPGUID, PVOID Value, PULONG Length, PULONG Attributes) */
+static UINT64 sys_query_environment_value(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+{
+    UINT16 name[EFI_NAME_MAX];
+    UINT8 guid[16];
+    UINT32 cap, attrs = 0, st = efi_args(a1, a2, name, guid);
+    if (st) return st;
+    if (!NT_SUCCESS(CopyFromUser(&cap, (const void *)(uintptr_t)a4, 4))) return ST_ACCESS_VIOLATION;
+    if (cap > EFI_VALUE_MAX) cap = EFI_VALUE_MAX;
+    void *b = kmalloc(cap ? cap : 1);
+    if (!b) return ST_INSUFFICIENT_RESOURCES;
+    UINT64 n = cap;
+    st = efi_status(EfiGetVariable(name, guid, &attrs, &n, b));
+    UINT32 len = (UINT32)n;
+    bool ok = (st != ST_SUCCESS || NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, b, len))) &&
+              ((st != ST_SUCCESS && st != ST_BUFFER_TOO_SMALL) || put(a4, &len, 4)) && put(um_stack_arg(5), &attrs, 4);
+    kfree(b);
+    return ok ? st : ST_ACCESS_VIOLATION;
+}
+
+/* NtSetSystemEnvironmentValueEx(PUNICODE_STRING, LPGUID, PVOID Value, ULONG Length, ULONG Attributes) */
+static UINT64 sys_set_environment_value(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
+{
+    UINT16 name[EFI_NAME_MAX];
+    UINT8 guid[16];
+    UINT32 len = (UINT32)a4, st = efi_args(a1, a2, name, guid);
+    if (st) return st;
+    if (len > EFI_VALUE_MAX) return ST_INVALID_PARAMETER;
+    void *b = kmalloc(len ? len : 1);
+    if (!b) return ST_INSUFFICIENT_RESOURCES;
+    st = len && !NT_SUCCESS(CopyFromUser(b, (const void *)(uintptr_t)a3, len)) ? ST_ACCESS_VIOLATION
+       : efi_status(EfiSetVariable(name, guid, (UINT32)um_stack_arg(5), len, b));
+    kfree(b);
+    return st;
+}
+
 void um_services_init(void)
 {
     static const struct { UINT32 num; SYSCALL_HANDLER h; bool lock_free; } svc[] = {
@@ -681,6 +751,8 @@ void um_services_init(void)
         { SYSCALL_NtSignalAndWaitForSingleObject, sys_signal_and_wait, true },
         { SYSCALL_NtTestAlert,                   sys_test_alert, true },
         { SYSCALL_NtRaiseHardError,              sys_raise_hard_error, false },
+        { SYSCALL_NtQuerySystemEnvironmentValueEx, sys_query_environment_value, false },
+        { SYSCALL_NtSetSystemEnvironmentValueEx, sys_set_environment_value, false },
     };
     for (unsigned i = 0; i < sizeof(svc) / sizeof(svc[0]); i++) {
         um_install(svc[i].num, svc[i].h);

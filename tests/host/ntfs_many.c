@@ -14,7 +14,7 @@
  * there and pass scripts/ntfs-check.py.
  *
  *   ntfs_many CHECKER OUT [IMAGE]   OUT: the disk saved for the check */
-#include "../../kernel/fs/ntfs.c"
+#include "../../userland/fmifs/ntfs_format.c"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>

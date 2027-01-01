@@ -40,6 +40,8 @@
 #include <string.h>
 #include <wchar.h>
 
+__declspec(dllimport) BOOL WINAPI IsUserAnAdmin(void);      /* (shlobj_core.h) */
+
 #define ID_LIST        100
 #define ID_MAP         101
 #define IDM_EXIT       200
@@ -1049,6 +1051,57 @@ static int blank_disk(void)
     return -1;
 }
 
+/* The sectors of the blank disk @number: an administrator's to read, and
+ * nobody's to write before the disk was taken (as Setup does) */
+static void test_sectors(DWORD number)
+{
+    static BYTE b[512];
+    WCHAR path[32];
+    DWORD got = 0;
+    OVERLAPPED at = { 0 };                                   /* (the first sector) */
+    _snwprintf(path, 32, L"\\\\.\\PhysicalDrive%lu", number);
+    HANDLE h = open_dev(path, GENERIC_READ | GENERIC_WRITE);
+    CHECK("the blank disk opens for writing", h != INVALID_HANDLE_VALUE);
+    if (h == INVALID_HANDLE_VALUE) return;
+    BOOL admin = IsUserAnAdmin(), ok = ReadFile(h, b, sizeof(b), &got, &at);
+    CHECK("only an administrator reads a disk's sectors", admin ? ok && got == sizeof(b) : !ok && GetLastError() == ERROR_ACCESS_DENIED);
+    ok = WriteFile(h, b, sizeof(b), &got, &at);
+    CHECK("a disk in use by the system takes no sectors", !ok && GetLastError() == ERROR_ACCESS_DENIED);
+    CloseHandle(h);
+}
+
+/* The volume @name, mounted as a drive: its sectors are nobody's until it
+ * is taken (as fmifs.dll's FormatEx does), its drive goes meanwhile, only an
+ * administrator reads them, none past its end are written, and given back
+ * unchanged it is the same drive again */
+static void test_taken(const WCHAR *name, WCHAR letter)
+{
+    static BYTE b[512];
+    WCHAR dev[64], root[4] = { letter, L':', L'\\', 0 };
+    DWORD got = 0, yes = 1, no = 0;
+    NOVA_VOLUME_INFO v = { 0 };
+    OVERLAPPED at = { 0 };
+    lstrcpynW(dev, name, 64);
+    dev[lstrlenW(dev) - 1] = 0;
+    HANDLE h = open_dev(dev, GENERIC_READ | GENERIC_WRITE), h2 = open_dev(dev, GENERIC_READ | GENERIC_WRITE);
+    CHECK("the volume opens for writing", h != INVALID_HANDLE_VALUE && h2 != INVALID_HANDLE_VALUE);
+    CHECK("a mounted volume takes no sectors", !WriteFile(h, b, sizeof(b), &got, &at));
+    CHECK("the volume is taken", DeviceIoControl(h, IOCTL_NOVA_VOLUME_TAKE, &yes, sizeof(yes), NULL, 0, &got, NULL));
+    CHECK("its drive is gone meanwhile", GetDriveTypeW(root) == DRIVE_NO_ROOT_DIR);
+    CHECK("nobody else takes it", !DeviceIoControl(h2, IOCTL_NOVA_VOLUME_TAKE, &yes, sizeof(yes), NULL, 0, &got, NULL));
+    CHECK("nobody else writes it", !WriteFile(h2, b, sizeof(b), &got, &at));
+    BOOL admin = IsUserAnAdmin(), ok = ReadFile(h, b, sizeof(b), &got, &at);
+    CHECK("only an administrator reads a volume's sectors", admin ? ok && got == sizeof(b) : !ok && GetLastError() == ERROR_ACCESS_DENIED);
+    CHECK("its length", DeviceIoControl(h, IOCTL_NOVA_VOLUME_INFO, NULL, 0, &v, sizeof(v), &got, NULL) && v.Length);
+    at.Offset = (DWORD)v.Length;
+    at.OffsetHigh = (DWORD)(v.Length >> 32);
+    CHECK("nothing past its end is written", !WriteFile(h, b, sizeof(b), &got, &at));
+    CHECK("the volume is given back", DeviceIoControl(h, IOCTL_NOVA_VOLUME_TAKE, &no, sizeof(no), NULL, 0, &got, NULL));
+    CHECK("it is the same drive again", GetDriveTypeW(root) == DRIVE_FIXED);
+    CloseHandle(h2);
+    CloseHandle(h);
+}
+
 static void run_test(void)
 {
     int d = blank_disk();
@@ -1060,6 +1113,7 @@ static void run_test(void)
         BOOL r = TRUE;
         for (int i = 0; i < g_nvol; i++) if (refused(&g_vol[i]) && g_vol[i].disk >= 0) { r = !format_volume(g_vol[i].name, TRUE, L"X"); break; }
         r; }));
+    test_sectors(number);
     set_sel(SEL_DISK, d, -1, -1);
     CHECK("Initialize Disk (GPT)", initialize_disk(d, TRUE));
     refresh();
@@ -1075,6 +1129,7 @@ static void run_test(void)
     CHECK("New Simple Volume: 128 MB, NTFS", new_simple_volume(d, off, 128 * MIB, 0, TRUE, L"NOVANTFS", ntfs));
     refresh();
     WCHAR l1 = check_volume(ntfs, L"NTFS", L"NOVANTFS", 128 * MIB, "Written on NTFS by Disk Management\r\n");
+    if (l1) test_taken(ntfs, l1);
     CHECK("one unallocated space is left after it", g_disk[d].nfree == 1 && g_disk[d].free[0].off == off + 128 * MIB);
     if (g_disk[d].nfree != 1) return;
     Extent rest = g_disk[d].free[0];

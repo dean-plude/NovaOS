@@ -1,5 +1,5 @@
 {
   "system": true,
-  "sources": ["userland/programs/nova/*.c", "userland/programs/novaupdate/ask.c", "userland/programs/novasettings/pc.c"],
+  "sources": ["userland/programs/nova/*.c", "userland/programs/novaupdate/ask.c", "userland/programs/novasetup/asksetup.c", "userland/programs/novasettings/pc.c"],
   "libs": ["user32", "advapi32"]
 }

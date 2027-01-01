@@ -86,7 +86,6 @@ set(CMAKE_ASM_NASM_FLAGS "-f elf64 -g -F dwarf")
 set(LWIP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/lwip/src")
 set(MBEDTLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mbedtls")
 set(UACPI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/uacpi")
-set(VTERM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/libvterm")
 
 set(KERNEL_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -96,7 +95,6 @@ set(KERNEL_INCLUDE_DIRS
     "${LWIP_DIR}/include"
     "${MBEDTLS_DIR}/include"
     "${UACPI_DIR}/include"
-    "${VTERM_DIR}/include"
 )
 
 # -------------------------------------------------------------------------
@@ -317,13 +315,6 @@ list(APPEND KERNEL_C_SOURCES ${MBEDTLS_SOURCES})
 file(GLOB UACPI_SOURCES "${UACPI_DIR}/source/*.c")
 set_source_files_properties(${UACPI_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 list(APPEND KERNEL_C_SOURCES ${UACPI_SOURCES})
-
-# libvterm 0.3.3 (third_party/libvterm, MIT): consoles' VT emulator for
-# full-screen programs; the C library it uses is um/vterm_libc.h
-file(GLOB VTERM_SOURCES "${VTERM_DIR}/src/*.c")
-set_source_files_properties(${VTERM_SOURCES} PROPERTIES COMPILE_OPTIONS
-    "-w;-include;${CMAKE_CURRENT_SOURCE_DIR}/um/vterm_libc.h")
-list(APPEND KERNEL_C_SOURCES ${VTERM_SOURCES})
 
 # The Windows userland (userland/, tools/build_userland.py): system DLLs and
 # programs built with clang for x86_64-pc-windows-msvc, embedded as data and

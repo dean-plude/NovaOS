@@ -1,5 +1,5 @@
-- Win32 console screen buffers: the console keeps each buffer's cells,
-  cursor and text attributes, so `GetConsoleScreenBufferInfo` reports the
+- Win32 console screen buffers: a console's host keeps each buffer's cells,
+  cursor and text attributes (`novacon.dll`), so `GetConsoleScreenBufferInfo` reports the
   cursor, and cell reads and writes, fills, scrolling, colours and
   independent buffers work (`consolecursortest`, x64 and x86); the first
   buffer follows the Terminal's size.  libvterm, the Terminal's own VT

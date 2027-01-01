@@ -192,8 +192,11 @@ connection point and takes 14,769 lines out.
     the certificates stay in it until the Wi-Fi sign-in moves (stage 2)
 11. Terminal, as the console host: `novaterminal.exe` on a pseudo console
     (`novacon.h`), which `CreateProcess` opens too for a program that
-    asks for a console of its own. `libvterm` stays in the kernel for the
-    consoles' cells until they move with it
+    asks for a console of its own. The screen buffers of a console are its
+    host's too, in `novacon.dll` (`novaconhost.h`), which the Terminal and
+    `CreatePseudoConsole` share, and `libvterm` with them: the kernel keeps
+    the input queue, passes on what programs write, and has them wait while
+    the host answers a call on the screen (done)
 
 **Stage 2: the services.**
 
@@ -302,3 +305,4 @@ Lines under `kernel/`, from
 | The installer's disk work, as `setuphost.exe` | 125,139 | 124,131 |
 | Formatting, in `fmifs.dll` | 124,131 | 123,552 |
 | HID game controllers, in `dinput8.dll` and `winmm.dll` | 123,552 | 123,167 |
+| Console screen buffers, in `novacon.dll` | 123,167 | 122,423 |

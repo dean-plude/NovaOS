@@ -552,6 +552,16 @@ static int bar_row_h(int k)
     return h < GetSystemMetricsForDpi(SM_CYMENU, 96 * k) ? GetSystemMetricsForDpi(SM_CYMENU, 96 * k) : h;
 }
 
+/* The average width of a character in @dc's font, as Windows measures it
+ * for menus (GdiGetCharDimensions: the letters a-z and A-Z) */
+static int menu_char_w(HDC dc)
+{
+    static const WCHAR abc[] = L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    SIZE sz = { 0, 0 };
+    if (!GetTextExtentPoint32W(dc, abc, 52, &sz) || sz.cx <= 0) return 7;
+    return (int)((sz.cx / 26 + 1) / 2);
+}
+
 /* Lay the bar out in a band @width wide at k times 96 DPI; its items'
  * rectangles are relative to the band */
 static int bar_layout(Menu *m, int width, int k, Wnd *owner)
@@ -573,7 +583,9 @@ static int bar_layout(Menu *m, int width, int k, Wnd *owner)
                 send_msg(owner, WM_MEASUREITEM, 0, (LPARAM)&mi);
                 it->bar_w = (int)mi.itemWidth > 0 ? (int)mi.itemWidth : -1;
             }
-            if (it->bar_w > 0) iw = it->bar_w;
+            if (it->bar_w > 0) iw = it->bar_w + 2 * menu_char_w(dc);   /* (Windows adds two of the menu font's
+                                                                       average characters: the LCL counts on it,
+                                                                       and PeaZip's names were cut short) */
             else if (!it->text) iw = 40 * k;
         }
         if (x > 0 && (x + iw > width || (it->type & (MFT_MENUBREAK | MFT_MENUBARBREAK)))) { x = 0; y += rh; }

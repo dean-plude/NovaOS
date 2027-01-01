@@ -60,10 +60,21 @@ static BYTE *teb(void)         { return NtCurrentTebBytes(); }
  * PEB's LoaderLock so a program can tell whether it holds it (Crashpad
  * compares its OwningThread with its own thread id). */
 RTL_CRITICAL_SECTION RtlpLoaderLock = { 0, -1, 0, 0, 0, 0 };
+BOOLEAN NTAPI RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION cs);
 static void llock(void)   { RtlEnterCriticalSection(&RtlpLoaderLock); }
 static void lunlock(void) { RtlLeaveCriticalSection(&RtlpLoaderLock); }
+
+/* The process ends: take the loader lock, unless it is held for over a
+ * second (by a DllMain that waits for this thread, say); and it is this
+ * thread's once the others have gone */
+void nova_loader_alone(BOOL hold)
+{
+    HANDLE me = *(HANDLE *)(teb() + TEB_CLIENT_ID + sizeof(HANDLE));
+    if (!hold) { RtlpLoaderLock = (RTL_CRITICAL_SECTION){ RtlpLoaderLock.DebugInfo, 0, 1, me, 0, 0 }; return; }
+    LARGE_INTEGER ms = { .QuadPart = -10000 };
+    for (int i = 0; i < 1000 && !RtlTryEnterCriticalSection(&RtlpLoaderLock); i++) NtDelayExecution(FALSE, &ms);
+}
 static void *tls_pointer(void) { return *(void **)(teb() + TEB_TLS_POINTER); }
-BOOLEAN NTAPI RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION cs);
 
 /* LdrLockLoaderLock: take the loader lock (flags bit 1: only try, *state
  * 1 when taken, 2 when busy); the cookie names this thread's hold for

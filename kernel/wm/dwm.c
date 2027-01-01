@@ -127,6 +127,7 @@ UINT64 DwmCtl(UINT64 arg, UINT64 op, UINT64 ptr)
     case DWM_ICON:   return give_icon((int)arg, ptr);
     case DWM_TITLE:  return give_title((int)arg, ptr);
     case DWM_SHOW:   return show(ptr);
+    case DWM_POINTER: return UmPointerFromUser((int)(arg & 0xFFFF), (int)(arg >> 16), ptr);
     }
     return 0;
 }

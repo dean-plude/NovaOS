@@ -1,5 +1,5 @@
 /*
- * syscursor.c — the system pointers: I-beam, busy ring, resize arrows,
+ * pointers.c — the system pointers: I-beam, busy ring, resize arrows,
  * hand, cross, "no" and the rest of Windows' IDC_* set.
  *
  * No permissively licensed cursor set has the whole Windows set (X.org's
@@ -8,11 +8,14 @@
  * outlines here, drawn like the desktop's arrow: each part is a union of
  * polygons, discs, rings and ring arcs with an anti-aliased outline and a
  * fill, so a 2x display gets twice the detail instead of bigger pixels.
- * Units are 1/16 logical pixel (GDI_PT); the shape's origin is its hot
- * spot.  Kept free of the screen so a test can render it on the host.
+ * Units are 1/16 logical pixel (PT); the shape's origin is its hot spot.  Kept free of the screen so a test can render it on the host.
  */
-#include "syscursor.h"
-#include "gdi.h"
+#include "u32.h"
+#include <stdbool.h>
+#include <novapointer.h>
+
+/* 1/16 logical pixel */
+#define PT(x_, y_) { (int)((x_) * 16), (int)((y_) * 16) }
 
 #define FX      256             /* 1/256 device pixel */
 #define PTS_MAX 32
@@ -21,10 +24,10 @@ enum { P_POLY, P_DISC, P_RING, P_ARC };
 
 typedef struct {
     int             kind;
-    const GdiPoint *pts;        /* P_POLY */
+    const POINT *pts;        /* P_POLY */
     int             n;
     int             rot;        /* P_POLY: turned by rot/64 of a turn */
-    GdiPoint        c;          /* P_DISC, P_RING, P_ARC: centre */
+    POINT        c;          /* P_DISC, P_RING, P_ARC: centre */
     int             r0, r1;     /* outer and inner radius (1/16 px) */
     int             a0, span;   /* P_ARC: from a0 for span (1/64 turns, span <= 32) */
     bool            spin;       /* P_ARC: turns with the phase */
@@ -40,16 +43,16 @@ typedef struct {
 typedef struct {
     int         id;
     int         hx, hy;         /* the hot spot in the box, logical px */
-    GdiPoint    org;            /* where (0,0) is, from the hot pixel's corner */
+    POINT    org;            /* where (0,0) is, from the hot pixel's corner */
     const Part *parts;
     int         nparts;
     bool        anim;
 } Shape;
 
 #define POLY(a, r)  { .kind = P_POLY, .pts = (a), .n = (int)(sizeof(a) / sizeof((a)[0])), .rot = (r) }
-#define DISC(x, y, r) { .kind = P_DISC, .c = GDI_PT(x, y), .r0 = (int)((r) * 16) }
-#define RING(x, y, R, r) { .kind = P_RING, .c = GDI_PT(x, y), .r0 = (int)((R) * 16), .r1 = (int)((r) * 16) }
-#define ARC(x, y, R, r, a, s, sp) { .kind = P_ARC, .c = GDI_PT(x, y), .r0 = (int)((R) * 16), .r1 = (int)((r) * 16), .a0 = (a), .span = (s), .spin = (sp) }
+#define DISC(x, y, r) { .kind = P_DISC, .c = PT(x, y), .r0 = (int)((r) * 16) }
+#define RING(x, y, R, r) { .kind = P_RING, .c = PT(x, y), .r0 = (int)((R) * 16), .r1 = (int)((r) * 16) }
+#define ARC(x, y, R, r, a, s, sp) { .kind = P_ARC, .c = PT(x, y), .r0 = (int)((R) * 16), .r1 = (int)((r) * 16), .a0 = (a), .span = (s), .spin = (sp) }
 #define PART(prims, f, l, w) { (prims), (int)(sizeof(prims) / sizeof((prims)[0])), (f), (l), (int)((w) * 16) }
 
 #define WHITE   0xFFFFFFFFu
@@ -69,44 +72,44 @@ static inline int isin(int a) { return g_sin[a & 63]; }
 static inline int icos(int a) { return g_sin[(a + 16) & 63]; }
 
 /* --- the arrow (the desktop's own, as before) ----------------------------- */
-static const GdiPoint s_arrow[] = {
-    GDI_PT(0, 0),   GDI_PT(0, 17),   GDI_PT(4, 13.2), GDI_PT(6.9, 19.6),
-    GDI_PT(9.6, 18.4), GDI_PT(6.8, 12.2), GDI_PT(12.2, 12.2),
+static const POINT s_arrow[] = {
+    PT(0, 0),   PT(0, 17),   PT(4, 13.2), PT(6.9, 19.6),
+    PT(9.6, 18.4), PT(6.8, 12.2), PT(12.2, 12.2),
 };
 static const Prim pr_arrow[] = { POLY(s_arrow, 0) };
 static const Part pa_arrow[] = { PART(pr_arrow, WHITE, BLACK, 1) };
 
 /* --- I-beam: black with a white rim --------------------------------------- */
-static const GdiPoint s_ibeam[] = {
-    GDI_PT(-4.5, -9.5), GDI_PT(-0.5, -9.5), GDI_PT(0, -9), GDI_PT(0.5, -9.5), GDI_PT(4.5, -9.5),
-    GDI_PT(4.5, -6.5), GDI_PT(1.5, -6.5), GDI_PT(1.5, 6.5), GDI_PT(4.5, 6.5), GDI_PT(4.5, 9.5),
-    GDI_PT(0.5, 9.5), GDI_PT(0, 9), GDI_PT(-0.5, 9.5), GDI_PT(-4.5, 9.5), GDI_PT(-4.5, 6.5),
-    GDI_PT(-1.5, 6.5), GDI_PT(-1.5, -6.5), GDI_PT(-4.5, -6.5),
+static const POINT s_ibeam[] = {
+    PT(-4.5, -9.5), PT(-0.5, -9.5), PT(0, -9), PT(0.5, -9.5), PT(4.5, -9.5),
+    PT(4.5, -6.5), PT(1.5, -6.5), PT(1.5, 6.5), PT(4.5, 6.5), PT(4.5, 9.5),
+    PT(0.5, 9.5), PT(0, 9), PT(-0.5, 9.5), PT(-4.5, 9.5), PT(-4.5, 6.5),
+    PT(-1.5, 6.5), PT(-1.5, -6.5), PT(-4.5, -6.5),
 };
 static const Prim pr_ibeam[] = { POLY(s_ibeam, 0) };
 static const Part pa_ibeam[] = { PART(pr_ibeam, BLACK, WHITE, 1) };
 
 /* --- cross ----------------------------------------------------------------- */
-static const GdiPoint s_cross[] = {
-    GDI_PT(-1.5, -10.5), GDI_PT(1.5, -10.5), GDI_PT(1.5, -1.5), GDI_PT(10.5, -1.5),
-    GDI_PT(10.5, 1.5), GDI_PT(1.5, 1.5), GDI_PT(1.5, 10.5), GDI_PT(-1.5, 10.5),
-    GDI_PT(-1.5, 1.5), GDI_PT(-10.5, 1.5), GDI_PT(-10.5, -1.5), GDI_PT(-1.5, -1.5),
+static const POINT s_cross[] = {
+    PT(-1.5, -10.5), PT(1.5, -10.5), PT(1.5, -1.5), PT(10.5, -1.5),
+    PT(10.5, 1.5), PT(1.5, 1.5), PT(1.5, 10.5), PT(-1.5, 10.5),
+    PT(-1.5, 1.5), PT(-10.5, 1.5), PT(-10.5, -1.5), PT(-1.5, -1.5),
 };
 static const Prim pr_cross[] = { POLY(s_cross, 0) };
 static const Part pa_cross[] = { PART(pr_cross, BLACK, WHITE, 1) };
 
 /* --- up arrow --------------------------------------------------------------- */
-static const GdiPoint s_up[] = {
-    GDI_PT(0.5, -0.5), GDI_PT(6.5, 5.5), GDI_PT(2, 5.5), GDI_PT(2, 18),
-    GDI_PT(-1, 18), GDI_PT(-1, 5.5), GDI_PT(-5.5, 5.5),
+static const POINT s_up[] = {
+    PT(0.5, -0.5), PT(6.5, 5.5), PT(2, 5.5), PT(2, 18),
+    PT(-1, 18), PT(-1, 5.5), PT(-5.5, 5.5),
 };
 static const Prim pr_up[] = { POLY(s_up, 0) };
 static const Part pa_up[] = { PART(pr_up, WHITE, BLACK, 1) };
 
 /* --- resize arrows: one double arrow, turned ------------------------------- */
-static const GdiPoint s_dbl[] = {
-    GDI_PT(-11, 0), GDI_PT(-6, -5), GDI_PT(-6, -1.5), GDI_PT(6, -1.5), GDI_PT(6, -5),
-    GDI_PT(11, 0), GDI_PT(6, 5), GDI_PT(6, 1.5), GDI_PT(-6, 1.5), GDI_PT(-6, 5),
+static const POINT s_dbl[] = {
+    PT(-11, 0), PT(-6, -5), PT(-6, -1.5), PT(6, -1.5), PT(6, -5),
+    PT(11, 0), PT(6, 5), PT(6, 1.5), PT(-6, 1.5), PT(-6, 5),
 };
 static const Prim pr_we[]   = { POLY(s_dbl, 0) };
 static const Prim pr_ns[]   = { POLY(s_dbl, 16) };
@@ -118,33 +121,33 @@ static const Part pa_nwse[] = { PART(pr_nwse, WHITE, BLACK, 1) };
 static const Part pa_nesw[] = { PART(pr_nesw, WHITE, BLACK, 1) };
 
 /* --- move (four arrows) ----------------------------------------------------- */
-static const GdiPoint s_all[] = {
-    GDI_PT(0, -11), GDI_PT(4.5, -6.5), GDI_PT(1.5, -6.5), GDI_PT(1.5, -1.5),
-    GDI_PT(6.5, -1.5), GDI_PT(6.5, -4.5), GDI_PT(11, 0), GDI_PT(6.5, 4.5),
-    GDI_PT(6.5, 1.5), GDI_PT(1.5, 1.5), GDI_PT(1.5, 6.5), GDI_PT(4.5, 6.5),
-    GDI_PT(0, 11), GDI_PT(-4.5, 6.5), GDI_PT(-1.5, 6.5), GDI_PT(-1.5, 1.5),
-    GDI_PT(-6.5, 1.5), GDI_PT(-6.5, 4.5), GDI_PT(-11, 0), GDI_PT(-6.5, -4.5),
-    GDI_PT(-6.5, -1.5), GDI_PT(-1.5, -1.5), GDI_PT(-1.5, -6.5), GDI_PT(-4.5, -6.5),
+static const POINT s_all[] = {
+    PT(0, -11), PT(4.5, -6.5), PT(1.5, -6.5), PT(1.5, -1.5),
+    PT(6.5, -1.5), PT(6.5, -4.5), PT(11, 0), PT(6.5, 4.5),
+    PT(6.5, 1.5), PT(1.5, 1.5), PT(1.5, 6.5), PT(4.5, 6.5),
+    PT(0, 11), PT(-4.5, 6.5), PT(-1.5, 6.5), PT(-1.5, 1.5),
+    PT(-6.5, 1.5), PT(-6.5, 4.5), PT(-11, 0), PT(-6.5, -4.5),
+    PT(-6.5, -1.5), PT(-1.5, -1.5), PT(-1.5, -6.5), PT(-4.5, -6.5),
 };
 static const Prim pr_all[] = { POLY(s_all, 0) };
 static const Part pa_all[] = { PART(pr_all, WHITE, BLACK, 1) };
 
 /* --- "no": a red ring with a bar ------------------------------------------- */
-static const GdiPoint s_bar[] = {
-    GDI_PT(-6.5, -1.75), GDI_PT(6.5, -1.75), GDI_PT(6.5, 1.75), GDI_PT(-6.5, 1.75),
+static const POINT s_bar[] = {
+    PT(-6.5, -1.75), PT(6.5, -1.75), PT(6.5, 1.75), PT(-6.5, 1.75),
 };
 static const Prim pr_no[] = { RING(0, 0, 9, 5.5), POLY(s_bar, 8) };
 static const Part pa_no[] = { PART(pr_no, RED, BLACK, 1) };
 
 /* --- hand: index finger up, the tip is the hot spot -------------------------- */
-static const GdiPoint s_index[]  = { GDI_PT(-2, 2.25), GDI_PT(2.5, 2.25), GDI_PT(2.5, 14), GDI_PT(-2, 14) };
-static const GdiPoint s_middle[] = { GDI_PT(2.5, 8), GDI_PT(6.5, 8), GDI_PT(6.5, 14), GDI_PT(2.5, 14) };
-static const GdiPoint s_ring[]   = { GDI_PT(6.5, 9), GDI_PT(10.5, 9), GDI_PT(10.5, 14), GDI_PT(6.5, 14) };
-static const GdiPoint s_pinky[]  = { GDI_PT(10.5, 10.5), GDI_PT(14, 10.5), GDI_PT(14, 16), GDI_PT(10.5, 16) };
-static const GdiPoint s_thumb[]  = { GDI_PT(-2, 18), GDI_PT(-6.9, 12.1), GDI_PT(-4.4, 10.1), GDI_PT(-0.5, 14.5) };
-static const GdiPoint s_palm[]   = {
-    GDI_PT(-2, 13), GDI_PT(14, 13), GDI_PT(14, 17), GDI_PT(12, 22),
-    GDI_PT(2, 22), GDI_PT(-1, 19.5),
+static const POINT s_index[]  = { PT(-2, 2.25), PT(2.5, 2.25), PT(2.5, 14), PT(-2, 14) };
+static const POINT s_middle[] = { PT(2.5, 8), PT(6.5, 8), PT(6.5, 14), PT(2.5, 14) };
+static const POINT s_ring[]   = { PT(6.5, 9), PT(10.5, 9), PT(10.5, 14), PT(6.5, 14) };
+static const POINT s_pinky[]  = { PT(10.5, 10.5), PT(14, 10.5), PT(14, 16), PT(10.5, 16) };
+static const POINT s_thumb[]  = { PT(-2, 18), PT(-6.9, 12.1), PT(-4.4, 10.1), PT(-0.5, 14.5) };
+static const POINT s_palm[]   = {
+    PT(-2, 13), PT(14, 13), PT(14, 17), PT(12, 22),
+    PT(2, 22), PT(-1, 19.5),
 };
 static const Prim pr_hand[] = {
     DISC(0.25, 2.25, 2.25), POLY(s_index, 0), DISC(4.5, 8, 2), POLY(s_middle, 0), DISC(8.5, 9, 2),
@@ -152,9 +155,9 @@ static const Prim pr_hand[] = {
     POLY(s_thumb, 0), POLY(s_palm, 0),
 };
 /* the lines between the fingers */
-static const GdiPoint s_gap1[] = { GDI_PT(2, 10), GDI_PT(3, 10), GDI_PT(3, 12.5), GDI_PT(2, 12.5) };
-static const GdiPoint s_gap2[] = { GDI_PT(6, 11), GDI_PT(7, 11), GDI_PT(7, 13.5), GDI_PT(6, 13.5) };
-static const GdiPoint s_gap3[] = { GDI_PT(10, 12.5), GDI_PT(11, 12.5), GDI_PT(11, 15), GDI_PT(10, 15) };
+static const POINT s_gap1[] = { PT(2, 10), PT(3, 10), PT(3, 12.5), PT(2, 12.5) };
+static const POINT s_gap2[] = { PT(6, 11), PT(7, 11), PT(7, 13.5), PT(6, 13.5) };
+static const POINT s_gap3[] = { PT(10, 12.5), PT(11, 12.5), PT(11, 15), PT(10, 15) };
 static const Prim pr_gaps[] = { POLY(s_gap1, 0), POLY(s_gap2, 0), POLY(s_gap3, 0) };
 static const Part pa_hand[] = { PART(pr_hand, WHITE, BLACK, 1), PART(pr_gaps, 0xFF000000u, 0, 0) };
 
@@ -171,14 +174,14 @@ static const Part pa_start[]  = {
 };
 
 /* --- help: the arrow and a question mark ------------------------------------- */
-static const GdiPoint s_qstem[] = { GDI_PT(15.25, 8.5), GDI_PT(18.25, 8.5), GDI_PT(18.25, 13), GDI_PT(15.25, 13) };
+static const POINT s_qstem[] = { PT(15.25, 8.5), PT(18.25, 8.5), PT(18.25, 13), PT(15.25, 13) };
 static const Prim pr_quest[] = {
     ARC(16.75, 5.5, 4.75, 1.5, 32, 32, false), ARC(16.75, 5.5, 4.75, 1.5, 0, 16, false),
     POLY(s_qstem, 0), DISC(16.75, 16, 1.9),
 };
 static const Part pa_help[] = { PART(pr_arrow, WHITE, BLACK, 1), PART(pr_quest, WHITE, BLACK, 1) };
 
-#define SHAPE(i, x, y, ox, oy, p, a) { (i), (x), (y), GDI_PT(ox, oy), (p), (int)(sizeof(p) / sizeof((p)[0])), (a) }
+#define SHAPE(i, x, y, ox, oy, p, a) { (i), (x), (y), PT(ox, oy), (p), (int)(sizeof(p) / sizeof((p)[0])), (a) }
 static const Shape g_shapes[] = {
     SHAPE(OCR_NORMAL,      1,  1,  0,   0,   pa_arrow, false),
     SHAPE(OCR_IBEAM,       15, 15, 0.5, 0.5, pa_ibeam, false),
@@ -197,7 +200,7 @@ static const Shape g_shapes[] = {
 };
 #define NSHAPES ((int)(sizeof(g_shapes) / sizeof(g_shapes[0])))
 
-int SysCursorCanon(int id)
+__declspec(dllexport) int NovaPointerCanon(int id)
 {
     switch (id) {
     case OCR_SIZE:   return OCR_SIZEALL;
@@ -212,13 +215,18 @@ int SysCursorCanon(int id)
 
 static const Shape *shape_of(int id)
 {
-    id = SysCursorCanon(id);
+    id = NovaPointerCanon(id);
     for (int i = 0; i < NSHAPES; i++)
         if (g_shapes[i].id == id) return &g_shapes[i];
     return &g_shapes[0];
 }
 
-bool SysCursorAnimated(int id) { return shape_of(id)->anim; }
+__declspec(dllexport) int NovaPointerAt(int i, int *phases)
+{
+    if (i < 0 || i >= NSHAPES) return 0;
+    *phases = g_shapes[i].anim ? NOVA_POINTER_PHASES : 1;
+    return g_shapes[i].id;
+}
 
 /* ------------------------------------------------------------------------
  * Rasterizing
@@ -240,7 +248,7 @@ static inline int imin(int a, int b) { return a < b ? a : b; }
 
 /* Signed distance (negative inside) from (px, py) to a polygon, all in
  * 1/256 device px */
-static int poly_sd(const GdiPoint *p, int n, int px, int py)
+static int poly_sd(const POINT *p, int n, int px, int py)
 {
     INT64 best = -1;
     bool  in   = false;
@@ -265,7 +273,7 @@ static int poly_sd(const GdiPoint *p, int n, int px, int py)
 /* A primitive in device units */
 typedef struct {
     int      kind, n;
-    GdiPoint pts[PTS_MAX];
+    POINT pts[PTS_MAX];
     int      cx, cy, r0, r1;
     int      u0x, u0y, u1x, u1y;    /* P_ARC: the wedge's sides, *4096 */
 } DevPrim;
@@ -309,19 +317,18 @@ static inline void over(Acc *d, UINT32 c, int cov)
 
 #define MAX_PRIMS 12
 #define MAX_PARTS 3
-_Static_assert(sizeof(DevPrim) * MAX_PARTS * MAX_PRIMS <= SYSCUR_SCRATCH, "SYSCUR_SCRATCH is too small");
 
-void SysCursorRender(int id, int scale, int phase, bool shadow, UINT32 *argb, int *hx, int *hy, void *scratch)
+__declspec(dllexport) void NovaPointerDraw(int id, int scale, int phase, int shadow, unsigned *argb, int *hx, int *hy)
 {
     const Shape *sh = shape_of(id);
     int s = scale < 1 ? 1 : scale;
-    int side = SYSCUR_BOX * s, f = s * (FX / 16);
+    int side = NOVA_POINTER_BOX * s, f = s * (FX / 16);
     /* the shape's origin in the box, 1/256 device px */
     int ox = sh->hx * s * FX + sh->org.x * f, oy = sh->hy * s * FX + sh->org.y * f;
     if (hx) *hx = sh->hx * s;
     if (hy) *hy = sh->hy * s;
 
-    DevPrim (*dev)[MAX_PRIMS] = scratch;
+    DevPrim dev[MAX_PARTS][MAX_PRIMS];
     int np[MAX_PARTS];
     int nparts = imin(sh->nparts, MAX_PARTS);
     for (int k = 0; k < nparts; k++) {

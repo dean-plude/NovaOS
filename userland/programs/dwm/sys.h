@@ -5,6 +5,7 @@
 #pragma once
 
 #include <novadwm.h>
+#include <stdbool.h>
 
 /* NtNovaGuiCtl(@arg, DWM_CTL, @op, @ptr) */
 unsigned long long SysDwm(unsigned long long arg, unsigned op, void *ptr);
@@ -18,3 +19,7 @@ void  SysUrgent(void);
 void *SysRoom(unsigned long long bytes);
 void  SysFree(void *p);
 void  SysWait(unsigned ms);
+
+/* Draws the system pointers for the kernel (novapointer.h), for monitors at
+ * @scale device pixels per logical one: the arrow, or all the others */
+void  SysPointers(int scale, bool arrow);

@@ -308,6 +308,11 @@ int  WmCursorSysCurrent(void);
 /* Replaces system pointer @id (NULL: back to NovaOS's own); returns the
  * shape to free (the old one, or @c if there is no room).  Desktop lock. */
 GdiCursorShape *WmSetSystemCursor(int id, GdiCursorShape *c);
+/* NovaOS's own pointer @id as dwm.exe drew it for monitors at @scale;
+ * returns the shape to free, as above */
+GdiCursorShape *WmSetPointer(int id, int scale, GdiCursorShape *c);
+/* The @i-th of them, 0: none (any order, from 0 on) */
+int  WmPointerId(int i);
 
 /* The display mode changed (GdiDisplayChanged done, work area set): refit
  * the windows and the pointer.  @old_w/@old_h/@old_s: the old logical

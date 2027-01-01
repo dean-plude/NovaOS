@@ -14,12 +14,11 @@
  * STATUS_PIPE_BROKEN (ERROR_BROKEN_PIPE, end of file), a writer gets
  * STATUS_PIPE_CLOSING (ERROR_NO_DATA).
  *
- * A read on a synchronous handle that finds nothing waits on its pipe's
- * change event, which whoever changes the pipe sets (as on Windows, a
- * reader blocked in ReadFile wakes as soon as the writer's data is in:
- * a program that reads a child's output while also waiting for the
- * child to end gets the output first).  A synchronous write that does not
- * fit blocks polling, like the console.  On an
+ * A read, write or listen on a synchronous handle that cannot finish
+ * sleeps until somebody changes the pipe (as on Windows, a reader blocked
+ * in ReadFile wakes as soon as the writer's data is in: a program that
+ * reads a child's output while also waiting for the child to end gets the
+ * output first).  On an
  * overlapped handle a read, write or listen that cannot finish at once is
  * left pending: whoever changes the pipe later (the writer, the reader,
  * a connecting client, a close) finishes it, writing the data and the
@@ -32,6 +31,7 @@
 #include "um_internal.h"
 #include "../ke/printf.h"
 #include "../ke/probe.h"
+#include "../ke/waitq.h"
 #include "../mm/vmm.h"
 #include "../lib/string.h"
 
@@ -88,8 +88,7 @@ typedef struct UmPipe {
     UINT32   in_quota, out_quota;
     UINT32   client_pid, server_pid;        /* (FSCTL_PIPE_GET_PIPE_ATTRIBUTE) */
     Ring     r[2];                          /* [0] client -> server, [1] server -> client */
-    UmObject *change;                       /* a manual event set by every change, or NULL (made by
-                                             * the first synchronous read that waits) */
+    WaitQueue change;                       /* who waits on a synchronous handle: woken by every change */
 } UmPipe;
 
 struct PipeEnd {
@@ -318,7 +317,7 @@ static void io_finish(PipeIo *io, UINT32 st, UINT64 info, Defer *d)
 /* Move pending operations on @p along as far as they go */
 static void service(UmPipe *p, Defer *d)
 {
-    ev_signal(p->change);                   /* synchronous readers look again */
+    waitq_wake_boost(&p->change, BOOST_NAMED_PIPE, 0);      /* who waits on a synchronous handle looks again */
     bool again = true;
     while (again) {
         again = false;
@@ -392,9 +391,8 @@ static void finish_sync(UmObject *ev, UINT32 st)
 /* -----------------------------------------------------------------------
  * Ends
  * ----------------------------------------------------------------------- */
-static void pipe_free(UmPipe *p, Defer *d)
+static void pipe_free(UmPipe *p)
 {
-    defer_unref(d, p->change);
     for (UmPipe **pp = &g_pipes; *pp; pp = &(*pp)->next)
         if (*pp == p) { *pp = p->next; break; }
     kfree(p->r[0].buf);
@@ -418,7 +416,7 @@ static void end_destroy(UmObject *o)
         if (e->gen == p->gen && p->state == P_CONNECTED) p->state = P_CLOSING;
     }
     service(p, &d);                                           /* the other side sees it */
-    if (!p->srv_ends && !p->cli_ends) pipe_free(p, &d);
+    if (!p->srv_ends && !p->cli_ends) pipe_free(p);
     um_unlock(&g_pl);
     defer_run(&d);
 }
@@ -610,24 +608,10 @@ void um_pipe_device_flush(UmObject *client)
 /* -----------------------------------------------------------------------
  * Reading and writing (NtReadFile / NtWriteFile on a pipe handle)
  * ----------------------------------------------------------------------- */
-/* Under g_pl: @p's change event, reset and referenced for a synchronous
- * reader to wait on (NULL without memory: it polls) */
-static UmObject *change_wait(UmPipe *p)
-{
-    if (!p->change) {
-        UmObject *ev = kzalloc(sizeof(*ev));
-        if (!ev) return NULL;
-        ev->type = UO_EVENT;
-        ev->refs = 1;
-        ev->manual = true;
-        ev->free_unlocked = true;           /* (nothing to destroy) */
-        p->change = ev;
-    }
-    IrqState s = ob_lock();
-    p->change->signaled = false;
-    ob_unlock(s);
-    return um_ob_ref(p->change);
-}
+/* Until @p (kept by the caller's end) changes from what it was at @gen,
+ * read before looking at it; now and then all the same, to see whether the
+ * thread is to end */
+static void change_wait(UmPipe *p, UINT32 gen) { waitq_wait(&p->change, gen, sched_to_look()); }
 
 UINT32 um_pipe_read(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 len, UINT64 *info)
 {
@@ -641,7 +625,7 @@ UINT32 um_pipe_read(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 l
     for (;;) {
         Defer d = { .n = 0 };
         um_lock(&g_pl);
-        UmObject *wait = !e->async && !e->nowait ? change_wait(e->pipe) : NULL;   /* (before looking) */
+        UINT32 gen = waitq_gen(&e->pipe->change);
         bool queued = false;
         for (PipeIo *io = g_io; io; io = io->next)          /* keep the order of reads */
             if (io->op == IO_READ && io->end->pipe == e->pipe && io->end->side == e->side) queued = true;
@@ -652,13 +636,10 @@ UINT32 um_pipe_read(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 l
         }
         um_unlock(&g_pl);
         defer_run(&d);
-        bool stop = um_stopping();
-        if (wait && st == ST_PENDING && !stop) um_wait_one(wait, 100000);   /* set by the writer (10 ms at most) */
-        um_ob_unref(wait);
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_PIPE_EMPTY; break; }
-        if (stop) { st = ST_CANCELLED; break; }
-        if (!wait) sched_wait();
+        if (um_stopping()) { st = ST_CANCELLED; break; }
+        change_wait(e->pipe, gen);
     }
     if (e->nowait && st == ST_PENDING) st = ST_PIPE_EMPTY;
     if (got && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)buf, tmp, got))) st = ST_ACCESS_VIOLATION;
@@ -686,6 +667,7 @@ UINT32 um_pipe_write(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 
     for (;;) {
         Defer d = { .n = 0 };
         um_lock(&g_pl);
+        UINT32 gen = waitq_gen(&e->pipe->change);
         bool queued = false;
         for (PipeIo *io = g_io; io; io = io->next)
             if (io->op == IO_WRITE && io->end->pipe == e->pipe && io->end->side == e->side) queued = true;
@@ -703,7 +685,7 @@ UINT32 um_pipe_write(UmObject *o, UINT64 event, UINT64 iosb, UINT64 buf, UINT32 
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_SUCCESS; break; }          /* PIPE_NOWAIT: what fitted */
         if (um_stopping()) { st = ST_CANCELLED; break; }
-        sched_wait();
+        if (!put) change_wait(e->pipe, gen);                /* (what it put in was a change: it looks once more) */
     }
     kfree(data);
     *info = st == ST_PENDING ? 0 : done;
@@ -722,19 +704,16 @@ UINT32 um_pipe_flush(UmObject *o)
         um_lock(&g_pl);
         UmPipe *p = e->pipe;
         Ring *r = &p->r[e->side == 0 ? 1 : 0];
-        UmObject *wait = change_wait(p);                    /* (before looking) */
+        UINT32 gen = waitq_gen(&p->change);
         bool left = ring_used(r) || (p->msg_type && ring_msgs(r));
         for (PipeIo *io = g_io; io; io = io->next)
             if (io->op == IO_WRITE && io->end->pipe == p && io->end->side == e->side) left = true;
         bool gone = e->side == 0 ? p->state != P_CONNECTED : !p->srv_ends || !connected_client(e);
         um_unlock(&g_pl);
-        bool stop = um_stopping();
-        if (wait && left && !gone && !stop) um_wait_one(wait, 100000);     /* set by the reader (10 ms at most) */
-        um_ob_unref(wait);
         if (!left) return ST_SUCCESS;
         if (gone) return ST_PIPE_BROKEN;
-        if (stop) return ST_CANCELLED;
-        if (!wait) sched_wait();
+        if (um_stopping()) return ST_CANCELLED;
+        change_wait(p, gen);
     }
 }
 
@@ -756,6 +735,7 @@ static UINT32 listen(PipeEnd *e, UINT64 event, UINT64 iosb)
     for (;;) {
         um_lock(&g_pl);
         UmPipe *p = e->pipe;
+        UINT32 gen = waitq_gen(&p->change);
         if (p->state == P_DISCONNECTED) p->state = P_LISTENING;
         st = p->state == P_CONNECTED ? ST_PIPE_CONNECTED :
              p->state == P_CLOSING ? ST_PIPE_CLOSING : ST_PENDING;
@@ -765,7 +745,7 @@ static UINT32 listen(PipeEnd *e, UINT64 event, UINT64 iosb)
         if (st != ST_PENDING || e->async) break;
         if (e->nowait) { st = ST_PIPE_LISTENING; break; }
         if (um_stopping()) { st = ST_CANCELLED; break; }
-        sched_wait();
+        change_wait(p, gen);
         um_lock(&g_pl);
         bool now = e->pipe->state == P_CONNECTED || e->pipe->state == P_CLOSING;
         um_unlock(&g_pl);
@@ -790,6 +770,7 @@ static UINT32 disconnect(PipeEnd *e)
         p->gen++;                                           /* the client is cut off */
         ring_reset(&p->r[0]);
         ring_reset(&p->r[1]);
+        waitq_wake(&p->change);
         for (PipeIo *io = g_io, *next; io; io = next) {
             next = io->next;
             if (io->end->pipe == p && io->op != IO_LISTEN)

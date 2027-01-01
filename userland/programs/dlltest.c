@@ -13,6 +13,7 @@
 __declspec(dllimport) int testdll_add(int a, int b);
 __declspec(dllimport) int testdll_get_tls(void);
 __declspec(dllimport) void testdll_set_tls(int v);
+__declspec(dllimport) void testdll_watch_end(BOOL wait);
 __declspec(dllimport) long testdll_process_attach(void);
 __declspec(dllimport) long testdll_thread_attach(void);
 
@@ -286,8 +287,39 @@ static void delay_loads(void)
     CHECK(code == 1285 && dl_iat[1][0] == 0);                  /* ERROR_DELAY_LOAD_FAILED */
 }
 
+/* As on Windows, a program's other threads have ended by the time its DLLs
+ * are told that it ends, and a lock one of them held, which DllMain then
+ * waits for, ends it */
+static DWORD ended_with(const char *how)
+{
+    char exe[MAX_PATH], cmd[MAX_PATH + 16];
+    GetModuleFileNameA(0, exe, sizeof(exe));
+    snprintf(cmd, sizeof(cmd), "\"%s\" %s", exe, how);
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    DWORD code = 0;
+    if (!CreateProcessA(exe, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi)) return 0;
+    if (WaitForSingleObject(pi.hProcess, 20000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 99);
+    GetExitCodeProcess(pi.hProcess, &code);
+    if (code != 42 && code != 5) printf("dlltest %s: exit code %lu\n", how, (unsigned long)code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+static void ends(void)
+{
+    CHECK(ended_with("end") == 42);
+    DWORD code = ended_with("endlock");
+    CHECK(code != 44 && code != 99);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strncmp(argv[1], "end", 3)) {
+        testdll_watch_end(argv[1][3] != 0);
+        ExitProcess(5);
+    }
     if (argc > 1 && !strcmp(argv[1], "child")) {
         printf("FAIL: the child started although testdll refused to load\n");   /* (never runs) */
         return 3;
@@ -325,6 +357,7 @@ int main(int argc, char **argv)
     CHECK(p != NULL);
     FreeLibrary(k);
 
+    ends();
     many_modules();
     ordinals();
     imagelist_stream();

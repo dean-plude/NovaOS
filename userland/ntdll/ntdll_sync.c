@@ -13,6 +13,7 @@
 #include <winternl.h>
 #include <winnt.h>
 
+void *memset(void *d, int c, SIZE_T n);
 static ULONG cur_tid(void) { return *(ULONG *)(NtCurrentTebBytes() + TEB_CLIENT_ID + sizeof(HANDLE)); }
 static void  yield(void)   { NtYieldExecution(); }
 /* Waiting on another thread: yield the first few rounds, then sleep a tick
@@ -86,6 +87,12 @@ static NTSTATUS cs_owned(PRTL_CRITICAL_SECTION cs, ULONG tid)
     return STATUS_SUCCESS;
 }
 
+/* The process is ending, with this thread alone: a lock another had is
+ * never released, and a wait for it ends the process, as on Windows */
+static BOOLEAN g_alone;
+static NTSTATUS g_alone_status;
+static void alone(void) { if (g_alone) NtTerminateProcess(NtCurrentProcess(), g_alone_status); }
+
 NTSTATUS NTAPI RtlEnterCriticalSection(PRTL_CRITICAL_SECTION cs)
 {
     ULONG tid = cur_tid();
@@ -100,6 +107,7 @@ NTSTATUS NTAPI RtlEnterCriticalSection(PRTL_CRITICAL_SECTION cs)
         YieldProcessor();
     }
     if (InterlockedIncrement(&cs->LockCount) == 0) return cs_owned(cs, tid);
+    alone();
     NtWaitForSingleObject(cs_event(cs), FALSE, 0);
     return cs_owned(cs, tid);                        /* we were handed ownership */
 }
@@ -182,6 +190,7 @@ NTSTATUS NTAPI RtlWaitOnAddress(const volatile void *addr, const void *cmp, SIZE
     int b = wq_of(addr);
     wq_lock(b);
     if (!same_value(addr, cmp, size)) { wq_unlock(b); return STATUS_SUCCESS; }
+    if (!timeout) alone();                                          /* (nobody is left to wake it) */
     w.next = g_wq[b].head;
     g_wq[b].head = &w;
     wq_unlock(b);
@@ -403,6 +412,17 @@ NTSYSAPI NTSTATUS NTAPI RtlRunOnceExecuteOnce(PRTL_RUN_ONCE once, PRTL_RUN_ONCE_
 static volatile LONG g_slist_lock;
 static void sl_lock(void)   { while (__atomic_exchange_n(&g_slist_lock, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause(); }
 static void sl_unlock(void) { __atomic_store_n(&g_slist_lock, 0, __ATOMIC_RELEASE); }
+
+/* This thread is the process's only one from here on, and ends it with
+ * @status (RtlExitUserProcess).  (Waiters' entries were on the stacks of
+ * the threads that have gone, and those may have held the locks.) */
+void nova_sync_alone(NTSTATUS status)
+{
+    memset(g_wq, 0, sizeof(g_wq));
+    g_slist_lock = 0;
+    g_alone_status = status;
+    g_alone = TRUE;
+}
 
 #ifdef _WIN64
 #define SL_FIRST(h)      ((PSLIST_ENTRY)(h)->Alignment)

@@ -1028,3 +1028,12 @@ void RtlNovaInitExceptions(void)
     g_veh = g_vch = 0;
     g_top_filter = 0;
 }
+
+/* (see nova_sync_alone: a thread that has gone may have held these) */
+void nova_exc_alone(void)
+{
+    g_veh_lock = 0;
+#ifdef _WIN64
+    g_dyn_lock = 0;
+#endif
+}

@@ -21457,6 +21457,26 @@ offset after a long DLL name: ImageGlass's "+0x24c63" was really
 - `tests/tools/test_headset.py` runs that code against the test headset of
   the bluetooth boot without a machine.
 
+## Waiting programs let a processor rest
+
+- A service waits for requests on a pipe (`ConnectNamedPipe`), and the
+  kernel looked at every tick whether one had come, 100 times a second
+  for each. The services that took over the kernel's parts made that so
+  common that a second processor often never stopped its timer. A
+  blocking read, write or wait for a client now sleeps until the pipe
+  changes; so does a console program waiting for a key, and the event
+  log's service.
+- Waits that look again now and then, in case they missed something, all
+  do so at the same tick (`sched_to_look`), one in ten; each had its own.
+- A thread in `Sleep` no longer wakes at every tick to see whether its
+  program has been ended: ending a program or a thread wakes its waiting
+  and sleeping threads (`um_wake_to_end`), which also makes it end sooner.
+- Threads that only the first processor may run no longer wake the
+  others, and the mixer (`audiodg.exe`), woken at every tick, is one of
+  them again (`sched_pin_current`), as it was in the kernel.
+- The kernel's log says which thread it is when one keeps a processor's
+  timer going.
+
 ## A lock in use never looks like one that isn't set up
 
 FFmpeg stopped in the middle of an encode in one of some thirty app test
@@ -21482,6 +21502,24 @@ adds. Lazarus's LCL counts on that space: PeaZip's menu names were cut
 short ("Brows", "Organi") once NovaOS used the LCL's own measurement without
 the extra. guitest checks that an owner-drawn bar item is wider than its
 measured width by a few characters.
+
+## The pointers' shapes come from a program
+
+- The arrow, the I-beam, the busy ring and the other system pointers are
+  drawn by `user32.dll` (`userland/user32/pointers.c`), for programs that
+  ask for their images and for `dwm.exe`, which gives the kernel each of
+  them once. The kernel moves them over the screen as before.
+
+## A program's other threads end before it cleans up
+
+- `ExitProcess` ends the program's other threads first and only then
+  tells its DLLs (`DLL_PROCESS_DETACH`), as Windows does
+  (`NtTerminateProcess` with no process handle). They ran on during the
+  clean-up, and one that used what a DLL had just taken down could crash
+  a program that was closing.
+- A lock such a thread held is never released: a DLL that waits for it
+  then ends the program, as on Windows, rather than hanging it.
+- `dlltest` checks both.
 
 ## Title bars show × and vertical bars in ASCII
 

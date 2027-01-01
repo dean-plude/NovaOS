@@ -2908,7 +2908,7 @@ UmThread *um_create_thread(UmProcess *p, UINT64 start, UINT64 arg, UINT64 stack_
     reap_threads(p);
     int slot = -1;
     for (int i = 0; i < p->lay.max_threads; i++) if (!p->threads[i]) { slot = i; break; }
-    if (slot < 0 || p->kill_pending) {
+    if (slot < 0 || p->kill_pending || p->ending) {
         um_unlock_excl(&p->lock);
         kfree(t); kernel_free_pages(fpu, 1);
         *status = slot < 0 ? 0xC0000059u /* TOO_MANY_THREADS */ : 0xC000010Au /* PROCESS_IS_TERMINATING */;
@@ -3335,6 +3335,43 @@ void um_exit_thread(UINT32 status)
     sched_exit_current();
 }
 
+/* NtTerminateProcess(NULL): every other thread of the caller's process ends,
+ * and has ended on return, so that the DLLs clean up after a program undisturbed.
+ * (The second thread to end the process is one of those.) */
+void um_end_other_threads(UINT32 status)
+{
+    UmThread *me = UmCurrentThread();
+    UmProcess *p = me->proc;
+    um_lock_excl(&p->lock);
+    bool first = !p->ending || p->ending == me;
+    if (first) p->ending = me;
+    for (int i = 0; first && i < p->lay.max_threads; i++) {
+        UmThread *t = p->threads[i];
+        if (!t || t == me || t->exited || t->terminate) continue;
+        t->term_status = status;
+        t->terminate = true;
+        if (t->kt && t->park == 1 && t->last_sys == SYSCALL_NtWaitForAlertByThreadId) {
+            __atomic_store_n(&t->alerted, 1, __ATOMIC_RELEASE);
+            sched_unblock(t->kt);
+        }
+    }
+    IrqState s = ob_lock();
+    if (first) um_wake_to_end(p, NULL);
+    ob_unlock(s);
+    um_unlock_excl(&p->lock);
+    if (!first) um_exit_thread(status);
+    UINT64 until = sched_ticks() + 300;              /* (one stuck in a driver is not waited for forever) */
+    for (int i = 0; i < p->lay.max_threads && !um_stopping(); i++) {
+        um_lock_excl(&p->lock);
+        UmThread *t = p->threads[i];
+        UmObject *o = t && t != me && !t->exited ? um_ob_ref(&t->ob) : NULL;
+        um_unlock_excl(&p->lock);
+        UINT64 now = sched_ticks();
+        if (o) um_wait_one(o, now < until ? (INT64)(until - now) * 100000 : 0);
+        um_ob_unref(o);
+    }
+}
+
 void um_exit_process(UINT32 status)
 {
     UmProcess *p = UmCurrent();
@@ -3342,6 +3379,7 @@ void um_exit_process(UINT32 status)
     if (!p->kill_pending) {
         p->kill_status = status;
         p->kill_pending = true;
+        um_wake_to_end(p, NULL);
     }
     ob_unlock(s);
     um_exit_thread(status);
@@ -3604,6 +3642,7 @@ void UmKill(UmProcess *p, UINT32 status)
         p->kill_status = status;
         ksnprintf(p->why, sizeof(p->why), "%s", status == UM_STATUS_CONTROL_C_EXIT ? "stopped (Ctrl+C)" : "terminated");
         p->kill_pending = true;
+        um_wake_to_end(p, NULL);
     }
     ob_unlock(s);
 }

@@ -52,7 +52,7 @@ bool        UmSpawnDetachedOwn(RamNode *exe, const char *cmdline, RamNode *cwd);
 bool        UmSpawnDetachedFull(RamNode *exe, const char *cmdline, RamNode *cwd);
 /* ... as the system, in no account's sign-in, so a sign-out leaves it
  * running: one of the programs the desktop keeps going */
-enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_SYSTEMS };          /* services.exe, lsass.exe, logonui.exe */
+enum { UM_SERVICES = 1, UM_LSASS, UM_LOGONUI, UM_DWM, UM_SYSTEMS };  /* services.exe, lsass.exe, logonui.exe, dwm.exe */
 bool        UmSpawnSystem(int which, RamNode *exe, const char *cmdline, RamNode *cwd);
 /* That one ended a moment ago (true once): start it again */
 bool        UmSystemEnded(int which);

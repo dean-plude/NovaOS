@@ -272,12 +272,12 @@ set(KERNEL_C_SOURCES
     fs/ramfs.c
     fs/fsec.c
     gdi/gdi.c
-    gdi/raster.c
     gdi/syscursor.c
     wm/wm.c
     wm/desktop.c
     wm/logon.c
     wm/shell.c
+    wm/dwm.c
     wm/clipboard.c
     wm/input.c
     wm/kbdlayout.c

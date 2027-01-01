@@ -126,8 +126,8 @@ The compositor, the shell, and the sign-in and UAC screens: three programs
 the kernel starts itself and watches.
 
 - **Connects by** a small set of private system calls that only the
-  process the kernel started for that job may make: map a window's bitmap
-  read-only, take the input queue, present a frame. The kernel checks the
+  process the kernel started for that job may make: copy what a window's
+  program drew, take the input queue, show a frame. The kernel checks the
   process, not its name.
 - **Rights**: the shell's are the user's, as Explorer's are: it starts the
   user's programs. The other two have none of the user's. A compositor with the
@@ -251,8 +251,12 @@ connection point and takes 14,769 lines out.
    `logonui.exe`, so the fonts and the drawing that only programs do go to
    `novaui.dll`. The window manager blends what it is given, in its own
    colours (done)
-4. The compositor and window frames, and with them the rest of
-   `kernel/gdi/`
+4. The compositor and window frames: `dwm.exe`, which the desktop starts
+   before anything else, as the system, and watches. The kernel keeps the
+   windows and the screens: it says what there is to draw and what changed,
+   copies it the pixels a window's program drew, and puts the part it has
+   drawn on the screens under the pointer (`novadwm.h`). The screen stays
+   as it was while there is none (done)
 
 **Stage 4: devices.**
 
@@ -309,3 +313,4 @@ Lines under `kernel/`, from
 | HID game controllers, in `dinput8.dll` and `winmm.dll` | 123,552 | 123,167 |
 | Console screen buffers, in `novacon.dll` | 123,167 | 122,423 |
 | Bluetooth headsets' sound, into `audiodg.exe` | 122,423 | 121,534 |
+| Drawing the desktop, as `dwm.exe` | 121,534 | 120,605 |

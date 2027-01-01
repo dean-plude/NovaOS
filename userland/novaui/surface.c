@@ -1,14 +1,13 @@
 /*
- * surface.c — novaui.dll's drawing half: the surface kernel/gdi/raster.c
- * draws on is the client area being painted, and an app's callbacks are
- * called with logical pixels (surface.h, novaui.h)
+ * surface.c — novaui.dll's drawing half: the surface raster.c draws on is
+ * the client area being painted, and an app's callbacks are called with logical pixels (surface.h, novaui.h)
  */
 #include <novaui.h>
 #include <stdio.h>
-#include "../../kernel/gdi/raster.h"
+#include "raster.h"
 #include "surface.h"
 
-/* What raster.c takes from the kernel's heap */
+/* What the files shared with the kernel, and raster.c, take from a heap */
 void *kmalloc(size_t n) { return nui_alloc(n, 0); }
 void *kzalloc(size_t n) { return nui_alloc(n, 1); }
 void  kfree(void *p)    { nui_release(p); }
@@ -46,14 +45,14 @@ void nui_free(WND *w)
     nui_release(w);
 }
 
-/* The surface, @w_px x @h_px device pixels at @px */
-static void target(unsigned *px, int w_px, int h_px, int scale)
+void UiSurface(UINT32 *px, GdiRect dev, int scale, bool bgr)
 {
-    g = (GdiSurface){ .base = px, .buf = px, .bstride = w_px, .bx1 = w_px, .by1 = h_px,
-                      .dw = w_px, .dh = h_px, .s = scale, .lw = w_px / scale, .lh = h_px / scale,
-                      .bgr = true, .ready = true };
+    g = (GdiSurface){ .buf = px - (INT64)dev.y * dev.w - dev.x, .bstride = dev.w, .bx0 = dev.x, .by0 = dev.y,
+                      .bx1 = dev.x + dev.w, .by1 = dev.y + dev.h, .s = scale, .bgr = bgr, .ready = true };
     GdiSetBounds(NULL);
 }
+
+static void target(unsigned *px, int w_px, int h_px, int scale) { UiSurface(px, RECT(0, 0, w_px, h_px), scale, true); }
 
 void nui_paint(WND *w, unsigned *px, int w_px, int h_px)
 {

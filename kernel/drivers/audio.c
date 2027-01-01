@@ -192,6 +192,7 @@ static void silence(Dev *t, UINT64 hw)
 
 void AudioMixerTick(NovaSoundState *out)
 {
+    sched_pin_current();                              /* (woken on every tick: on CPU 0, so that another can idle on) */
     sched_sleep_tick();
     if (g.ticks++ % 50 == 0) HdaPollJacks();          /* headphones in or out (twice a second) */
     memset(out, 0, sizeof(*out));

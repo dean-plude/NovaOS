@@ -3342,6 +3342,7 @@ void um_exit_process(UINT32 status)
     if (!p->kill_pending) {
         p->kill_status = status;
         p->kill_pending = true;
+        um_wake_to_end(p, NULL);
     }
     ob_unlock(s);
     um_exit_thread(status);
@@ -3604,6 +3605,7 @@ void UmKill(UmProcess *p, UINT32 status)
         p->kill_status = status;
         ksnprintf(p->why, sizeof(p->why), "%s", status == UM_STATUS_CONTROL_C_EXIT ? "stopped (Ctrl+C)" : "terminated");
         p->kill_pending = true;
+        um_wake_to_end(p, NULL);
     }
     ob_unlock(s);
 }

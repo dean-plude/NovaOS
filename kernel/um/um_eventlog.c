@@ -18,6 +18,7 @@
 #include "../ke/printf.h"
 #include "../ke/spinlock.h"
 #include "../ke/scheduler.h"
+#include "../ke/waitq.h"
 #include "../ke/probe.h"
 #include "../hal/rtc.h"
 #include "../lib/string.h"
@@ -36,6 +37,7 @@ typedef struct EvItem {
 } EvItem;
 
 static KSpinLock g_lock = KSPINLOCK_INIT;
+static WaitQueue g_news = WAITQ_INIT;        /* an event was reported, or written */
 static EvItem *g_head, *g_tail;
 static UINT32 g_seq, g_done, g_bytes, g_dropped;
 static UINT64 g_fetched;                    /* tick of the service's last fetch (0: never) */
@@ -59,6 +61,7 @@ static void queue(EvItem *e)
         g_dropped++;
     }
     spin_unlock_irqrestore(&g_lock, s);
+    waitq_wake(&g_news);
     while (drop) { EvItem *n = drop->next; kfree(drop); drop = n; }
 }
 
@@ -206,6 +209,8 @@ static UINT64 fetch(UINT64 ptr)
     if (!buf && room) return 0;
     UINT32 count = 0, used = 0;
     for (;;) {
+        UINT32 gen = waitq_gen(&g_news);
+        UINT64 now = sched_ticks();
         IrqState s = spin_lock_irqsave(&g_lock);
         g_fetched = sched_ticks() | 1;
         for (EvItem *e = g_head; e; e = e->next) {
@@ -221,8 +226,8 @@ static UINT64 fetch(UINT64 ptr)
         }
         q[4] = g_dropped;
         spin_unlock_irqrestore(&g_lock, s);
-        if (count || sched_ticks() >= end) break;
-        sched_sleep_until(NULL, sched_ticks() + 1);
+        if (count || now >= end || um_stopping()) break;
+        waitq_wait(&g_news, gen, end - now);
     }
     q[3] = count;
     bool ok = NT_SUCCESS(CopyToUser((void *)(uintptr_t)(ptr + 3 * sizeof(UINT32)), &q[3], 2 * sizeof(UINT32))) &&
@@ -247,6 +252,7 @@ static UINT64 commit(UINT32 seq)
     }
     if (g_done < seq) g_done = seq;
     spin_unlock_irqrestore(&g_lock, s);
+    waitq_wake(&g_news);
     while (drop) { EvItem *n = drop->next; kfree(drop); drop = n; }
     return 1;
 }
@@ -260,13 +266,14 @@ static UINT64 sync(UINT32 ms)
     spin_unlock_irqrestore(&g_lock, s);
     UINT64 end = sched_ticks() + ((ms > 3000 ? 3000 : ms) + 9) / 10;
     for (;;) {
+        UINT32 gen = waitq_gen(&g_news);
         s = spin_lock_irqsave(&g_lock);
         bool done = g_done >= want, alive = g_fetched && sched_ticks() + 1 - g_fetched < EV_ALIVE_TICKS;   /* (g_fetched is odd: up to now + 1) */
         spin_unlock_irqrestore(&g_lock, s);
         if (done) return 1;
         if (!alive) return 2;
         if (sched_ticks() >= end) { kprintf("[EVENTLOG] the service has not written event %u yet\n", want); return 0; }
-        sched_sleep_until(NULL, sched_ticks() + 1);
+        waitq_wait(&g_news, gen, sched_to_look());
     }
 }
 

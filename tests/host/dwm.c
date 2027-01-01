@@ -20,6 +20,7 @@ unsigned nui_modifiers(void) { return 0; }
 void  UiLog(const char *fmt, ...) { (void)fmt; }
 void  SysUrgent(void) {}
 void  SysWait(unsigned ms) { (void)ms; }
+void  SysPointers(int scale, bool arrow) { (void)scale; (void)arrow; }
 void *SysRoom(unsigned long long n) { return calloc(1, n); }
 void  SysFree(void *p) { free(p); }
 

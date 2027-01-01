@@ -50,6 +50,7 @@ struct UmConsole {
         UINT32      status, result;
     } call;
     KSpinLock       in_lock;                 /* the input queue and pend[] */
+    WaitQueue       in_waitq;                /* something was typed */
     UmConInput      in[IN_RECS];
     UINT32          in_head, in_tail;
     volatile bool   in_eof;
@@ -82,7 +83,7 @@ UmConsole *UmConsoleNew(void)
     c->ob->ptr  = c;
     c->refs = 1;
     c->in_lock  = c->screen_lock = (KSpinLock)KSPINLOCK_INIT;
-    c->waitq    = (WaitQueue)WAITQ_INIT;
+    c->waitq    = c->in_waitq = (WaitQueue)WAITQ_INIT;
     c->in_mode  = CON_IN_DEFAULT;
     c->out_mode = CON_OUT_DEFAULT;
     c->cols = 80;
@@ -353,6 +354,7 @@ static void in_changed(UmConsole *c)
     if (sig && !c->ob->signaled) um_ob_wake_boost(c->ob, BOOST_KEYBOARD);   /* (console input, as from the keyboard) */
     c->ob->signaled = sig;
     ob_unlock(s);
+    if (sig) waitq_wake_boost(&c->in_waitq, BOOST_KEYBOARD, 0);
 }
 
 static bool is_key(const UmConInput *r)  { return r->type == CON_KEY_EVENT; }
@@ -469,6 +471,7 @@ int um_console_read(UmConsole *c, char *buf, int cap, UmProcess *p)
     if (!c) return 0;                                   /* no console: end of file */
     if (cap <= 0) return 0;
     for (;;) {
+        UINT32 gen = waitq_gen(&c->in_waitq);
         IrqState s = spin_lock_irqsave(&c->in_lock);
         bool line = c->in_mode & CON_ENABLE_LINE_INPUT;
         int n = 0;
@@ -502,7 +505,7 @@ int um_console_read(UmConsole *c, char *buf, int cap, UmProcess *p)
         }
         spin_unlock_irqrestore(&c->in_lock, s);
         if (p && um_stopping()) return -1;
-        sched_wait();
+        waitq_wait(&c->in_waitq, gen, sched_to_look());
     }
 }
 
@@ -512,6 +515,7 @@ int um_console_records(UmConsole *c, UmConInput *out, int max, bool remove, bool
 {
     if (!c) return 0;
     for (;;) {
+        UINT32 gen = waitq_gen(&c->in_waitq);
         IrqState s = spin_lock_irqsave(&c->in_lock);
         int n = 0;
         for (UINT32 i = c->in_tail; i != c->in_head && n < max; i++) out[n++] = c->in[i % IN_RECS];
@@ -522,7 +526,7 @@ int um_console_records(UmConsole *c, UmConInput *out, int max, bool remove, bool
         }
         spin_unlock_irqrestore(&c->in_lock, s);
         if (um_stopping()) return -1;
-        sched_wait();
+        waitq_wait(&c->in_waitq, gen, sched_to_look());
     }
 }
 

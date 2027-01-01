@@ -255,8 +255,8 @@ connection point and takes 14,769 lines out.
    before anything else, as the system, and watches. The kernel keeps the
    windows and the screens: it says what there is to draw and what changed,
    copies it the pixels a window's program drew, and puts the part it has
-   drawn on the screens under the pointer (`novadwm.h`). The screen stays
-   as it was while there is none (done)
+   drawn on the screens under the pointer (`novadwm.h`), whose shapes it
+   draws for it too. The screen stays as it was while there is none (done)
 
 **Stage 4: devices.**
 
@@ -314,3 +314,5 @@ Lines under `kernel/`, from
 | Console screen buffers, in `novacon.dll` | 123,167 | 122,423 |
 | Bluetooth headsets' sound, into `audiodg.exe` | 122,423 | 121,534 |
 | Drawing the desktop, as `dwm.exe` | 121,534 | 120,605 |
+| The pointers' shapes, in `user32.dll` | 120,605 | 120,160 |
+| (Waiting threads sleep until there is something) | 120,160 | 120,205 |

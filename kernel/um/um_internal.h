@@ -562,6 +562,10 @@ void       UmGuiGpuStart(UmProcess *p, UINT32 hwnd);
 /* Wait until @o is signaled (acquiring it), @timeout_100ns passes (-1:
  * forever) or the process is being killed. */
 UINT32     um_wait_one(UmObject *o, INT64 timeout_100ns);
+void       um_sleep(UINT64 time_100ns);          /* or until the calling thread is to end */
+/* Caller holds ob_lock, and has set kill_pending of @p or terminate of @t
+ * (the other NULL): their threads that wait on objects or sleep see it now */
+void       um_wake_to_end(const UmProcess *p, const UmThread *t);
 void       um_abandon_mutants(UmProcess *p, UmThread *t);
 
 /* um_security.c: tokens, security descriptors, access checks */

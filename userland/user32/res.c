@@ -3,6 +3,7 @@
  * .ico files), cursors, bitmaps; the system's own icons
  */
 #include "u32.h"
+#include <novapointer.h>
 
 static void *s_malloc(size_t n) { return malloc(n); }
 static void *s_realloc(void *p, size_t n) { return realloc(p, n); }
@@ -422,23 +423,16 @@ HICON sys_icon(int which)
     return (HICON)cache[k][0];
 }
 
-/* NovaOS's drawing of system pointer @which at @scale (the kernel draws
- * the same outlines on the screen), or NULL if there is no such pointer */
+/* System pointer @which at @scale, or NULL if there is no such pointer */
 static Icon *sys_cursor_image(int which, int scale)
 {
-    int side = 32 * scale;
-    DWORD *buf = malloc(16 + (size_t)side * side * 4);
-    if (!buf) return NULL;
-    Icon *ic = NULL;
-    if (NtNovaGuiCtl(0, CTL_SYSCURSOR_IMAGE, (ULONG_PTR)(which | scale << 16), buf) && (int)buf[0] == side) {
-        ic = new_icon(side, side);
-        if (ic) {
-            memcpy(ic->argb, buf + 4, (size_t)side * side * 4);
-            ic->hot.x = (LONG)buf[2]; ic->hot.y = (LONG)buf[3];
-            ic->cursor = 1; ic->shared = 1; ic->sys = which;
-        }
-    }
-    free(buf);
+    int side = NOVA_POINTER_BOX * scale, hx, hy;
+    which = NovaPointerCanon(which);
+    Icon *ic = which ? new_icon(side, side) : NULL;
+    if (!ic) return NULL;
+    NovaPointerDraw(which, scale, 0, FALSE, (unsigned *)ic->argb, &hx, &hy);
+    ic->hot.x = hx; ic->hot.y = hy;
+    ic->cursor = 1; ic->shared = 1; ic->sys = which;
     return ic;
 }
 
@@ -745,7 +739,7 @@ void cursor_to_kernel(HCURSOR c, int hidden)
     sent_serial = serial; sent_hidden = hidden; sent_scale = s;
     if (hidden) { NtNovaGuiCtl(0, CTL_SET_CURSOR, 1, NULL); return; }
     if (!ic || ic->sys == 32512) { NtNovaGuiCtl(0, CTL_SET_CURSOR, 0, NULL); return; }
-    if (ic->sys) {                                  /* the kernel draws it, sharp at any scale */
+    if (ic->sys) {                                  /* the kernel has it, sharp at any scale (novapointer.h) */
         if (!NtNovaGuiCtl(0, CTL_SET_CURSOR, 3, (PVOID)(ULONG_PTR)ic->sys)) NtNovaGuiCtl(0, CTL_SET_CURSOR, 0, NULL);
         return;
     }
@@ -762,7 +756,8 @@ USERAPI BOOL SetSystemCursor(HCURSOR c, DWORD id)
     if (!ic) { SetLastError(1402 /* ERROR_INVALID_CURSOR_HANDLE */); return FALSE; }
     int s = display_scale();
     INT32 *buf = cursor_blob(ic, s);
-    BOOL ok = buf && NtNovaGuiCtl(0, CTL_SET_SYSCURSOR, id | (s > 1 ? 0x10000 : 0), buf);
+    int which = NovaPointerCanon((int)id);
+    BOOL ok = buf && which && NtNovaGuiCtl(0, CTL_SET_SYSCURSOR, (ULONG_PTR)which | (s > 1 ? 0x10000 : 0), buf);
     free(buf);
     if (!ok) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     DestroyCursor(c);

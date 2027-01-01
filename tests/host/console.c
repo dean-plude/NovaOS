@@ -46,8 +46,9 @@ void um_ob_wake(UmObject *o) { o->signaled = true; }
 void um_ob_wake_boost(UmObject *o, int boost) { (void)boost; o->signaled = true; }
 UmObject *um_ob_ref(UmObject *o) { o->refs++; return o; }
 void um_ob_unref(UmObject *o) { if (!--o->refs) free(o); }
-void sched_wait(void) { abort(); }
+uint64_t sched_to_look(void) { return 10; }
 void waitq_wake(WaitQueue *q) { q->gen++; }
+void waitq_wake_boost(WaitQueue *q, int boost, UINT32 tag) { (void)boost; (void)tag; q->gen++; }
 void waitq_wait(WaitQueue *q, UINT32 gen, UINT64 ticks)
 {
     (void)ticks;

@@ -270,7 +270,8 @@ static void waiter_unlink(UmThread *me)
 
 /* Wait on @n objects: any one (index returned) or all of them.  The waiter
  * sleeps on the object list until a signaler wakes it (um_ob_wake), the
- * timeout passes, or 100 ms go by (then it looks again anyway). */
+ * timeout passes, it is to end (um_wake_to_end), or the next tick of ten a
+ * second comes (then it looks again anyway). */
 static UINT32 wait_objects(UmObject **o, int n, bool all, INT64 timeout_100ns)
 {
     UmThread *me = UmCurrentThread();
@@ -303,7 +304,7 @@ static UINT32 wait_objects(UmObject **o, int n, bool all, INT64 timeout_100ns)
         me->wait_next = g_waiters;
         g_waiters = me;
         ob_unlock(s);
-        UINT64 nap = sched_tick_tsc(sched_ticks() + 10);
+        UINT64 nap = sched_tick_tsc(sched_ticks() + sched_to_look());
         for (int i = 0; i < n; i++)                         /* a timer wakes it when due */
             if (o[i]->type == UO_TIMER && o[i]->due && o[i]->due < nap) nap = o[i]->due;
         sched_sleep_until_tsc(&me->wake, until < nap ? until : nap);
@@ -312,6 +313,17 @@ static UINT32 wait_objects(UmObject **o, int n, bool all, INT64 timeout_100ns)
         ob_unlock(s);
     }
 }
+
+void um_wake_to_end(const UmProcess *p, const UmThread *t)
+{
+    for (UmThread *w = g_waiters; w; w = w->wait_next) {
+        if ((w->proc != p && w != t) || w->wake) continue;
+        w->wake = 1;
+        if (w->kt) sched_unblock(w->kt);
+    }
+}
+
+void um_sleep(UINT64 time_100ns) { wait_objects(NULL, 0, false, (INT64)time_100ns); }
 
 UINT32 um_wait_one(UmObject *o, INT64 timeout_100ns)
 {
@@ -600,7 +612,7 @@ static UINT64 sys_wait_alert(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         if (__atomic_exchange_n(&me->alerted, 0, __ATOMIC_ACQ_REL)) return 0x101;   /* STATUS_ALERTED */
         if (um_stopping()) return ST_THREAD_IS_TERMINATING;
         if (t == 0 || rdtsc() >= until) return ST_TIMEOUT;
-        UINT64 nap = sched_tick_tsc(sched_ticks() + 10);
+        UINT64 nap = sched_tick_tsc(sched_ticks() + sched_to_look());
         sched_sleep_until_tsc(&me->alerted, until < nap ? until : nap);
     }
 }
@@ -666,7 +678,7 @@ static UINT64 keyed_op(UINT64 h, UINT64 key, UINT64 timeout_ptr, bool release)
                 if (!met) st = stop ? ST_THREAD_IS_TERMINATING : ST_TIMEOUT;
                 break;
             }
-            UINT64 nap = sched_tick_tsc(sched_ticks() + 10);
+            UINT64 nap = sched_tick_tsc(sched_ticks() + sched_to_look());
             sched_sleep_until_tsc(&me.done, until < nap ? until : nap);
         }
     }
@@ -763,6 +775,9 @@ static UINT64 sys_terminate_thread(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (!t->exited && !t->terminate) {
         t->term_status = (UINT32)a2;
         t->terminate = true;
+        IrqState s = ob_lock();
+        um_wake_to_end(NULL, t);
+        ob_unlock(s);
     }
     um_ob_unref(o);
     return ST_SUCCESS;

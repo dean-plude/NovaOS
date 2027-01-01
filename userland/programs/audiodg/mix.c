@@ -139,7 +139,7 @@ static void mix_chunk(Device *d, unsigned long long at, unsigned n)
         g_io[j] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     NovaSoundIo io = { d->id, n, at, (ULONG_PTR)g_io };
-    NtNovaAudioCtl(g_cards, SOUND_PLAY, 0, &io);
+    CardCtl(SOUND_PLAY, d->id, &io);
 }
 
 static void play(Device *d)
@@ -231,13 +231,13 @@ static void record(Device *d)
     for (int i = 0; i < STREAMS && !want; i++) want = records_from(&g_s[i], d);
     if (want != d->run) {
         d->run = want;
-        NtNovaAudioCtl(g_cards, SOUND_RECORD, d->id, (void *)(ULONG_PTR)want);
+        CardCtl(SOUND_RECORD, d->id, (void *)(ULONG_PTR)want);
     }
     if (!want) return;
     unsigned most = NOVASOUND_IO / 2 / d->channels;
     for (;;) {
         NovaSoundIo io = { d->id, most, 0, (ULONG_PTR)g_io };
-        LONG_PTR n = NtNovaAudioCtl(g_cards, SOUND_RECORDED, 0, &io);
+        LONG_PTR n = CardCtl(SOUND_RECORDED, d->id, &io);
         if (n <= 0) return;
         for (int i = 0; i < STREAMS; i++) if (records_from(&g_s[i], d)) give(&g_s[i], d, (unsigned)n);
         if (n < (LONG_PTR)most) return;

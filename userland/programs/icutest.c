@@ -22,7 +22,6 @@ BOOL  WINAPI IsValidLocaleName(LPCWSTR name);
 BOOL  WINAPI EnumSystemLocalesEx(BOOL (CALLBACK *fn)(LPWSTR, DWORD, LPARAM), DWORD flags, LPARAM p, LPVOID r);
 
 #ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
-#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
 
 typedef unsigned short UChar;   /* wchar_t is 16-bit here, so L"" literals are UTF-16 */

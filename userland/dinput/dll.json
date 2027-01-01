@@ -1,3 +1,4 @@
 {
-  "deps": ["user32", "kernel32", "ntdll"]
+  "deps": ["hid", "user32", "kernel32", "ntdll"],
+  "sources": ["dinput", "hidpad"]
 }

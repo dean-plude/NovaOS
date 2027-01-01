@@ -1,9 +1,10 @@
 /*
- * novapad.h — game controllers as NovaOS's kernel keeps them
+ * novapad.h — game controllers as NovaOS's kernel keeps them: Xbox ones
+ * (novahidpad.h: every controller, HID ones too)
  *
  * NtNovaGuiCtl(0, CTL_GAMEPAD, op | n << 8, ptr) reads the controller
  * slots of kernel/drivers/gamepad.h (whose PadInfo and PadState these
- * mirror): xinput1_4.dll, dinput8.dll and the self-test padtest use it.
+ * mirror): xinput1_4.dll and novahidpad.h use it.
  * Raw Input (user32), hid.dll, setupapi and cfgmgr32 also use its raw HID
  * side: each controller's report descriptor and input reports, and the
  * controller a HID device handle reads (kernel/um/um_hid.c).
@@ -17,7 +18,7 @@
 
 #define NOVA_PAD_XBOX360 1
 #define NOVA_PAD_XBOXONE 2
-#define NOVA_PAD_HID     3
+#define NOVA_PAD_HID     3                /* (novahidpad.h only) */
 
 enum { NOVA_PAD_X, NOVA_PAD_Y, NOVA_PAD_Z, NOVA_PAD_RX, NOVA_PAD_RY, NOVA_PAD_RZ, NOVA_PAD_SLIDER, NOVA_PAD_DIAL, NOVA_PAD_AXES };
 

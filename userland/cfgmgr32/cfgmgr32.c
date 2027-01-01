@@ -104,12 +104,12 @@ static DWORD usb_node(const char *usb_id)
     return 0;
 }
 
-/* Slot @slot's controller when it stands for a device node of its own:
- * an Xbox controller's HID side.  (A HID game pad is its HID class
- * collection's node, in the tree.) */
+/* Slot @slot's controller, an Xbox one: its HID side stands for a device
+ * node of its own.  (A HID game pad is its HID class collection's node, in
+ * the tree.) */
 static BOOL pad_info(int slot, NovaPadInfo *p)
 {
-    return nova_pad_info(slot, p) && !p->node;
+    return nova_pad_info(slot, p);
 }
 
 /* A game controller as a device node */

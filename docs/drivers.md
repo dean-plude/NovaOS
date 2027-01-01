@@ -362,20 +362,21 @@ that refuses stays a mouse). Raw Input lists the digitizer collections as
 `RIM_TYPEHID` devices, as Windows does. Touchpads on I2C (the T14's) keep
 NovaOS's I2C-HID driver for now.
 
-### Game pads and joysticks: gamehid
+### Game pads and joysticks
 
 A USB HID game pad or joystick (a collection of Generic Desktop usage 5
-or 4, `HID_DEVICE_SYSTEM_GAME`) runs the same way too: `HidUsb` under
-the HID class driver, then NovaOS's game controller class driver,
-`gamehid` (the fourth service of `kernel/nt/kbdhid.c`), with the setup
-class HIDClass and the name "HID-compliant game controller". On Windows
-`input.inf` leaves a game controller's collection raw and DirectInput
-reads it through `hid.dll`; NovaOS's DirectInput, winmm's joystick API
-and XInput read the kernel's controller slots instead
-(`kernel/drivers/gamepad.h`), so `gamehid` gives the controller a slot
-(named by its product string) and hands each report it reads from the
-collection to `kernel/drivers/gamepad.c`, which decodes the buttons,
-axes and hat from the report descriptor as before. Everything else sees
+or 4, `HID_DEVICE_SYSTEM_GAME`) runs on `HidUsb` under the HID class
+driver, and its collection stays raw, with no driver on it, as
+`input.inf` leaves it on Windows (setup class HIDClass, "HID-compliant
+game controller"). DirectInput and winmm's joystick API open the
+collection and read it through `hid.dll`, in the program that uses them
+(`userland/hidpad/hidpad.c`): its preparsed data says where the buttons,
+the axes and the hat are, `HidD_GetInputReport` how it stands now, and
+overlapped reads bring each report after that. The program names the
+controller by its product string. The kernel has no part in it: until
+2026-12-31 a class driver of its own (`gamehid`) decoded the reports into
+the kernel's controller slots.
+Everything else sees
 the collection itself, as on Windows: Raw Input lists it as a
 `RIM_TYPEHID` device named by its interface path (`\\?\HID#VID_1209&
 PID_0007#...`) and posts its reports as `WM_INPUT`; setupapi and cfgmgr32
@@ -522,17 +523,18 @@ installs a filter packaged the same way and checks the radio's traffic
 goes through it.
 
 Turning a paired headset's Hands-Free (`0x111E`) or Audio Sink
-(`0x110B`) service on gives it sound devices (`kernel/nt/bthaudio.c`, in
-place of Windows' `BthA2dp.sys` and `BthHfAud.sys`), registered with the
-kernel mixer as a USB headset's are, so `winmm`, WASAPI and Settings'
-Sound page see them:
+(`0x110B`) service on gives it sound devices, so `winmm`, WASAPI and
+Settings' Sound page see them. In place of Windows' `BthA2dp.sys` and
+`BthHfAud.sys`, the mixer speaks the profiles itself
+(`userland/programs/audiodg/headset.c`), over the L2CAP channels and the
+voice link that the kernel opens for it (`kernel/nt/bthaudio.c`):
 
 - **"Headphones (NAME)"**: A2DP stereo. NovaOS is the A2DP source: it
   finds the headset's SBC stream endpoint over AVDTP, configures it
   (48 kHz, or 44.1 kHz, joint stereo, the largest bitpool it takes up to
   53) and sends SBC frames in RTP packets on a second L2CAP channel. The
-  encoder (`kernel/nt/sbc.c`) is NovaOS's own, written from the A2DP
-  specification in fixed point (the kernel has no floating point). When
+  encoder (`userland/programs/audiodg/sbc.c`) is NovaOS's own, written from the A2DP
+  specification in fixed point. When
   sending falls behind (a slow link or radio), it lowers the bitpool, down
   to 16, and raises it again once it keeps up, as Android's and BlueZ's
   sources do; each frame says its bitpool, so the headset follows. The
@@ -1019,7 +1021,7 @@ kept in the repository or the image.
 | `hid` | NovaOS's HID class driver and `HidUsb` minidriver | a vendor-defined USB HID device (`tools/padpeer.py --kind vendor`) | `hid.dll` and setupapi on a class-driver collection: strings, preparsed data, feature, input and output reports, two handles, Raw Input, unplugging |
 | `composite` | the HID class driver with `HidUsb` on each function, `kbdhid` on the keyboard's collection | a composite USB device: a keyboard and two vendor-defined HID functions (`tools/compositepeer.py`) | a node and a PDO per interface (`MI_nn` IDs), each function's own reports and feature report, Device Manager, unplugging |
 | `touch` | `HidUsb`, `hiddigi` and `mouhid` on a USB digitizer (and virtio-input for QEMU's own) | a virtio multi-touch screen and tablet, and a USB touch screen, pen and precision touchpad in one device (`tools/padpeer.py --kind digitizer`) | `touchtest` on the virtio screen; `digitest`: each collection on its class driver, Raw Input's digitizer devices, a touch, the pen with its pressure, the touchpad moving the pointer, a tap and two-finger scrolling, unplugging |
-| `gamepad` | `xpad` on two Xbox controllers; `HidUsb` and `gamehid` on a HID game pad | a wired Xbox 360, an Xbox One and a HID game pad (`tools/padpeer.py`) | `padtest`: XInput and DirectInput 8 on all three, motors, unplugging; `rawpadtest`: Raw Input, setupapi and `hid.dll` on the Xbox One's HID side and the game pad's class collection |
+| `gamepad` | `xpad` on two Xbox controllers; `HidUsb` on a HID game pad | a wired Xbox 360, an Xbox One and a HID game pad (`tools/padpeer.py`) | `padtest`: XInput and DirectInput 8 on all three, motors, unplugging; `rawpadtest`: Raw Input, setupapi and `hid.dll` on the Xbox One's HID side and the game pad's class collection |
 | `devmgr` | `HidUsb`, `kbdhid` and `mouhid` | QEMU's USB keyboard and tablet, and a second pair the test plugs in | Device Manager on the machine's devices; `kbdmoutest`: the class drivers on each collection, none of them a Raw Input HID device, the pointer following the new tablet, a line typed on the new keyboard, unplugging |
 | `vhidmini` | Microsoft's `vhidmini2` sample (`vhidmini.sys`, KMDF 1.33, built unchanged) under NovaOS's `mshidkmdf` | none: a root-enumerated device (`ROOT\HIDCLASS\0000`, hardware ID `root\vhidmini`) | `SetupDiCreateDeviceInfo` and `DIF_REGISTERDEVICE`, `Include`/`Needs` and a lower filter, `hid.dll` on it: attributes, strings, caps, feature, input and output reports, `ReadFile`/`WriteFile`, Raw Input, Device Manager, start at boot, `pnputil /remove-device` |
 | `camera` | NovaOS's UVC class driver (`usbvideo`) | a fake UVC 1.1 camera (`tools/campeer.py`) | Media Foundation on it: `MFEnumDeviceSources`, the source reader in each mode and as RGB32, the Camera app |

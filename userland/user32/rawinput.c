@@ -93,12 +93,12 @@ static DWORD          g_known[NOVA_PAD_SLOTS];   /* serials the reader has annou
  * Devices
  * ------------------------------------------------------------------------- */
 
-/* Slot @slot's controller when Raw Input reads it from the slot: an Xbox
- * controller's HID side.  (A HID controller is its HID collection's, a
+/* Slot @slot's controller, an Xbox one: Raw Input reads its HID side from
+ * the slot.  (A HID controller is its HID collection's, a
  * class device below, as on Windows.) */
 static BOOL pad_info(int slot, NovaPadInfo *i)
 {
-    return nova_pad_info(slot, i) && !i->node;
+    return nova_pad_info(slot, i);
 }
 
 static HANDLE dev_handle(int slot, DWORD serial) { return (HANDLE)(ULONG_PTR)(DEV_BASE + serial * 8 + (DWORD)slot); }
@@ -731,7 +731,7 @@ static UINT device_info(HANDLE dev, UINT cmd, LPVOID data, PUINT size, BOOL wide
         ri->dwType = RIM_TYPEHID;
         ri->hid.dwVendorId = info.vid;
         ri->hid.dwProductId = info.pid;
-        ri->hid.dwVersionNumber = info.kind == NOVA_PAD_HID ? 0x0100 : 0x0114;
+        ri->hid.dwVersionNumber = 0x0114;
         ri->hid.usUsagePage = (USHORT)(info.usage >> 8);
         ri->hid.usUsage = (USHORT)(info.usage & 0xFF);
         return len;

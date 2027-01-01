@@ -3196,12 +3196,7 @@ static bool clip_name(UINT64 ptr, char *name)
  * the console calls of kernel32 on a console handle.  Records are
  * INPUT_RECORDs (UmConInput).  CON_PROCESS_LIST (no handle): the ids of
  * the processes on the caller's console, in a DWORD[Length]; Result: how
- * many there are. */
-enum { CON_GET_MODE, CON_SET_MODE, CON_READ_INPUT, CON_PEEK_INPUT, CON_WRITE_INPUT,
-       CON_COUNT_INPUT, CON_FLUSH_INPUT, CON_GET_SIZE, CON_PROCESS_LIST,
-       CON_SET_CURSOR, CON_GET_CURSOR_INFO, CON_SET_CURSOR_INFO };
-/* (the screen-buffer calls take the numbers after 11, a pseudo console's 32
- * on: userland/include/novacon.h) */
+ * many there are.  The ops: userland/include/novacon.h. */
 
 /* The last handle to a pseudo console closed.  Its programs may keep the
  * console, except NovaOS's Terminal's, when its process ended without
@@ -3218,7 +3213,7 @@ static void pseudo_console_destroy(UmObject *o)
 static UINT32 console_host_call(UmProcess *p, UmConsole *c, UINT32 op, UINT64 buf, UINT32 len, UINT32 *res)
 {
     if (op == CON_HOST_INFO) {
-        NovaConInfo i = { UmConsoleInputMode(c), UmConsoleOutputMode(c), UmConsoleCursorStyle(c) };
+        NovaConInfo i = { UmConsoleInputMode(c), UmConsoleOutputMode(c), 0 };   /* (the cursor: novacon.dll's) */
         um_console_set_host(c, p->pid);
         return NT_SUCCESS(CopyToUser((void *)(uintptr_t)buf, &i, sizeof(i))) ? ST_SUCCESS : UM_STATUS_ACCESS_VIOLATION;
     }
@@ -3274,46 +3269,22 @@ static UINT64 sys_nova_console(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
         }
         return ST_SUCCESS;
     }
-    if ((UINT32)a2 >= CON_PSEUDO_RESIZE && (UINT32)a2 <= CON_HOST_LEAVE) {
+    if ((UINT32)a2 >= CON_SERVE_NEXT && (UINT32)a2 <= CON_HOST_LEAVE) {
         UmObject *o = um_handle_object(p, a1, UO_PSEUDO_CONSOLE);
         if (!o) return ST_INVALID_HANDLE;
         UmConsole *c = (UmConsole *)o->ptr;
-        UINT32 result = 0;
-        if ((UINT32)a2 >= CON_HOST_INFO) {
-            UINT32 st = console_host_call(p, c, (UINT32)a2, a3, (UINT32)a4, &result);
-            if (st) { um_ob_unref(o); return st; }
-        } else if ((UINT32)a2 == CON_PSEUDO_RESIZE) {
-            INT16 cols = (INT16)(UINT16)a4, rows = (INT16)(UINT16)(a4 >> 16);
-            if (cols <= 0 || rows <= 0) { um_ob_unref(o); return ST_INVALID_PARAMETER; }
-            UmConsolePseudoResize(c, cols, rows);
-        } else if ((UINT32)a2 == CON_PSEUDO_EOF) {
+        UINT32 result = 0, st = ST_SUCCESS;
+        if ((UINT32)a2 >= CON_HOST_INFO) st = console_host_call(p, c, (UINT32)a2, a3, (UINT32)a4, &result);
+        else if ((UINT32)a2 == CON_SERVE_NEXT) st = um_console_serve(c, a3, (UINT32)a4, &result);
+        else if ((UINT32)a2 == CON_SERVE_ANSWER) st = um_console_answer(c, a3, (UINT32)a4);
+        else if ((UINT32)a2 == CON_SERVE_RUBOUT) result = um_console_rubout(c);
+        else if ((UINT32)a2 == CON_SERVE_MODE) result = UmConsoleInputMode(c);
+        else {
             UmConsoleEof(c);
-            if (a4) um_console_end_output(c);              /* ClosePseudoConsole: the output reader stops too */
-        } else if ((UINT32)a2 == CON_PSEUDO_INPUT) {
-            char buf[512];
-            UINT32 left = (UINT32)a4;
-            UINT64 src = a3;
-            while (left) {
-                UINT32 n = left < sizeof(buf) ? left : sizeof(buf);
-                if (!NT_SUCCESS(CopyFromUser(buf, (const void *)(uintptr_t)src, n))) {
-                    um_ob_unref(o);
-                    return UM_STATUS_ACCESS_VIOLATION;
-                }
-                UmConsolePseudoInput(c, buf, (int)n);
-                src += n;
-                left -= n;
-            }
-            result = (UINT32)a4;
-        } else {
-            char buf[4096];
-            UINT32 cap = (UINT32)a4 < sizeof(buf) ? (UINT32)a4 : sizeof(buf);
-            result = (UINT32)UmConsoleRead(c, buf, (int)cap);
-            if (result && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, buf, result))) {
-                um_ob_unref(o);
-                return UM_STATUS_ACCESS_VIOLATION;
-            }
+            if (a4) um_console_end_output(c);              /* ClosePseudoConsole: its host stops too */
         }
         um_ob_unref(o);
+        if (st) return st;
         return res_ptr && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)res_ptr, &result, 4)) ?
                UM_STATUS_ACCESS_VIOLATION : ST_SUCCESS;
     }
@@ -3373,11 +3344,11 @@ static UINT64 nova_console_on(UmProcess *p, UmConsole *c, UmHandleKind kind, UIN
     if ((UINT32)a2 >= CON_SCREEN_INFO) {
         if (in) return ST_INVALID_HANDLE;
         if ((UINT32)a2 == CON_SCREEN_ACTIVATE) {
-            NTSTATUS st = um_console_screen_call(c, screen, (UINT32)a2, NULL, 0, &res);
+            NTSTATUS st = um_console_call(c, screen, (UINT32)a2, 0, NULL, 0, &res);
             if (!NT_SUCCESS(st)) return st;
         } else {
             UINT32 len = (UINT32)a4;
-            if (len > 4u * 1024u * 1024u + sizeof(UmConsoleScreenRequest) || (len && !a3))
+            if (len > 4u * 1024u * 1024u + 40 || (len && !a3))
                 return ST_INVALID_PARAMETER;
             void *buf = kmalloc(len ? len : 1);
             if (!buf) return ST_NO_MEMORY;
@@ -3385,7 +3356,7 @@ static UINT64 nova_console_on(UmProcess *p, UmConsole *c, UmHandleKind kind, UIN
                 kfree(buf);
                 return UM_STATUS_ACCESS_VIOLATION;
             }
-            NTSTATUS st = um_console_screen_call(c, screen, (UINT32)a2, buf, len, &res);
+            NTSTATUS st = um_console_call(c, screen, (UINT32)a2, 0, buf, len, &res);
             if (NT_SUCCESS(st) && len && !NT_SUCCESS(CopyToUser((void *)(uintptr_t)a3, buf, len)))
                 st = UM_STATUS_ACCESS_VIOLATION;
             kfree(buf);
@@ -3445,7 +3416,7 @@ static UINT64 nova_console_on(UmProcess *p, UmConsole *c, UmHandleKind kind, UIN
     case CON_GET_CURSOR_INFO:
     case CON_SET_CURSOR_INFO: {
         if (in) return ST_INVALID_HANDLE;
-        UINT32 status = um_console_cursor(c, (UINT32)a2, (UINT32)a4, &res);
+        UINT32 status = um_console_call(c, screen, (UINT32)a2, (UINT32)a4, NULL, 0, &res);
         if (status) return status;
         break;
     }

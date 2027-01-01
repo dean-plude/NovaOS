@@ -70,7 +70,7 @@ bool      BthHidConnected(NT_DEVICE_OBJECT *pdo);
  * its channels within a few seconds; if not, the driver opens them) */
 bool      BthHidReconnectSoon(NT_DEVICE_OBJECT *pdo);
 
-/* ---- for the audio profiles (bthaudio.c): a paired device's links ---- */
+/* ---- for bthaudio.c: a paired device's links ---- */
 
 typedef struct BthDev BthDev;
 typedef struct BthChan BthChan;
@@ -94,11 +94,10 @@ NT_STATUS BthScoSend(BthRadio *r, BthDev *d, const UINT8 *pcm, UINT32 len);
 bool      BthScoIsOpen(const BthDev *d);
 void      BthScoClose(BthRadio *r, BthDev *d);
 
-/* bthaudio.c: a headset's Hands-Free (@hfp, its RFCOMM channel) and Audio
- * Sink (@a2dp) services switched on: it connects them, and NovaOS's mixer
- * gets its outputs and its microphone (drivers/audio.h) while it is
- * connected.  Stop waits until it has let go of the device. */
-BthAudio *BthAudioStart(BthRadio *r, BthDev *d, const char *name, bool hfp, UINT8 channel, bool a2dp);
+/* bthaudio.c: a headset's Hands-Free (its RFCOMM @channel, or 0) and Audio
+ * Sink (@a2dp) services switched on: the mixer connects them.  Stop waits
+ * until it has let go of the device. */
+BthAudio *BthAudioStart(BthRadio *r, BthDev *d, const char *name, const UINT8 addr[6], UINT8 channel, bool a2dp);
 void      BthAudioStop(BthAudio *a);
 /* The headset connected to us by itself: its profiles now, not at the next retry */
 void      BthAudioKick(BthAudio *a);

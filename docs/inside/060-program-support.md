@@ -9,8 +9,9 @@
   - x64 and x86 structured exception handling, with `CONTEXT` and the AVX
     state as Windows lays them out, and Windows' fix-up of misaligned SSE
     moves.
-  - Consoles: screen buffers on libvterm, and pseudo consoles (ConPTY) for
-    terminal hosts running `cmd.exe`; the Terminal is one, and shows the
+  - Consoles: screen buffers on libvterm, kept by the program that shows the
+    console, and pseudo consoles (ConPTY) for terminal hosts running
+    `cmd.exe`; the Terminal is one, and shows the
     console a program asks for with `CREATE_NEW_CONSOLE`. GUI programs start
     without a console window.
   - COM in-process and local (`LocalServer32`) servers, proxy/stub DLLs

@@ -362,8 +362,8 @@ item ends when a named program or test demonstrates it.
   `linktest` and a restart in the core suite).
 - ~~Interactive MSYS2 `sh` sessions~~ Done, with Neovim: console input
   is waitable and the Terminal runs full-screen programs (Phase 17.2).
-- Win32 console screen buffers: the console keeps each buffer's cells,
-  cursor and text attributes, so `GetConsoleScreenBufferInfo` reports the
+- Win32 console screen buffers: a console's host keeps each buffer's cells,
+  cursor and text attributes (`novacon.dll`), so `GetConsoleScreenBufferInfo` reports the
   cursor, and cell reads and writes, fills, scrolling, colours and
   independent buffers work (`consolecursortest`, x64 and x86); the first
   buffer follows the Terminal's size.  libvterm, the Terminal's own VT
@@ -598,8 +598,8 @@ item ends when a named program or test demonstrates it.
   Input (`WM_INPUT` with each controller's HID reports) and `hid.dll`
   (`HidD_*` on a controller's HID path, `HidP_*` on its report
   descriptor; an Xbox controller has the one Windows' Xbox driver
-  gives; a HID game pad's path is its HID class collection's, on the
-  `gamehid` class driver).  A vendor's USB HID device runs on the HID class driver, where
+  gives; a HID game pad's path is its HID class collection's, which
+  DirectInput reads itself).  A vendor's USB HID device runs on the HID class driver, where
   `hid.dll` has output and feature reports and `IOCTL_HID_*` through
   `DeviceIoControl`, and overlapped `ReadFile`, `WriteFile` and
   `DeviceIoControl` with `CancelIo` work as hidapi uses them
@@ -953,7 +953,7 @@ online over Wi-Fi, takes a video call and runs a day on battery with sleep.
   mouse and a headset in range in the devices suite's `bluetooth` boot:
   inquiry, pairing both, the mouse moving the cursor and reconnecting
   after a restart, an `ibtusb`-style filter installed with `pnputil`.
-  Headset audio is done in QEMU too (`kernel/nt/bthaudio.c`): A2DP stereo
+  Headset audio is done in QEMU too (`audiodg/headset.c`): A2DP stereo
   with NovaOS's own SBC encoder and the hands-free profile's voice link
   (eSCO on the radio's isochronous endpoints) give a paired headset two
   outputs and a microphone, as a USB headset has; the `bluetooth` boot
@@ -1062,8 +1062,8 @@ The HID class host (`hidclass.sys`'s part, with NovaOS's USB HID
 minidriver) is built; test `hid`.  USB keyboards and mice go through it
 to the `kbdhid` and `mouhid` class drivers; test `kbdmoutest`.  USB touch screens, pens and
 precision touchpads go to the `hiddigi` digitizer class driver; test `digitest`.  USB HID game pads and
-joysticks go to the `gamehid` class driver, which feeds DirectInput's controller slots while Raw Input and
-`hid.dll` read the collection itself; tests `padtest` and `rawpadtest`.  Later, only when a target device
+joysticks have no class driver, as on Windows: DirectInput and winmm read the collection through
+`hid.dll`; tests `padtest` and `rawpadtest`.  Later, only when a target device
 needs them: PortCls and AVStream drivers, and the full WDDM render path (step 25.3 onwards).
 
 ### Phase 31: DOS programs

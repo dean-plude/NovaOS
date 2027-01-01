@@ -237,7 +237,7 @@ static bool term_tick(WND *w)
     screen_resize(t);
     SysModes(j->run, &j->con);
     if (!j->vt && raw_keys(j) && screen_enter(t)) changed = true;   /* a program reading keys one at a time gets the screen */
-    for (int rounds = 0, n; rounds < 32 && (n = SysRead(j->run, buf, sizeof(buf))) > 0; rounds++) {   /* (all a console holds) */
+    for (int rounds = 0, n; rounds < 64 && (n = SysRead(j->run, buf, sizeof(buf))) > 0; rounds++) {   /* (all a console holds) */
         proc_output(t, buf, n);
         changed = true;
     }

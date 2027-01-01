@@ -20982,6 +20982,17 @@ kernel for a service, `mpssvc.exe` ("Windows Defender Firewall").
   data: nothing old is read, nothing outside it changes, and
   `scripts/ntfs-check.py` finds nothing wrong.
 
+## Games read HID controllers themselves
+
+- DirectInput (`dinput8.dll`, `dinput.dll`) and winmm's joystick functions
+  read a HID game pad or joystick through `hid.dll`, in the program that
+  plays, as on Windows. The kernel had a driver that decoded every
+  controller's reports for them, `gamehid`; it is gone, and the controller's
+  collection has no driver, as Windows leaves it.
+- A controller that is unplugged and plugged in again is the same
+  DirectInput device, so a game that still has it open gets it back.
+- Xbox controllers are not HID devices and work as before.
+
 ## The installer writes disks from a program of its own
 
 - Installing NovaOS (partitions, formatting, shrinking Windows, copying
@@ -21393,6 +21404,20 @@ the kernel, in a service, `wlansvc.exe` ("WLAN AutoConfig").
   (`kernel/ke/entropy.c`).
 - The built-in roots are in `userland/certs/roots.c`.
 
+## A console's screen belongs to the program that shows it
+
+- The screen buffers of a console (`GetConsoleScreenBufferInfo`,
+  `ReadConsoleOutput`, `CreateConsoleScreenBuffer` and the rest) are kept by
+  its host, the Terminal or whichever program called `CreatePseudoConsole`,
+  in the new `novacon.dll`. The kernel passes on what programs write and
+  ask, and libvterm is no longer part of it.
+- `novacon.dll` also turns what a terminal sends for keys into key records,
+  and echoes and edits the line while a program reads one.
+- A program resizing its pseudo console no longer waits for its own reading
+  of the output.
+- When a pseudo console's host stops reading its output, programs on the
+  console go on instead of waiting for it.
+
 ## A crash's report names where it came from
 
 When a program crashes in an app corpus test, the test's report now has an
@@ -21405,6 +21430,16 @@ The kernel's line for a fail fast now says "fail fast" instead of "fail fast
 (a security check)". The longer wording cut off the last digit of the
 offset after a long DLL name: ImageGlass's "+0x24c63" was really
 "+0x24c639", Magick.NET's copy of abort().
+
+## The mixer speaks with Bluetooth headsets
+
+- A Bluetooth headset's stereo sound (A2DP, with NovaOS's SBC encoder) and
+  its hands-free voice and microphone (HFP) are handled by the mixer,
+  `audiodg.exe`. The kernel keeps the radio and the links to the headset.
+- A headset's volume, and the choice of it as the default device, are kept
+  under its Bluetooth address, so they last past a restart.
+- `tests/tools/test_headset.py` runs that code against the test headset of
+  the bluetooth boot without a machine.
 
 ## A lock in use never looks like one that isn't set up
 

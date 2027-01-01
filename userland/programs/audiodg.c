@@ -5,7 +5,7 @@
  * cards' rings are the kernel's (novasound.h has both sides).  One thread
  * mixes, woken on every tick, above every program (mix.c); others answer
  * the pipe, on which programs announce their streams and ask about devices
- * (devices.c).
+ * (devices.c), and speak with Bluetooth headsets (headset.c).
  *
  * Should it end, services.exe starts it again: the devices are silent
  * meanwhile, and the programs' streams, which lost nothing, announce
@@ -135,10 +135,12 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv)
     DevicesLoad();
     while (!(g_cards = NtNovaAudioCtl(0, SOUND_OPEN, 0, NULL))) Sleep(100);    /* (the last one may still be ending) */
     for (int i = 0; i < 4; i++) CloseHandle(CreateThread(NULL, 0, serve, NULL, 0, NULL));
+    CloseHandle(CreateThread(NULL, 0, Headsets, NULL, 0, NULL));
     for (bool first = true;; first = false) {
         if (NtNovaAudioCtl(g_cards, SOUND_TICK, 0, &s)) { Sleep(NOVASOUND_TICK_MS); continue; }
         QueryPerformanceCounter(&now);
         AcquireSRWLockExclusive(&g_lock);
+        HeadsetCards(&s);
         DevicesLook(&s, first);
         Mix((ULONGLONG)now.QuadPart, (unsigned)((ULONGLONG)now.QuadPart / ((ULONGLONG)f.QuadPart / 1000)));
         ReleaseSRWLockExclusive(&g_lock);

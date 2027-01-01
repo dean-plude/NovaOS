@@ -181,45 +181,6 @@ void      um_ob_wake_boost(UmObject *o, int boost);
 
 typedef enum { H_FREE = 0, H_FILE, H_CON_IN, H_CON_OUT, H_DIR, H_OBJECT, H_NULL } UmHandleKind;
 
-typedef struct {
-    UINT16 ch, attr;
-} UmConsoleCell;
-
-typedef struct {
-    INT16 cols, rows, cursor_x, cursor_y;
-    UINT16 attributes;
-    INT16 window_left, window_top, window_right, window_bottom;
-    INT16 max_cols, max_rows;
-} UmConsoleScreenInfo;
-
-typedef struct {
-    INT16 x, y, width, height;
-    INT16 left, top, right, bottom;
-    INT16 dest_x, dest_y;
-    UINT32 count;
-    UINT16 value, attributes;
-    INT16 clip_left, clip_top, clip_right, clip_bottom;
-    UINT32 flags;
-} UmConsoleScreenRequest;
-_Static_assert(sizeof(UmConsoleScreenRequest) == 40 && sizeof(UmConsoleScreenInfo) == 22,
-               "console syscall wire layout");
-
-enum {
-    CON_SCREEN_INFO = 12,
-    CON_SCREEN_SET_ATTR,
-    CON_SCREEN_SET_CURSOR,
-    CON_SCREEN_FILL_CHAR,
-    CON_SCREEN_FILL_ATTR,
-    CON_SCREEN_READ_TEXT,
-    CON_SCREEN_READ_ATTR,
-    CON_SCREEN_WRITE_CELLS,
-    CON_SCREEN_READ_CELLS,
-    CON_SCREEN_SCROLL,
-    CON_SCREEN_SET_SIZE,
-    CON_SCREEN_CREATE,
-    CON_SCREEN_ACTIVATE
-};
-
 /* An open file's byte offset.  Like a Windows file object's
  * CurrentByteOffset it belongs to the open, not the handle: duplicates and
  * inherited copies of a handle share it (refs), so a child process writing
@@ -428,7 +389,6 @@ int        um_console_records(UmConsole *c, UmConInput *out, int max, bool remov
 int        um_console_count(UmConsole *c);
 void       um_console_flush(UmConsole *c);
 void       um_console_set_mode(UmConsole *c, bool input, UINT32 mode);
-UINT32     um_console_cursor(UmConsole *c, UINT32 op, UINT32 value, UINT32 *result);
 void       um_console_set_output_object(UmConsole *c, UmObject *o);
 void       um_console_end_output(UmConsole *c);
 void       um_console_set_host(UmConsole *c, UINT32 pid);
@@ -438,7 +398,10 @@ int        um_console_write_screen(UmConsole *c, UINT32 screen, const char *data
 UINT32     um_console_screen_create(UmConsole *c, UINT32 *screen);
 void       um_console_screen_ref(UmConsole *c, UINT32 screen);
 void       um_console_screen_unref(UmConsole *c, UINT32 screen);
-UINT32     um_console_screen_call(UmConsole *c, UINT32 screen, UINT32 op, void *data, UINT32 len, UINT32 *result);
+UINT32     um_console_call(UmConsole *c, UINT32 screen, UINT32 op, UINT32 value, void *data, UINT32 len, UINT32 *result);
+UINT32     um_console_serve(UmConsole *c, UINT64 buf, UINT32 cap, UINT32 *res);
+UINT32     um_console_answer(UmConsole *c, UINT64 buf, UINT32 len);
+bool       um_console_rubout(UmConsole *c);
 void       um_console_size(UmConsole *c, int *cols, int *rows);
 int        um_console_pids(UmConsole *c, UINT32 *out, int max);   /* running processes on @c (count; up to @max ids) */
 

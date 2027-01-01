@@ -11,7 +11,7 @@
  *   ntfs_cut CHECKER IMAGE [STEP]   CHECKER IMAGE runs the check on the
  *                                   disk saved as IMAGE; every STEP-th cut
  *                                   (from cut $CUT0, if set) */
-#include "../../kernel/fs/ntfs.c"
+#include "../../userland/fmifs/ntfs_format.c"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>

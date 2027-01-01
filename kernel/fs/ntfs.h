@@ -112,7 +112,3 @@ UINT32 NtfsSecurityId(NtfsVol *v, UINT64 mft);
 bool   NtfsSecurityById(NtfsVol *v, UINT32 id, void *buf, UINT32 cap, UINT32 *len);
 UINT32 NtfsAddSecurity(NtfsVol *v, const void *sd, UINT32 len);
 bool   NtfsSetSecurityId(NtfsVol *v, UINT64 mft, UINT32 id);
-
-/* Make a new, empty NTFS volume of @sectors at @lba on @dev, labelled
- * @label (UTF-8), with serial number @serial. */
-bool   NtfsFormat(BlockDev *dev, UINT64 lba, UINT64 sectors, const char *label, UINT64 serial);

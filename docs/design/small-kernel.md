@@ -227,6 +227,10 @@ connection point and takes 14,769 lines out.
    whole disk and write it, hands out the media it started from and moves
    drive C: to the new disk; making and shrinking what is on it is the
    program's (done)
+8. Formatting, in `fmifs.dll`, where Windows has it: the program that calls
+   `FormatEx` takes the volume from the kernel, writes the new file system
+   and gives it back. The kernel makes only the FAT32 volume that a blank
+   disk gets for drive C: (done)
 
 **Stage 3: the desktop.**
 
@@ -253,7 +257,10 @@ connection point and takes 14,769 lines out.
    cards' rings, says on every tick where each device is and copies the mix
    in (`novasound.h`); programs' streams are memory they share with the
    service, which the kernel has no part in (done)
-2. Bluetooth audio, game controllers, Hyper-V's extras
+2. Game controllers: DirectInput and winmm read HID ones through `hid.dll`,
+   in the program that plays (`userland/hidpad/`), as on Windows (done).
+   Xbox controllers stay with their driver. Bluetooth audio and Hyper-V's
+   extras are next
 3. USB class drivers in driver hosts
 4. FAT and removable drives in a file-system host
 
@@ -293,3 +300,5 @@ Lines under `kernel/`, from
 | Fonts and text | 137,940 | 125,966 |
 | The mixer, as `audiodg.exe` | 125,966 | 125,139 |
 | The installer's disk work, as `setuphost.exe` | 125,139 | 124,131 |
+| Formatting, in `fmifs.dll` | 124,131 | 123,552 |
+| HID game controllers, in `dinput8.dll` and `winmm.dll` | 123,552 | 123,167 |

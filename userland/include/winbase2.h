@@ -11,6 +11,7 @@ typedef struct _OVERLAPPED {
     union { struct { DWORD Offset, OffsetHigh; }; PVOID Pointer; };
     HANDLE hEvent;
 } OVERLAPPED, *LPOVERLAPPED;
+#define HasOverlappedIoCompleted(o) (*(volatile ULONG_PTR *)&(o)->Internal != 0x103)   /* STATUS_PENDING */
 typedef struct _OVERLAPPED_ENTRY {
     ULONG_PTR lpCompletionKey;
     LPOVERLAPPED lpOverlapped;

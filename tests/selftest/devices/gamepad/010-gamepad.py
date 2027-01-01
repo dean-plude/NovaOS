@@ -52,7 +52,7 @@ TESTS = [
     Test('gamepad', 'padtest', [r'padtest: \d+ passed, 0 failed'], timeout=300, check=_motors,
          boot_expect=[r'Xbox 360 controller "Controller" \(XInput user [12]\)',
                       r'Xbox One controller "Controller" \(XInput user [12]\)',
-                      r'gamepad "NovaOS Test Gamepad" \(16 buttons, 4 axes, a hat\)'],
+                      r'\[PNP\] HID\\VID_1209&PID_0007\S*: started \(raw, bus driver HidUsb\)'],
          acts=[(r'\[PAD\] step 1:', _pad(10710, 'buttons=0x1109 lt=200 lx=20000 ly=-10000')),
                (r'\[PAD\] step 2:', _pad(10711, 'buttons=0xA610 rt=255 rx=-30000 ry=30000')),
                (r'\[PAD\] step 3:', _pad(10712, 'buttons=0x0805 hat=2 x=255 y=0 rz=64')),

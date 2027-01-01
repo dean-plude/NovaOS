@@ -1,5 +1,7 @@
 {
+  "sources": ["winmm", "hidpad"],
   "deps": [
+    "hid",
     "msvcrt",
     "avrt",
     "kernel32",

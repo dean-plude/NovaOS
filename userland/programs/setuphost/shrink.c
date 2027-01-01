@@ -3,11 +3,11 @@
  *
  * It works on the volume's records with the kernel's NTFS code, which this
  * file is built with (kernel/fs/ntfs.c, whole, so what that keeps to
- * itself is here too).  Only Setup shrinks volumes: the kernel does not
+ * itself is here too), and so is fmifs.dll's formatting on top of it.  Only Setup shrinks volumes: the kernel does not
  * have this part.
  */
 #include "engine.h"
-#include "../../../kernel/fs/ntfs.c"
+#include "../../fmifs/ntfs_format.c"
 
 /* ===========================================================================
  * Shrinking: Setup making room for NovaOS beside Windows

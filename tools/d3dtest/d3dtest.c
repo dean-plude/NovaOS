@@ -525,9 +525,14 @@ static void test_angle(void)
 #define FPS_H 480
 #define FPS_QUADS 64
 
-/* The child: draw the scene for @secs seconds; prints "fps-result
- * ADAPTER|FRAMES|MS|DIRECT|BYTES": DIRECT of the frames shown from the
- * host, BYTES moved through guest memory meanwhile */
+/* The child: draw the scene for a second that is not counted and then for
+ * @secs seconds; prints "fps-result ADAPTER|FRAMES|MS|DIRECT|BYTES": DIRECT
+ * of the frames shown from the host, BYTES moved through guest memory
+ * meanwhile.  In the first second the window comes up, and the Terminal
+ * draws the couple of hundred lines DXVK writes as it starts, a few
+ * megabytes each time.  Counted too, they came to several hundred KiB a
+ * frame on a slow machine, which has few frames to share them */
+#define FPS_SETTLE_MS 1000
 static int fps_child(int secs)
 {
     IDirect3D9 *d3d = Direct3DCreate9(D3D_SDK_VERSION);
@@ -569,9 +574,15 @@ static int fps_child(int secs)
     pump();
     pointer_away();
     unsigned long long s0[ST_N], s1[ST_N];
-    gpu_stats(s0);
     DWORD t0 = GetTickCount(), frames = 0;
-    while (GetTickCount() - t0 < (DWORD)secs * 1000) {
+    for (BOOL counting = FALSE; ; ) {
+        DWORD gone = GetTickCount() - t0;
+        if (!counting && gone >= FPS_SETTLE_MS) {
+            counting = TRUE;
+            frames = 0;
+            gpu_stats(s0);
+            t0 = GetTickCount();
+        } else if (counting && gone >= (DWORD)secs * 1000) break;
         pump();
         IDirect3DDevice9_Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0x10, 0x10, (frames * 4) & 0xFF), 1.0f, 0);
         IDirect3DDevice9_BeginScene(dev);

@@ -541,6 +541,8 @@ bool       um_disk_name(const char *path);
 UINT32     um_disk_path(char *out, int cap, bool prefixed);
 UINT32     um_disk_open(const char *path, UINT32 access, UmObject **out);
 UINT32     um_disk_ioctl(UmObject *o, UINT32 code, UINT64 in, UINT32 in_n, UINT64 out, UINT32 out_n, UINT64 *info);
+UINT32     um_disk_rw(UmObject *o, bool write, UINT64 buf, UINT32 len, UINT64 off_ptr, UINT64 *info);
+UINT32     um_disk_flush(UmObject *o);
 UINT32     um_disk_query_volume(UmObject *o, UINT32 cls, UINT8 *b, UINT32 *need);
 /* um_hid.c: HID device handles (game controllers by their HID paths) */
 bool       um_hid_name(const char *path);

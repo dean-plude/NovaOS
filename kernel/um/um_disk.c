@@ -22,13 +22,20 @@
  *              DeleteVolumeMountPoint)
  *
  * The structures are Windows' (winioctl.h), the same for 32- and 64-bit
- * programs.  Reading and writing sectors through these handles is not
- * offered.
+ * programs.  An administrator reads a disk's sectors through its handle;
+ * writing them takes the disk first (IOCTL_NOVA_DISK_TAKE, which Setup
+ * uses, userland/include/novasetup.h), as Windows has a program lock or
+ * take offline what it writes: its drives go meanwhile, and what is drive
+ * C:'s is never written.  A volume's sectors are not offered.
  */
 
 #include "um_internal.h"
+#include "../fs/bootlog.h"
 #include "../fs/drives.h"
 #include "../fs/partition.h"
+#include "../fs/persist.h"
+#include "../ke/smp.h"
+#include "../../userland/include/novasetup.h"
 #include "../ke/probe.h"
 #include "../ke/printf.h"
 #include "../lib/string.h"
@@ -49,6 +56,8 @@
 #define ST_INVALID_INFO_CLASS    0xC0000003u
 #define ST_UNRECOGNIZED_VOLUME   0xC000014Fu
 #define ST_IO_DEVICE_ERROR       0xC0000185u
+#define ST_END_OF_FILE           0xC0000011u
+#define ST_ACCESS_VIOLATION      0xC0000005u
 #define ST_NOT_SUPPORTED         0xC00000BBu
 #define ST_MEDIA_WRITE_PROTECTED 0xC00000A2u
 
@@ -70,6 +79,11 @@
 #define IOCTL_NOVA_VOLUME_INFO               0x8E562000u
 #define IOCTL_NOVA_VOLUME_FORMAT             0x8E56A004u
 #define IOCTL_NOVA_VOLUME_SET_LETTER         0x8E56A008u
+#define IOCTL_NOVA_DISK_INFO                 0x8E56200Cu
+#define IOCTL_NOVA_DISK_TAKE                 0x8E56A010u
+#define IOCTL_NOVA_DISK_ADOPT_C              0x8E56A014u
+
+#define RW_PIECE   (256u * 1024u)          /* sectors copied at a time */
 
 #define PIE_SIZE   144u                    /* PARTITION_INFORMATION_EX */
 #define DLI_HEADER 48u                     /* DRIVE_LAYOUT_INFORMATION_EX up to PartitionEntry */
@@ -80,6 +94,8 @@ typedef struct {
     BlockDev *dev;                         /* a disk's */
     UINT8     guid[16];                    /* a volume's */
     bool      write;                       /* opened for writing */
+    bool      admin;                       /* ... by an administrator: its sectors too */
+    bool      taken;                       /* it took the disk (IOCTL_NOVA_DISK_TAKE) */
 } DiskHandle;
 
 static char lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -172,6 +188,13 @@ UINT32 um_disk_path(char *out, int cap, bool prefixed)
     return ST_SUCCESS;
 }
 
+/* The last handle to it closed: a disk it took is given back */
+static void disk_closed(UmObject *o)
+{
+    DiskHandle *h = (DiskHandle *)o;
+    if (h->taken) DrivesGiveLater(h->dev);
+}
+
 UINT32 um_disk_open(const char *path, UINT32 access, UmObject **out)
 {
     int disk = -1;
@@ -189,7 +212,9 @@ UINT32 um_disk_open(const char *path, UINT32 access, UmObject **out)
     h->ob.refs = 1;
     h->ob.signaled = true;                       /* (waiting on it returns at once, as on a file) */
     h->ob.free_unlocked = true;
+    h->ob.destroy = disk_closed;
     h->volume = kind == 2;
+    h->admin = um_caller_is_admin();
     h->dev = d;
     memcpy(h->guid, g, 16);
     h->write = access & (0x40000000u | 0x10000000u | 0x0002u | 0x0004u | 0x02000000u);   /* GENERIC_WRITE/ALL, FILE_WRITE/APPEND_DATA, MAXIMUM_ALLOWED */
@@ -460,9 +485,93 @@ static UINT32 disk_ioctl(DiskHandle *h, UINT32 code, const UINT8 *in, UINT32 in_
         kfree(l);
         return st;
     }
+    case IOCTL_NOVA_DISK_INFO: {
+        SetupDiskInfo i;
+        memset(&i, 0, sizeof(i));
+        ksnprintf(i.name, sizeof(i.name), "%s", d->name);
+        strncpy(i.model, d->model, sizeof(i.model) - 1);
+        i.sectors = d->sectors;
+        i.flags = (d == BootLogDevice() ? SETUP_DISK_BOOT : 0) | (d->removable ? SETUP_DISK_REMOVABLE : 0) |
+                  (d == PersistDevice() ? SETUP_DISK_C | (PersistDirect() ? SETUP_DISK_C_PLACE : 0) : 0);
+        put(o, 0, &i, sizeof(i));
+        return o->cap < sizeof(i) ? ST_BUFFER_TOO_SMALL : ST_SUCCESS;
+    }
+    case IOCTL_NOVA_DISK_TAKE: {
+        UINT32 how;
+        if (!h->write || !h->admin) return ST_ACCESS_DENIED;
+        if (in_n < 4) return ST_INVALID_PARAMETER;
+        memcpy(&how, in, 4);
+        if (how == SETUP_GIVE) {
+            if (h->taken) DrivesGive(d);
+            h->taken = false;
+            return ST_SUCCESS;
+        }
+        if (h->taken || how > SETUP_TAKE_ALL) return ST_INVALID_PARAMETER;
+        UINT32 st = status_of(DrivesTake(d, how == SETUP_TAKE_ALL));
+        h->taken = st == ST_SUCCESS;
+        return st;
+    }
+    case IOCTL_NOVA_DISK_ADOPT_C: {                          /* drive C: is saved to the volume there from now on */
+        UINT64 at;
+        if (!h->taken) return ST_ACCESS_DENIED;
+        if (in_n < 8) return ST_INVALID_PARAMETER;
+        memcpy(&at, in, 8);
+        if (at % BLOCK_SECTOR || at >= bytes) return ST_INVALID_PARAMETER;
+        bkl_acquire();
+        bool ok = PersistAdopt(d, at / BLOCK_SECTOR);
+        bkl_release();
+        return ok ? ST_SUCCESS : ST_IO_DEVICE_ERROR;
+    }
     default:
         return ST_INVALID_DEVICE_REQUEST;
     }
+}
+
+/* NtReadFile / NtWriteFile on a disk's handle: whole sectors at the byte
+ * offset at @off_ptr (there is no file position); *@info the bytes moved */
+UINT32 um_disk_rw(UmObject *o, bool write, UINT64 buf, UINT32 len, UINT64 off_ptr, UINT64 *info)
+{
+    DiskHandle *h = (DiskHandle *)o;
+    BlockDev *d = h->dev;
+    UINT64 at;
+    *info = 0;
+    if (h->volume) return ST_INVALID_DEVICE_REQUEST;
+    if (!h->admin || (write && !h->taken)) return ST_ACCESS_DENIED;
+    if (!off_ptr || !NT_SUCCESS(CopyFromUser(&at, (const void *)(uintptr_t)off_ptr, 8)) ||
+        at % BLOCK_SECTOR || len % BLOCK_SECTOR) return ST_INVALID_PARAMETER;
+    UINT64 lba = at / BLOCK_SECTOR, left = len / BLOCK_SECTOR;
+    if (lba >= d->sectors) return write ? ST_INVALID_PARAMETER : ST_END_OF_FILE;
+    if (left > d->sectors - lba) {
+        if (write) return ST_INVALID_PARAMETER;
+        left = d->sectors - lba;
+    }
+    if (write && PersistHolds(d, lba, left)) return ST_ACCESS_DENIED;
+    UINT8 *b = kmalloc(RW_PIECE);
+    if (!b) return ST_NO_MEMORY;
+    UINT32 st = ST_SUCCESS;
+    while (left && !st) {
+        UINT32 n = left < RW_PIECE / BLOCK_SECTOR ? (UINT32)left : RW_PIECE / BLOCK_SECTOR, bytes = n * BLOCK_SECTOR;
+        void *user = (void *)(uintptr_t)(buf + *info);
+        if (write && !NT_SUCCESS(CopyFromUser(b, user, bytes))) { st = ST_ACCESS_VIOLATION; break; }
+        bkl_acquire();                                       /* (the disk drivers rely on it) */
+        bool ok = !d->gone && (write ? d->write(d, lba, n, b) : d->read(d, lba, n, b));
+        bkl_release();
+        if (!ok) st = d->gone ? ST_NO_SUCH_DEVICE : ST_IO_DEVICE_ERROR;
+        else if (!write && !NT_SUCCESS(CopyToUser(user, b, bytes))) st = ST_ACCESS_VIOLATION;
+        else { *info += bytes; lba += n; left -= n; }
+    }
+    kfree(b);
+    return st;
+}
+
+UINT32 um_disk_flush(UmObject *o)
+{
+    DiskHandle *h = (DiskHandle *)o;
+    if (h->volume || !h->taken || !h->dev->flush) return ST_SUCCESS;
+    bkl_acquire();
+    bool ok = !h->dev->gone && h->dev->flush(h->dev);
+    bkl_release();
+    return ok ? ST_SUCCESS : ST_IO_DEVICE_ERROR;
 }
 
 static UINT32 volume_ioctl(DiskHandle *h, UINT32 code, const UINT8 *in, UINT32 in_n, Out *o)
@@ -570,13 +679,13 @@ UINT32 um_disk_ioctl(UmObject *o, UINT32 code, UINT64 in, UINT32 in_n, UINT64 ou
     if ((in_n && !ib) || (out_n && !ob)) { kfree(ib); kfree(ob); return ST_NO_MEMORY; }
     if (in_n && !NT_SUCCESS(CopyFromUser(ib, (const void *)(uintptr_t)in, in_n))) {
         kfree(ib); kfree(ob);
-        return 0xC0000005u;                                  /* ACCESS_VIOLATION */
+        return ST_ACCESS_VIOLATION;
     }
     Out ot = { ob, out_n, 0 };
     UINT32 st = h->volume ? volume_ioctl(h, code, ib, in_n, &ot) : disk_ioctl(h, code, ib, in_n, &ot);
     UINT32 n = ot.len < out_n ? ot.len : out_n;
     if ((st == ST_SUCCESS || st == ST_BUFFER_OVERFLOW) && n) {
-        if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, ob, n))) st = 0xC0000005u;
+        if (!NT_SUCCESS(CopyToUser((void *)(uintptr_t)out, ob, n))) st = ST_ACCESS_VIOLATION;
         else *info = n;
     }
     kfree(ib);

@@ -21430,6 +21430,11 @@ locks the way x264 does from every thread at once.
   now waited for on the first processor, whose tick runs anyway, by a
   small kernel thread that wakes the mixer, as the kernel's own mixer
   thread did (`kernel/drivers/audio.c`).
+- When a processor other than the first has not stopped its tick since a
+  program last asked for the processors' idle times, the kernel log says
+  what kept it going (`[IDLE] CPU n has not stopped its tick ...`: the
+  sleeping thread due soonest, or a timer), so `idletest` failures name
+  their cause.
 
 <!-- END generated:history -->
 

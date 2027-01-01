@@ -1068,6 +1068,9 @@ bool sched_tick_stopped(uint32_t cpu) { return cpu < MAX_CPUS && g_tick_stopped[
  * an IPI (smp_kick; and sched_tick kicks an idle CPU when its own queue
  * has threads waiting, as the idle CPU's tick used to come stealing). */
 static volatile uint32_t g_ticks_stopped;      /* how many CPUs have it stopped */
+static char g_tick_keeper[MAX_CPUS][THREAD_NAME_MAX + 16];   /* why a CPU last kept its tick (idletest) */
+
+const char *sched_tick_keeper(uint32_t cpu) { return cpu < MAX_CPUS && g_tick_keeper[cpu][0] ? g_tick_keeper[cpu] : "nothing"; }
 
 void sched_idle_stop_tick(void)
 {
@@ -1075,16 +1078,22 @@ void sched_idle_stop_tick(void)
     if (!cpu || g_cpu_count < 2 || g_tick_stopped[cpu] || !g_tsc_per_tick) return;
     uint64_t tsc = rdtsc(), at = tsc + 100 * g_tsc_per_tick;
     RunQueue *rq = my_rq();
+    Thread *soonest = NULL;
     if (rq->sleepers) {
         if (!spin_trylock(&rq->lock)) return;
         for (Thread *t = rq->sleepers; t; t = t->sleep_next) {
             if (t->state != THREAD_WAITING) continue;
-            if (t->wake_tsc && t->wake_tsc < at) at = t->wake_tsc;
-            if (t->wake_tick != UINT64_MAX && sched_tick_tsc(t->wake_tick) < at) at = sched_tick_tsc(t->wake_tick);
+            if (t->wake_tsc && t->wake_tsc < at) { at = t->wake_tsc; soonest = t; }
+            if (t->wake_tick != UINT64_MAX && sched_tick_tsc(t->wake_tick) < at) { at = sched_tick_tsc(t->wake_tick); soonest = t; }
         }
+        if (soonest && (at <= g_armed[cpu] || at <= g_next_tick[cpu]))
+            ksnprintf(g_tick_keeper[cpu], sizeof(g_tick_keeper[cpu]), "%s (%s)", soonest->name, soonest->wake_tsc ? "timed" : "tick");
         spin_unlock(&rq->lock);
     }
-    if (at <= g_armed[cpu] || at <= g_next_tick[cpu]) return;   /* (due by the next tick anyway) */
+    if (at <= g_armed[cpu] || at <= g_next_tick[cpu]) {        /* (due by the next tick anyway) */
+        if (!soonest) ksnprintf(g_tick_keeper[cpu], sizeof(g_tick_keeper[cpu]), "%s", at <= g_armed[cpu] ? "an armed timer" : "the next tick");
+        return;
+    }
     g_tick_stopped[cpu] = true;
     __atomic_fetch_add(&g_ticks_stopped, 1, __ATOMIC_RELAXED);
     timer_arm(cpu, at);

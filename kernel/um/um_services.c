@@ -304,6 +304,10 @@ static UINT64 sys_query_system_information(UINT64 a1, UINT64 a2, UINT64 a3, UINT
             r[2] = st.time[2];
             r[3] = st.time[3];
             UINT32 n[4] = { st.count[1], st.count[2], st.count[3], st.tick_stops };
+            static UINT32 stops_seen[64];                           /* (at the last ask: none since = say why) */
+            if (i && i < 64 && st.tick_stops == stops_seen[i])
+                kprintf("[IDLE] CPU %u has not stopped its tick since the last ask: last kept for %s\n", i, sched_tick_keeper(i));
+            if (i < 64) stops_seen[i] = st.tick_stops;
             memcpy(&r[4], n, 16);
             if (!put(a2 + 48 * (UINT64)i, r, 48)) return ST_ACCESS_VIOLATION;
         }

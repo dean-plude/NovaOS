@@ -274,6 +274,9 @@ void sched_timer_rearm(void);
 uint64_t sched_timer_armed(uint32_t cpu);
 /* Whether that CPU idles with its tick stopped (desktop.c's watchdog) */
 bool sched_tick_stopped(uint32_t cpu);
+/* What last kept idle CPU @cpu's tick going: a sleeper due by then ("name
+ * (timed|tick)"), "an armed timer", "the next tick" or "nothing" */
+const char *sched_tick_keeper(uint32_t cpu);
 /* cpu_idle_wait, interrupts off: a CPU other than the boot CPU stops its
  * 10 ms tick while idle, its timer armed for its next timed sleeper (at
  * most a second ahead); the boot CPU keeps the tick's work going.  Any

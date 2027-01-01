@@ -313,7 +313,7 @@ void SysSoundVolume(bool capture, unsigned id, unsigned volume)
     audio_set_volume(capture, id, v);
 }
 
-void SysSoundDefault(bool capture, unsigned id) { NtNovaAudioCtl(0, 11, id, (void *)(ULONG_PTR)capture); }
+void SysSoundDefault(bool capture, unsigned id) { NovaAudioCtl(0, 11, id, (void *)(ULONG_PTR)capture); }
 
 /* -----------------------------------------------------------------------
  * Accounts (NtNovaAccount: netapi32 and advapi32 ask it too)

@@ -33,7 +33,7 @@ def plug_mic(n, bus, kind):
         r = nova.qmp.cmd('device_add', driver='usb-redir', id=f'mic{n}', chardev=f'mic{n}', bus=bus)
         if 'error' in r:
             print('device_add:', r['error'], flush=True)
-        _wait_log(nova, r'full speed, ' + kind + r'[^\n]*\n(?:[^\n]*\n)*?\[AUDIO\] Recording from Microphone \(')
+        _wait_log(nova, r'full speed, ' + kind + r'[^\n]*\n(?:[^\n]*\n)*?[^\n]*\[AUDIO\] Recording from Microphone \(')
     return act
 
 

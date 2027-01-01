@@ -444,16 +444,16 @@ static void lower(char *d, const char *s, int cap)
     d[i] = 0;
 }
 
-/* "\Device\NamedPipe\NAME" (any case) -> NAME, or NULL */
+/* "\Device\NamedPipe\NAME" or "\??\pipe\NAME" (any case) -> NAME, or NULL */
 const char *um_pipe_name(const char *path)
 {
-    static const char pre[] = "\\device\\namedpipe\\";
-    for (int i = 0; pre[i]; i++) {
-        char c = path[i];
-        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-        if (c != pre[i]) return NULL;
+    static const char *const pre[] = { "\\device\\namedpipe\\", "\\??\\pipe\\" };
+    for (int k = 0; k < 2; k++) {
+        int i = 0;
+        while (pre[k][i] && (path[i] >= 'A' && path[i] <= 'Z' ? path[i] + 32 : path[i]) == pre[k][i]) i++;
+        if (!pre[k][i]) return path + i;
     }
-    return path + sizeof(pre) - 1;
+    return NULL;
 }
 
 static UmPipe *find_listening(const char *name, bool *exists)

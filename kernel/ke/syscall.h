@@ -181,9 +181,7 @@
 #define SYSCALL_NtNovaSockSendTo                  0x0218
 #define SYSCALL_NtNovaSockRecvFrom                0x0219
 #define SYSCALL_NtNovaResolve                     0x021A
-/* NovaOS sound (winmm and mmdevapi's kernel half) */
-#define SYSCALL_NtNovaAudioOpen                   0x0260
-#define SYSCALL_NtNovaAudioWrite                  0x0261
+/* NovaOS: the sound devices, for the mixer (um_audio.c) */
 #define SYSCALL_NtNovaAudioCtl                    0x0262
 /* NovaOS 3D (the Venus Vulkan driver's kernel half, um_gpu.c) */
 #define SYSCALL_NtNovaGpuCtl                      0x0263

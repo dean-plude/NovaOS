@@ -17,13 +17,14 @@ def _wait_log(nova, pattern, secs=60):
     """Wait until the serial log after the restart matches @pattern"""
     for _ in range(secs * 4):
         log = open(nova.serial_path, 'rb').read().decode('latin-1')
-        if re.search(pattern, log[log.rfind('Saved default output'):]):
+        if re.search(pattern, log[log.rfind('[SHELL] Restarting'):]):
             return
         time.sleep(0.25)
     print(f'usbaudio: no "{pattern}" in the serial log', flush=True)
 
 
 def both_attached(nova):
+    _wait_log(nova, r'\[AUDIO\] Saved default output: Speakers \(QEMU USB Audio\)')
     _wait_log(nova, r'Speakers \(QEMU USB Audio\)[\s\S]*Speakers \(2- QEMU USB Audio\)|'
                     r'Speakers \(2- QEMU USB Audio\)[\s\S]*Speakers \(QEMU USB Audio\)')
 
@@ -48,8 +49,8 @@ TESTS = [
          [r'set "Speakers \(QEMU USB Audio\)" to 50%', r'"Speakers \(QEMU USB Audio\)" 50% \(default\)',
           r'"Speakers \(2- QEMU USB Audio\)" 100%(?! \()']),
     Test('usbaudio half', 'soundtest tone 880 1000', [r'played \d+ samples']),
-    Test('usbaudio restart', 'shutdown /r', [r'\[AUDIO\] Saved default output: Speakers \(QEMU USB Audio\)'], reboot=True),
+    Test('usbaudio restart', 'shutdown /r', reboot=True),
     Test('usbaudio kept', 'soundtest level out', [r'QEMU USB Audio\)" 50% \(default\)', r'QEMU USB Audio\)" 100%(?! \()'],
-         before=both_attached),
+         before=both_attached, boot_expect=[r'\[AUDIO\] Saved default output: Speakers \(QEMU USB Audio\)']),
     Test('usbaudio kept tone', 'soundtest tone 990 1000', [r'played \d+ samples'], check=half_as_loud),
 ]

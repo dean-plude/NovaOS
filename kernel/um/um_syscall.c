@@ -119,7 +119,7 @@ void um_lock_free(UINT32 num)
  *   virtual memory:             the process lock (regions, page tables),
  *                               the PMM and heap spinlocks, TLB shootdowns;
  *   sockets:                    net_lock around the network stack;
- *   sound (NtNovaAudio*):       the mixer's spinlock (drivers/audio.c);
+ *   sound (NtNovaAudioCtl):     the devices' spinlock (drivers/audio.c);
  *   windows (NtNovaGui*):       DesktopLock (window manager and message
  *                               queues) and the process lock;
  *   files:                      FsLock (ramfs, file handles), which
@@ -153,7 +153,7 @@ static void um_lock_free_init(void)
         SYSCALL_NtNovaSockRecv, SYSCALL_NtNovaSockBind, SYSCALL_NtNovaSockListen,
         SYSCALL_NtNovaSockAccept, SYSCALL_NtNovaSockCtl, SYSCALL_NtNovaSockSendTo,
         SYSCALL_NtNovaSockRecvFrom,
-        SYSCALL_NtNovaAudioOpen, SYSCALL_NtNovaAudioWrite, SYSCALL_NtNovaAudioCtl, SYSCALL_NtNovaGpuCtl,
+        SYSCALL_NtNovaAudioCtl, SYSCALL_NtNovaGpuCtl,
         SYSCALL_NtNovaDxgkCtl,
         SYSCALL_NtNovaGuiCreate, SYSCALL_NtNovaGuiGetMessage, SYSCALL_NtNovaGuiInvalidate,
         SYSCALL_NtNovaGuiSetText, SYSCALL_NtNovaGuiShow, SYSCALL_NtNovaGuiDestroy,

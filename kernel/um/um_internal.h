@@ -114,7 +114,6 @@ typedef struct UmObject {
     bool            named;          /* in the object namespace (um_thread.c) */
     bool            free_unlocked;  /* @destroy needs no big kernel lock */
     int             sock;           /* UO_SOCKET: kernel socket index */
-    int             audio;          /* UO_AUDIO: mixer stream (drivers/audio.c) */
     UmProcess      *proc;           /* UO_PROCESS: signaled when it has exited */
     void           *ptr;            /* UO_KEY: the registry key; UO_DIRECTORY: its name;
                                        UO_SYMLINK: its target (UmLinkTarget) */

@@ -3369,7 +3369,7 @@ static UINT64 sys_gui_postmessage(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     return g ? 1 : 0;
 }
 
-/* Called from UmPoll when a process has exited: tear down its windows. */
+/* Tear down the windows of a process that ends: called by its last thread, or by UmPoll */
 void um_gui_process_gone(UmProcess *p)
 {
     DesktopLock();

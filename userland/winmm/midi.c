@@ -4,7 +4,7 @@
  * One synthesizer per process: TinySoundFont (third_party/tinysoundfont)
  * playing the General MIDI soundfont C:\Windows\System32\drivers\gm.sf2
  * (tools/make_gm_soundfont.py; another .sf2 can take its place), rendered
- * by a thread into a kernel mixer stream (48 kHz s16 stereo) about 40 ms
+ * by a thread into a stream of the mixer (48 kHz s16 stereo) about 40 ms
  * ahead.  Every open device shares it, as programs share Windows' GS
  * Wavetable Synth.
  *
@@ -145,7 +145,7 @@ static void unlock(void) { LeaveCriticalSection(&g.lock); }
 static BOOL audio_present(void)
 {
     struct { UINT32 present, rate; char name[96]; } info = { 0 };
-    return NtNovaAudioCtl(0, 5, 0, &info) == 0 && info.present;
+    return NovaAudioCtl(0, 5, 0, &info) == 0 && info.present;
 }
 
 static void font_path(WCHAR *p, UINT n)
@@ -320,7 +320,7 @@ static DWORD WINAPI synth_thread(LPVOID unused)
     AvSetMmThreadCharacteristicsW(L"Audio", &mm);   /* (MMCSS: above any busy or boosted program thread) */
     do {
         StreamStatus st;
-        if (NtNovaAudioCtl(g.stream, 0, 0, &st)) continue;
+        if (NovaAudioCtl(g.stream, 0, 0, &st)) continue;
         UINT need = st.queued < AHEAD ? (AHEAD - st.queued) / STEP * STEP : 0;
         if (!need) continue;
         lock();
@@ -338,7 +338,7 @@ static DWORD WINAPI synth_thread(LPVOID unused)
         if (!busy) continue;                    /* silence: let the stream drain */
         UINT done = 0;
         while (done < need) {
-            LONG_PTR got = NtNovaAudioWrite(g.stream, out + done * 2, need - done);
+            LONG_PTR got = NovaAudioWrite(g.stream, out + done * 2, need - done);
             if (got <= 0) break;
             done += (UINT)got;
         }
@@ -358,7 +358,7 @@ static MMRESULT synth_get(void)
     if (buf && ReadFile(fh, buf, size, &got, 0) && got == size) g.f = tsf_load_memory(buf, (int)size);
     free(buf);
     if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
-    if (g.f) g.stream = NtNovaAudioOpen(AHEAD * 4);
+    if (g.f) g.stream = NovaAudioOpen(AHEAD * 4);
     if (!g.f || !g.stream) {
         if (g.f) tsf_close(g.f);
         g.f = 0;
@@ -368,7 +368,7 @@ static MMRESULT synth_get(void)
     tsf_set_output(g.f, TSF_STEREO_INTERLEAVED, RATE, -3.0f);
     tsf_set_max_voices(g.f, 64);
     gm_reset();
-    NtNovaAudioCtl(g.stream, 1, 1, 0);
+    NovaAudioCtl(g.stream, 1, 1, 0);
     g.quit = CreateEventW(0, TRUE, FALSE, 0);
     g.thread = CreateThread(0, 64 * 1024, synth_thread, 0, 0, 0);
     return MMSYSERR_NOERROR;
@@ -387,7 +387,7 @@ static void synth_put(void)
     CloseHandle(g.quit);
     lock();
     if (!g.users) {
-        NtClose((HANDLE)g.stream);
+        NovaAudioClose(g.stream);
         tsf_close(g.f);
         g.f = 0;
         g.stream = 0;
@@ -729,7 +729,7 @@ MMAPI MMRESULT WINAPI midiStreamPosition(HANDLE h, MMTIME *t, UINT n)
     if (!t || n < sizeof(MMTIME)) return MMSYSERR_INVALPARAM;
     lock();
     StreamStatus st;
-    UINT32 lag = NtNovaAudioCtl(g.stream, 0, 0, &st) == 0 ? st.queued * 1000 / RATE : 0;
+    UINT32 lag = NovaAudioCtl(g.stream, 0, 0, &st) == 0 ? st.queued * 1000 / RATE : 0;
     ULONGLONG ms = m->ms > lag ? m->ms - lag : 0;
     if (t->wType == TIME_TICKS) {
         double ticks = m->now - lag * ticks_per_ms(m);

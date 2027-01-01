@@ -30,7 +30,7 @@ def _wait_log(nova, pattern, secs=90):
     """Wait until the serial log after the restart matches @pattern"""
     for _ in range(secs * 4):
         log = open(nova.serial_path, 'rb').read().decode('latin-1')
-        if re.search(pattern, log[log.rfind('Saved default output'):]):
+        if re.search(pattern, log[log.rfind('[SHELL] Restarting'):]):
             return
         time.sleep(0.25)
     print(f'usbheadset: no "{pattern}" in the serial log', flush=True)
@@ -87,11 +87,12 @@ TESTS = [
           r'2\.9 on "Speakers \(Test Surround Headset\)"', r'XAudio2 devices passed']),
     Test('default before restart', 'soundtest default out Surround',
          [r'default output: "Speakers \(Test Surround Headset\)" chosen']),
-    Test('restart', 'shutdown /r', [r'\[AUDIO\] Saved default output: Speakers \(Test Surround Headset\)',
-                                    r'\[AUDIO\] Saved default input: Microphone \(Test Headset\)'], reboot=True),
+    Test('restart', 'shutdown /r', reboot=True),
     Test('default after restart', 'soundtest endpoints',
          [r'"Speakers \(Test Surround Headset\)" [^\n]* \(default\)', r'(?m)"Speakers \(Test Speaker\)" \S+\s*$',
-          r'"Microphone \(Test Headset\)" [^\n]* \(default\)'], before=all_back),
+          r'"Microphone \(Test Headset\)" [^\n]* \(default\)'], before=all_back,
+         boot_expect=[r'\[AUDIO\] Saved default output: Speakers \(Test Surround Headset\)',
+                      r'\[AUDIO\] Saved default input: Microphone \(Test Headset\)']),
     Test('volume after restart', 'soundtest level out',
          [r'"Speakers \(Test Surround Headset\)" 25% \(default\)', r'"Speakers \(Test Speaker\)" 100%(?! \()']),
     Test('tone after restart', 'soundtest tone 466 1000', [r'played \d+ samples'], check=surround),

@@ -497,15 +497,15 @@ static int endpoints(void)
 }
 
 /* Make the device of @flow whose name holds @name the default, as
- * Settings' Sound page does (NtNovaAudioCtl 10 lists, 11 chooses) */
+ * Settings' Sound page does (NovaAudioCtl 10 lists, 11 chooses) */
 static int set_default(int flow, const char *name)
 {
     struct { UINT32 count; struct { UINT32 id, is_default; char name[96]; } dev[8]; } l;
     memset(&l, 0, sizeof(l));
-    if (NtNovaAudioCtl(0, 10, (ULONG_PTR)flow, &l) || l.count > 8) { printf("FAIL listing the devices\n"); return 1; }
+    if (NovaAudioCtl(0, 10, (ULONG_PTR)flow, &l) || l.count > 8) { printf("FAIL listing the devices\n"); return 1; }
     for (UINT32 i = 0; i < l.count; i++) {
         if (!strstr(l.dev[i].name, name)) continue;
-        BOOL ok = NtNovaAudioCtl(0, 11, l.dev[i].id, (void *)(ULONG_PTR)flow) == 0;
+        BOOL ok = NovaAudioCtl(0, 11, l.dev[i].id, (void *)(ULONG_PTR)flow) == 0;
         printf("default %s: \"%s\" %s\n", flow ? "input" : "output", l.dev[i].name, ok ? "chosen" : "FAIL");
         return !ok;
     }

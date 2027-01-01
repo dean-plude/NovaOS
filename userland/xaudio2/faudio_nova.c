@@ -4,7 +4,7 @@
  * FAudio (third_party/faudio) is the XAudio2 engine; this file is the part
  * it leaves to the platform: the output device, threads, locks and time.
  * The engine mixes 32-bit float at 48 kHz in the mastering voice's channel
- * count; a thread keeps one kernel mixer stream about three engine passes
+ * count; a thread keeps one stream of the mixer about three engine passes
  * ahead, folding surround channels into stereo on the way.
  *
  * The devices (GetDeviceCount/GetDeviceDetails in XAudio2 2.7, and the
@@ -88,13 +88,13 @@ static DWORD WINAPI mixer_thread(LPVOID p)
     do {
         for (;;) {
             StreamStatus st;
-            if (NtNovaAudioCtl(d->stream, 0, 0, &st) || st.queued >= d->quantum * 3) break;
+            if (NovaAudioCtl(d->stream, 0, 0, &st) || st.queued >= d->quantum * 3) break;
             memset(d->mix, 0, (size_t)d->quantum * d->channels * sizeof(float));
             if (d->audio->active) FAudio_INTERNAL_UpdateEngine(d->audio, d->mix);
             fold(d->mix, d->out, d->quantum, d->channels, d->mask);
             UINT32 done = 0;
             while (done < d->quantum) {
-                LONG_PTR got = NtNovaAudioWrite(d->stream, d->out + done * 2, d->quantum - done);
+                LONG_PTR got = NovaAudioWrite(d->stream, d->out + done * 2, d->quantum - done);
                 if (got <= 0) break;
                 done += (UINT32)got;
             }
@@ -107,7 +107,7 @@ static DWORD WINAPI mixer_thread(LPVOID p)
 void FAudio_PlatformAddRef(void) {}
 void FAudio_PlatformRelease(void) {}
 
-/* The kernel's id of device @index (0: the default, which follows
+/* The mixer's id of device @index (0: the default, which follows
  * Settings), in *id; FALSE if there is no such device */
 static BOOL device_at(uint32_t index, UINT32 *id)
 {
@@ -153,22 +153,22 @@ void FAudio_PlatformInit(FAudio *audio, uint32_t flags, uint32_t deviceIndex, FA
     d->quantum = (flags & FAUDIO_1024_QUANTUM) ? RATE * 64 / 3 / 1000 : RATE / 100;
     d->mix = malloc((size_t)d->quantum * ch * sizeof(float));
     d->out = malloc((size_t)d->quantum * 2 * sizeof(SHORT));
-    d->stream = NtNovaAudioOpen(d->quantum * 8);
+    d->stream = NovaAudioOpen(d->quantum * 8);
     if (!d->mix || !d->out || !d->stream) {
-        if (d->stream) NtClose((HANDLE)d->stream);
+        if (d->stream) NovaAudioClose(d->stream);
         free(d->mix);
         free(d->out);
         free(d);
         return;
     }
     if (devid && !audio_route(d->stream, devid)) {  /* (unplugged meanwhile) */
-        NtClose((HANDLE)d->stream);
+        NovaAudioClose(d->stream);
         free(d->mix);
         free(d->out);
         free(d);
         return;
     }
-    NtNovaAudioCtl(d->stream, 1, 1, 0);             /* run (streams open paused) */
+    NovaAudioCtl(d->stream, 1, 1, 0);             /* run (streams open paused) */
     d->quit = CreateEventW(0, TRUE, FALSE, 0);
     d->thread = CreateThread(0, 256 * 1024, mixer_thread, d, 0, 0);
     *updateSize = d->quantum;
@@ -183,7 +183,7 @@ void FAudio_PlatformQuit(void *platformDevice)
     WaitForSingleObject(d->thread, INFINITE);
     CloseHandle(d->thread);
     CloseHandle(d->quit);
-    NtClose((HANDLE)d->stream);
+    NovaAudioClose(d->stream);
     free(d->mix);
     free(d->out);
     free(d);

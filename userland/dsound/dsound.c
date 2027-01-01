@@ -3,14 +3,14 @@
  *
  * A DirectSound object mixes its playing secondary buffers in software,
  * as Windows' own DirectSound has since Vista: a thread wakes every 10 ms
- * and keeps one kernel mixer stream (48 kHz s16 stereo) about 40 ms ahead,
+ * and keeps one stream of the mixer (48 kHz s16 stereo) about 40 ms ahead,
  * reading each buffer at its own frequency (linear interpolation), with
  * its volume, pan and, for 3D buffers, distance attenuation and pan from
  * the listener.  A buffer's play cursor is where the mixer reads minus what
  * the stream still holds; its write cursor is where the mixer reads.
  * Notification events fire as the mixer passes their offsets.
  *
- * DirectSoundCapture records from the kernel's capture stream into a
+ * DirectSoundCapture records from a recording stream into a
  * circular buffer in the program's format.
  *
  * The devices are NovaOS's sound devices (audiodev.h): DirectSoundEnumerate
@@ -338,7 +338,7 @@ static DWORD WINAPI mixer_thread(LPVOID p)
     AvSetMmThreadCharacteristicsW(L"Playback", &mm);   /* (MMCSS: above any busy or boosted program thread) */
     do {
         StreamStatus st;
-        if (NtNovaAudioCtl(d->stream, 0, 0, &st)) continue;
+        if (NovaAudioCtl(d->stream, 0, 0, &st)) continue;
         UINT need = st.queued < AHEAD ? AHEAD - st.queued : 0;
         if (!need) continue;
         EnterCriticalSection(&d->lock);
@@ -350,7 +350,7 @@ static DWORD WINAPI mixer_thread(LPVOID p)
         for (UINT k = 0; k < need * 2; k++) out[k] = ac_s16(d->mix[k]);
         UINT done = 0;
         while (done < need) {
-            LONG_PTR got = NtNovaAudioWrite(d->stream, out + done * 2, need - done);
+            LONG_PTR got = NovaAudioWrite(d->stream, out + done * 2, need - done);
             if (got <= 0) break;
             done += (UINT)got;
         }
@@ -362,7 +362,7 @@ static DWORD WINAPI mixer_thread(LPVOID p)
 static UINT queued_frames(Device *d)
 {
     StreamStatus st;
-    return d->stream && NtNovaAudioCtl(d->stream, 0, 0, &st) == 0 ? st.queued : 0;
+    return d->stream && NovaAudioCtl(d->stream, 0, 0, &st) == 0 ? st.queued : 0;
 }
 
 /* -----------------------------------------------------------------------
@@ -749,7 +749,7 @@ static ULONG STDMETHODCALLTYPE dev_release(Device *d)
         CloseHandle(d->thread);
     }
     if (d->quit) CloseHandle(d->quit);
-    if (d->stream) NtClose((HANDLE)d->stream);
+    if (d->stream) NovaAudioClose(d->stream);
     DeleteCriticalSection(&d->lock);
     HeapFree(GetProcessHeap(), 0, d);
     return 0;
@@ -822,14 +822,14 @@ static HRESULT STDMETHODCALLTYPE dev_initialize(Device *d, const GUID *dev)
 {
     if (d->init) return DSERR_ALREADYINITIALIZED;
     if (!find_device(dev, FALSE, &d->devid)) return DSERR_NODRIVER;
-    d->stream = NtNovaAudioOpen(AHEAD * 4);
+    d->stream = NovaAudioOpen(AHEAD * 4);
     if (!d->stream) return DSERR_ALLOCATED;
     if (d->devid && !audio_route(d->stream, d->devid)) {         /* (unplugged meanwhile) */
-        NtClose((HANDLE)d->stream);
+        NovaAudioClose(d->stream);
         d->stream = 0;
         return DSERR_NODRIVER;
     }
-    NtNovaAudioCtl(d->stream, 1, 1, 0);
+    NovaAudioCtl(d->stream, 1, 1, 0);
     d->quit = CreateEventW(0, TRUE, FALSE, 0);
     d->thread = CreateThread(0, 64 * 1024, mixer_thread, d, 0, 0);
     if (d->thread) SetThreadPriority(d->thread, 15 /* THREAD_PRIORITY_TIME_CRITICAL */);
@@ -961,7 +961,7 @@ static DWORD WINAPI capture_thread(LPVOID p)
             UINT room = sizeof(conv) / c->conv.f.block;
             UINT m = acc_src_for(&c->conv, room);
             if (m > CHUNK) m = CHUNK;
-            LONG_PTR got = NtNovaAudioCtl(c->stream, 6, m, c->tmp);
+            LONG_PTR got = NovaAudioCtl(c->stream, 6, m, c->tmp);
             if (got <= 0) break;
             UINT k = acc_convert(&c->conv, c->tmp, (UINT)got, conv, room);
             DWORD from = c->pos * c->conv.f.block;
@@ -971,7 +971,7 @@ static DWORD WINAPI capture_thread(LPVOID p)
                     c->pos = 0;
                     if (!c->looping) {
                         c->running = FALSE;
-                        NtNovaAudioCtl(c->stream, 1, 0, 0);
+                        NovaAudioCtl(c->stream, 1, 0, 0);
                     }
                 }
             }
@@ -1008,7 +1008,7 @@ static ULONG STDMETHODCALLTYPE cb_release(CBuffer *c)
     WaitForSingleObject(c->thread, INFINITE);
     CloseHandle(c->thread);
     CloseHandle(c->quit);
-    NtClose((HANDLE)c->stream);
+    NovaAudioClose(c->stream);
     DeleteCriticalSection(&c->lock);
     if (c->notes) HeapFree(GetProcessHeap(), 0, c->notes);
     HeapFree(GetProcessHeap(), 0, c->data);
@@ -1071,8 +1071,8 @@ static HRESULT STDMETHODCALLTYPE cb_start(CBuffer *c, DWORD flags)
     EnterCriticalSection(&c->lock);
     c->looping = (flags & DSCBSTART_LOOPING) != 0;
     if (!c->running) {
-        NtNovaAudioCtl(c->stream, 2, 0, 0);
-        NtNovaAudioCtl(c->stream, 1, 1, 0);
+        NovaAudioCtl(c->stream, 2, 0, 0);
+        NovaAudioCtl(c->stream, 1, 1, 0);
     }
     c->running = TRUE;
     LeaveCriticalSection(&c->lock);
@@ -1082,7 +1082,7 @@ static HRESULT STDMETHODCALLTYPE cb_stop(CBuffer *c)
 {
     EnterCriticalSection(&c->lock);
     if (c->running) {
-        NtNovaAudioCtl(c->stream, 1, 0, 0);
+        NovaAudioCtl(c->stream, 1, 0, 0);
         c->running = FALSE;
         for (DWORD i = 0; i < c->nnotes; i++)
             if (c->notes[i].dwOffset == DSBPN_OFFSETSTOP) SetEvent(c->notes[i].hEventNotify);
@@ -1161,9 +1161,9 @@ static HRESULT STDMETHODCALLTYPE cap_create_buffer(Capture *cap, const DSCBUFFER
     c->frames = desc->dwBufferBytes / c->conv.f.block;
     c->size = c->frames * c->conv.f.block;
     c->data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, c->size);
-    c->stream = c->data ? NtNovaAudioOpen(0x80000000u | AC_RATE) : 0;
+    c->stream = c->data ? NovaAudioOpen(0x80000000u | AC_RATE) : 0;
     if (c->stream && cap->devid && !audio_route(c->stream, cap->devid)) {   /* (unplugged meanwhile) */
-        NtClose((HANDLE)c->stream);
+        NovaAudioClose(c->stream);
         c->stream = 0;
     }
     if (!c->stream) {

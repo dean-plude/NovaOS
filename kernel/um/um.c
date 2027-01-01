@@ -26,7 +26,6 @@
 
 #include "../fs/persist.h"
 #include "../fs/drives.h"
-#include "../drivers/audio.h"
 #include "../wm/kbdlayout.h"
 #include "../fs/bootlog.h"
 #include "../fs/bootfiles.h"
@@ -336,7 +335,6 @@ void UmInit(void)
     NtDrvBootOptions();                             /* (test signing: kernel drivers, nt/ldr.c) */
     NtPnpBoot();                                    /* Windows drivers installed on devices (nt/pnp.c) */
     KbdLoad();                                      /* the user's keyboard layout */
-    AudioLoadSettings();                            /* the sound devices' saved volumes and default */
     um_registry_pending_renames();                  /* before any program runs */
 }
 
@@ -3297,8 +3295,13 @@ void um_exit_thread(UINT32 status)
     UmThread *t = UmCurrentThread();
     UmProcess *p = t->proc;
     um_abandon_mutants(p, t);
-    if (__atomic_load_n(&p->live_threads, __ATOMIC_ACQUIRE) == 1)
-        um_close_file_handles(p);           /* before the process is signaled: its files are free to delete */
+    if (__atomic_load_n(&p->live_threads, __ATOMIC_ACQUIRE) == 1) {
+        um_close_file_handles(p);           /* before the process is signaled: its files are free to delete, */
+        if (!p->gui_gone) {                 /* and its windows are gone, as on Windows: who waited for it has the focus back */
+            p->gui_gone = true;
+            um_gui_process_gone(p);
+        }
+    }
 
     /* The user stack and TEB go now; the kernel side once off the CPU */
     um_lock_excl(&p->lock);
@@ -3841,10 +3844,9 @@ void UmPoll(void)
         um_lock_excl(&p->lock);
         int left = reap_threads(p);
         um_unlock_excl(&p->lock);
-        /* Its windows go as soon as it has ended, as on Windows (a thread's
-         * windows go with it), not once its threads are off the CPU: the
-         * focus stayed with a window of a process that had ended, and the
-         * keys typed next in the Terminal went to it */
+        /* (its last thread saw to that in um_exit_thread, unless two ended
+         * at once: a window that outlived its process kept the focus, and
+         * took the keys typed next in the Terminal) */
         if (p->exited && !p->gui_gone) {
             p->gui_gone = true;
             um_gui_process_gone(p);

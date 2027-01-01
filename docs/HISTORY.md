@@ -21461,6 +21461,13 @@ for good.
 each step of entering and leaving it, and failed before. `smpstress`
 locks the way x264 does from every thread at once.
 
+## The pointers' shapes come from a program
+
+- The arrow, the I-beam, the busy ring and the other system pointers are
+  drawn by `user32.dll` (`userland/user32/pointers.c`), for programs that
+  ask for their images and for `dwm.exe`, which gives the kernel each of
+  them once. The kernel moves them over the screen as before.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

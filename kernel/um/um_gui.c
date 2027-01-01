@@ -22,7 +22,6 @@
 #include "../lib/string.h"
 #include "../wm/wm.h"
 #include "../gdi/gdi.h"
-#include "../gdi/syscursor.h"
 #include "../ke/waitq.h"
 #include "../wm/desktop.h"
 #include "../wm/shell.h"
@@ -1185,9 +1184,7 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
  *                   pixels are device pixels; ptr <- a shape as 19's arg 2,
  *                   or 0 to put NovaOS's own pointer back (SetSystemCursor,
  *                   SPI_SETCURSORS).  For every process.
- *  28 SYSCURSOR_IMAGE arg: an OCR_* number | scale << 16; ptr -> { w, h,
- *                   hot x, hot y }, then w * h 0xAARRGGBB pixels: NovaOS's
- *                   drawing of it (w = h = 32 * scale) */
+ */
 #define CTL_WINDOW_AT    11
 #define CTL_ACCEPT_DROPS 12
 #define CTL_DROP         13
@@ -1199,7 +1196,6 @@ static UINT64 sys_gui_killtimer(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
 #define CTL_SET_CURSOR   19
 #define CTL_CURSOR_SHAPE 20
 #define CTL_SET_SYSCURSOR 27
-#define CTL_SYSCURSOR_IMAGE 28
 /* Window handles other processes can use.  On Windows an HWND names the
  * same window in every process; a GPU or plugin process sizes and draws
  * into its parent's window.  user32 builds its handles from a tag that is
@@ -2040,7 +2036,7 @@ static UINT64 cursor_from_user(UmProcess *p, UINT64 how, UINT64 ptr)
     if (how == 0) { cursor_set(p, NULL); return 1; }
     GdiCursorShape *c;
     if (how == 1 || how == 3) {
-        int id = how == 3 ? SysCursorCanon((int)ptr) : 0;
+        int id = how == 3 ? (int)(ptr & 0xFFFF) : 0;
         if (how == 3 && !id) return 0;
         c = kzalloc(sizeof(GdiCursorShape));
         if (!c) return 0;
@@ -2059,16 +2055,12 @@ static UINT64 cursor_from_user(UmProcess *p, UINT64 how, UINT64 ptr)
 /* SetSystemCursor: replace (or, with no shape, restore) a system pointer */
 static UINT64 syscursor_set(UINT64 arg, UINT64 ptr)
 {
-    int id = (int)(arg & 0xFFFF) ? SysCursorCanon((int)(arg & 0xFFFF)) : 0;
-    if ((arg & 0xFFFF) && !id) return 0;
+    int id = (int)(arg & 0xFFFF);
     if (!id) {                                  /* every one back */
         if (ptr) return 0;
-        static const int all[] = { OCR_NORMAL, OCR_IBEAM, OCR_WAIT, OCR_CROSS, OCR_UP, OCR_SIZENWSE,
-                                   OCR_SIZENESW, OCR_SIZEWE, OCR_SIZENS, OCR_SIZEALL, OCR_NO, OCR_HAND,
-                                   OCR_APPSTARTING, OCR_HELP };
-        for (UINT32 i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        for (int i = 0; WmPointerId(i); i++) {
             DesktopLock();
-            GdiCursorShape *old = WmSetSystemCursor(all[i], NULL);
+            GdiCursorShape *old = WmSetSystemCursor(WmPointerId(i), NULL);
             DesktopUnlock();
             kfree(old);
         }
@@ -2083,21 +2075,17 @@ static UINT64 syscursor_set(UINT64 arg, UINT64 ptr)
     return old != c || !c ? 1 : 0;
 }
 
-static UINT64 syscursor_image(UINT64 arg, UINT64 ptr)
+/* One of NovaOS's own, from dwm.exe (dwm.h) */
+bool UmPointerFromUser(int id, int scale, UINT64 ptr)
 {
-    int id = SysCursorCanon((int)(arg & 0xFFFF)), s = (int)(arg >> 16 & 0xFF);
-    if (!id || s < 1 || s > GDI_MAX_SCALE) return 0;
-    int side = SYSCUR_BOX * s;
-    UINT32 *px = kmalloc((size_t)side * side * 4 + 16);
-    void *scratch = kmalloc(SYSCUR_SCRATCH);
-    if (!px || !scratch) { kfree(px); kfree(scratch); return 0; }
-    INT32 hx, hy;
-    SysCursorRender(id, s, 0, false, px + 4, &hx, &hy, scratch);   /* no desktop lock: see syscursor.h */
-    kfree(scratch);
-    px[0] = (UINT32)side; px[1] = (UINT32)side; px[2] = (UINT32)hx; px[3] = (UINT32)hy;
-    bool ok = NT_SUCCESS(CopyToUser((void *)(uintptr_t)ptr, px, (size_t)side * side * 4 + 16));
-    kfree(px);
-    return ok ? 1 : 0;
+    if (!id || scale < 1 || scale > GDI_MAX_SCALE) return false;
+    GdiCursorShape *c = shape_from_user(scale > 1 ? 4 : 2, ptr);
+    if (!c) return false;
+    DesktopLock();
+    GdiCursorShape *old = WmSetPointer(id, scale, c);
+    DesktopUnlock();
+    kfree(old);
+    return old != c;
 }
 
 /* -----------------------------------------------------------------------
@@ -2888,7 +2876,6 @@ static UINT64 sys_gui_ctl(UINT64 a1, UINT64 a2, UINT64 a3, UINT64 a4)
     if (a2 == CTL_PRESENT) { present_damage((UINT32)a1, a4); return 1; }
     if (a2 == CTL_SET_CURSOR) return cursor_from_user(p, a3, a4);
     if (a2 == CTL_SET_SYSCURSOR) return syscursor_set(a3, a4);
-    if (a2 == CTL_SYSCURSOR_IMAGE) return syscursor_image(a3, a4);
     if (a2 == CTL_CURSOR_SHAPE) {
         INT32 out[6] = { 0 };
         int step;

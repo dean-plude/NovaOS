@@ -14,7 +14,6 @@
 #include "../ke/printf.h"
 #include "../ke/probe.h"
 #include "../hal/display.h"
-#include "syscursor.h"
 
 /* The back buffer covers the virtual desktop: every monitor's rectangle,
  * laid out around the primary one at (0, 0), so what is left of or above it
@@ -448,28 +447,6 @@ static void cursor_blit(const CurTarget *t, int dx, int dy, const UINT32 *px, in
     }
     DisplayHeadDamage(g_under_head, g_under_x, g_under_y, g_under_w, g_under_h);
 }
-
-/* The system pointers are rendered once per shape, scale and phase */
-static UINT32 g_sys_px[SYSCUR_BOX * GDI_MAX_SCALE * SYSCUR_BOX * GDI_MAX_SCALE];
-static int    g_sys_id, g_sys_scale, g_sys_phase, g_sys_hx, g_sys_hy;
-static UINT64 g_sys_scratch[SYSCUR_SCRATCH / 8];      /* the desktop's (it draws the pointer) */
-
-void GdiCursorDrawSys(int dx, int dy, int id, int phase)
-{
-    if (!g.ready) return;
-    g_under_w = g_under_h = 0;
-    CurTarget t;
-    if (!cursor_target(&dx, &dy, &t)) return;
-    int s = t.s < 1 ? 1 : t.s > GDI_MAX_SCALE ? GDI_MAX_SCALE : t.s;
-    if (!SysCursorAnimated(id)) phase = 0;
-    if (id != g_sys_id || s != g_sys_scale || phase != g_sys_phase) {
-        SysCursorRender(id, s, phase, true, g_sys_px, &g_sys_hx, &g_sys_hy, g_sys_scratch);
-        g_sys_id = id; g_sys_scale = s; g_sys_phase = phase;
-    }
-    cursor_blit(&t, dx, dy, g_sys_px, SYSCUR_BOX * s, SYSCUR_BOX * s, g_sys_hx, g_sys_hy, 1);
-}
-
-/* The arrow */
 
 void GdiCursorDrawShape(int dx, int dy, const GdiCursorShape *c, int frame)
 {

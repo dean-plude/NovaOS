@@ -333,7 +333,11 @@ static void frame(void)
     }
     if (all || twice) draw(NULL);
     NovaDwmShow s = { g_scene.layout, all || twice, { part.x, part.y, part.w, part.h }, twice, (unsigned long long)(uintptr_t)g_px };
+    /* (the arrow is there with the first frame, the others a moment later) */
+    static int pointers;                    /* the kernel has them all up to this scale */
+    for (int k = pointers + 1; k <= g_scene.scale; k++) SysPointers(k, true);
     SysDwm(0, DWM_SHOW, &s);
+    for (; pointers < g_scene.scale; pointers++) SysPointers(pointers + 1, false);
 }
 
 int main(void)

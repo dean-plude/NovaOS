@@ -14,7 +14,7 @@
 #include "wm.h"
 #include "../um/um.h"
 #include "../gdi/gdi.h"
-#include "../gdi/syscursor.h"
+#include "../../userland/include/novapointer.h"
 #include "../lib/string.h"
 #include "../mm/vmm.h"
 #include "../ke/printf.h"
@@ -1225,30 +1225,52 @@ static const GdiCursorShape *resize_shape(int e)
     return h ? &g_sys_we : v ? &g_sys_ns : NULL;
 }
 
-/* SetSystemCursor's replacements, by OCR_* number */
-#define SYS_OVERRIDES 16
-static struct { int id; GdiCursorShape *c; } g_sys_over[SYS_OVERRIDES];
+/* The system pointers, by OCR_* number: as dwm.exe drew them at each scale,
+ * and what SetSystemCursor put in their place */
+#define POINTERS 16
+static struct { int id; GdiCursorShape *own[GDI_MAX_SCALE], *over; } g_pointer[POINTERS];
 
-static GdiCursorShape *sys_override(int id)
+static int pointer_slot(int id)
 {
-    for (int i = 0; i < SYS_OVERRIDES; i++)
-        if (g_sys_over[i].c && g_sys_over[i].id == id) return g_sys_over[i].c;
-    return NULL;
+    for (int i = 0; i < POINTERS; i++) if (g_pointer[i].id == id) return i;
+    return -1;
+}
+
+int WmPointerId(int i) { return i >= 0 && i < POINTERS ? g_pointer[i].id : 0; }
+
+GdiCursorShape *WmSetPointer(int id, int scale, GdiCursorShape *c)
+{
+    int i = pointer_slot(id);
+    if (i < 0) i = pointer_slot(0);
+    if (i < 0) return c;                        /* full: the caller frees @c */
+    GdiCursorShape *old = g_pointer[i].own[scale - 1];
+    g_pointer[i].id = id;
+    g_pointer[i].own[scale - 1] = c;
+    WmCursorShapeChanged();
+    return old;
 }
 
 GdiCursorShape *WmSetSystemCursor(int id, GdiCursorShape *c)
 {
-    GdiCursorShape *old = NULL;
-    int slot = -1;
-    for (int i = 0; i < SYS_OVERRIDES; i++) {
-        if (g_sys_over[i].c && g_sys_over[i].id == id) { old = g_sys_over[i].c; slot = i; break; }
-        if (!g_sys_over[i].c && slot < 0) slot = i;
-    }
-    if (slot < 0) return c;                     /* full: the caller frees @c */
-    g_sys_over[slot].id = id;
-    g_sys_over[slot].c = c;
+    int i = id ? pointer_slot(id) : -1;
+    if (i < 0) return c;
+    GdiCursorShape *old = g_pointer[i].over;
+    g_pointer[i].over = c;
     WmCursorShapeChanged();
     return old;
+}
+
+/* What @c shows on the monitor the pointer is on (NULL: the arrow); *@sys
+ * (may be NULL): the system pointer's number, minus that for a replacement,
+ * 0: a program's own.  NULL: dwm.exe has not drawn it yet */
+static const GdiCursorShape *shape_of(const GdiCursorShape *c, int *sys)
+{
+    int id = !c ? OCR_NORMAL : c->sys, i = id ? pointer_slot(id) : -1;
+    const GdiCursorShape *o = i < 0 ? NULL : g_pointer[i].over;
+    if (sys) *sys = o ? -id : id;
+    if (!id) return c;
+    int s = GdiMonitorScale(GdiMonitorAt(to_logical(g_cx), to_logical(g_cy)));
+    return i < 0 ? NULL : o ? o : g_pointer[i].own[s - 1] ? g_pointer[i].own[s - 1] : g_pointer[i].own[0];
 }
 
 static const GdiCursorShape *shape_at(int x, int y)
@@ -1267,11 +1289,7 @@ static const GdiCursorShape *shape_at(int x, int y)
 
 static int step_of(const GdiCursorShape *c, UINT64 now)
 {
-    if (c && c->sys) {                          /* the busy ring: a turn in 1.28 s */
-        GdiCursorShape *o = sys_override(SysCursorCanon(c->sys));
-        if (!o) return SysCursorAnimated(c->sys) ? (int)((now - g_shape_since) / 2 % SYSCUR_PHASES) : 0;
-        c = o;
-    }
+    c = shape_of(c, NULL);
     if (!c || c->nsteps <= 1 || !c->total) return 0;
     UINT64 t = (now - g_shape_since) % c->total;
     for (int i = 0; i < c->nsteps; i++) {
@@ -1287,14 +1305,10 @@ static void cursor_draw_here(void)
     UINT64 now = sched_ticks();
     if (c != g_shape_drawn) g_shape_since = now;
     int step = step_of(c, now);
-    int sys = !c ? OCR_NORMAL : c->sys ? SysCursorCanon(c->sys) : 0;
-    const GdiCursorShape *o = sys ? sys_override(sys) : NULL;
-    if (o) GdiCursorDrawShape(g_cx, g_cy, o, o->steps[step < o->nsteps ? step : 0].frame);
-    else if (sys) GdiCursorDrawSys(g_cx, g_cy, sys, step);
-    else GdiCursorDrawShape(g_cx, g_cy, c, c->steps[step].frame);
+    const GdiCursorShape *o = shape_of(c, &g_sys_drawn);
+    GdiCursorDrawShape(g_cx, g_cy, o, o ? o->steps[step].frame : 0);
     g_shape_drawn = c;
     g_step_drawn = step;
-    g_sys_drawn = o ? -sys : sys;
 }
 
 const GdiCursorShape *WmCursorCurrent(int *step)

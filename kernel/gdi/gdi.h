@@ -114,9 +114,6 @@ void GdiCursorForget(void);
 /* Where the pointer is drawn: on which head's screen, and where in its
  * pixels; false when it is not drawn */
 bool GdiCursorBox(int *head, GdiRect *r);
-/* System pointer @id (OCR_*, syscursor.h) with its hot spot at the device
- * pixel; @phase turns the busy ring */
-void GdiCursorDrawSys(int dev_x, int dev_y, int id, int phase);
 
 /* A program's pointer (SetCursor): w x h logical pixels with its hot spot,
  * one or more frames (animated cursors, .ani) shown in the order of

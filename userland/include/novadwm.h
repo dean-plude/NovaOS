@@ -21,6 +21,9 @@ enum {
     DWM_ICON,                   /* arg a window's id; ptr -> its icon, DWM_ICON_PX squared pixels, 0xAARRGGBB; 1, or 0 if it has none */
     DWM_TITLE,                  /* arg a window's id; ptr -> NovaDwmTitle: its title, as novashell.exe drew it; 1, or 0 if it has none yet */
     DWM_SHOW,                   /* ptr = NovaDwmShow: shows a part of what was drawn; 1, or 0 if the screens are not as the scene said */
+    DWM_POINTER,                /* arg a system pointer's number | scale << 16; ptr = its picture for monitors at that scale, as
+                                 * user32 gives SetCursor's (um_gui.c's SET_CURSOR): { w, h, hot x, hot y, frames, steps }, each
+                                 * step's { frame, 1/60 s }, and the frames' pixels; 1 */
 };
 
 #define DWM_WINDOWS  64

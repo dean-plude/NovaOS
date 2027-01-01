@@ -15,6 +15,10 @@ void DwmPoll(void);
 /* NtNovaGuiCtl(@arg, DWM_CTL, @op, @ptr) */
 UINT64 DwmCtl(UINT64 arg, UINT64 op, UINT64 ptr);
 
+/* um_gui.c: the system pointer @id for monitors at @scale, drawn by the
+ * caller: a shape as CTL_SET_CURSOR takes one, at user address @ptr */
+bool UmPointerFromUser(int id, int scale, UINT64 ptr);
+
 /* um_gui.c: copies what the program of window @w drew of @part of its
  * client area (logical) to user address @out of the caller's, which has
  * @stride pixels a row and @rows of them; *@part becomes what there was of

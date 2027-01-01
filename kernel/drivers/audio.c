@@ -22,6 +22,7 @@
 #include "../ke/printf.h"
 #include "../ke/scheduler.h"
 #include "../ke/spinlock.h"
+#include "../ke/waitq.h"
 
 #define FRAME 4                                       /* bytes of an output's: s16 x 2 */
 
@@ -190,9 +191,36 @@ static void silence(Dev *t, UINT64 hw)
     }
 }
 
+/* The mixer's tick.  audiodg.exe's thread may be on any CPU, and asleep
+ * there until the next tick it would keep that CPU's tick going for good
+ * (sched_idle_stop_tick; idletest's "CPU 1 stopped its tick while
+ * idle").  So the tick is waited for here on CPU 0, whose tick runs
+ * anyway, by a pinned thread, as the mixer did when it was in the kernel,
+ * and the mixer sleeps in a wait queue with no deadline of the tick's. */
+static WaitQueue g_tick = WAITQ_INIT;
+
+static void ticker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sched_sleep_tick();
+        waitq_wake(&g_tick);
+    }
+}
+
+static void wait_tick(void)
+{
+    static int ticker_state;                    /* 0 not started, 1 running, 2 could not start */
+    if (__atomic_exchange_n(&ticker_state, 1, __ATOMIC_ACQ_REL) == 0 &&   /* (one mixer: only it calls) */
+        !sched_create_pinned_thread("mixer tick", ticker, NULL, PRIO_DEVICE, THREAD_STACK_SIZE))
+        __atomic_store_n(&ticker_state, 2, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&ticker_state, __ATOMIC_ACQUIRE) == 2) { sched_sleep_tick(); return; }
+    waitq_wait(&g_tick, waitq_gen(&g_tick), 100);   /* (a second at most, should the ticker be held up) */
+}
+
 void AudioMixerTick(NovaSoundState *out)
 {
-    sched_sleep_tick();
+    wait_tick();
     if (g.ticks++ % 50 == 0) HdaPollJacks();          /* headphones in or out (twice a second) */
     memset(out, 0, sizeof(*out));
     IrqState st = spin_lock_irqsave(&g.lock);

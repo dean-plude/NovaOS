@@ -21357,6 +21357,15 @@ the kernel, in a service, `wlansvc.exe` ("WLAN AutoConfig").
   (`kernel/ke/entropy.c`).
 - The built-in roots are in `userland/certs/roots.c`.
 
+## Owner-drawn menu bar items get Windows' extra width
+
+An owner-drawn item on the menu bar is now as wide as its owner measures
+it, plus two average characters of the menu font, which is what Windows
+adds. Lazarus's LCL counts on that space: PeaZip's menu names were cut
+short ("Brows", "Organi") once NovaOS used the LCL's own measurement without
+the extra. guitest checks that an owner-drawn bar item is wider than its
+measured width by a few characters.
+
 <!-- END generated:history -->
 
 ## Raw Input for the HID class driver's devices

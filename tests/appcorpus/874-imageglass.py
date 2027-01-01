@@ -7,7 +7,8 @@
 # (App(processes=True)); the test clicks "Skip this and launch ImageGlass" on
 # the quick setup's page (a click in a WebView2 page), ImageGlass starts
 # again and shows its welcome picture, and its window must match
-# tests/reference/imageglass.png.  Windowed.
+# tests/reference/imageglass.png (its title's separators show as "|").
+# Windowed.
 import time
 
 DOC = 'ImageGlass (Windows Forms on .NET 9 with Direct2D and WebView2: shows a picture)'

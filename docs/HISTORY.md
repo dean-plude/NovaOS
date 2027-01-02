@@ -21419,8 +21419,14 @@ interpolator. Its timer tells the time and, given the manager as its update
 handler, updates it about 60 times a second while it is busy. Update calls
 the variables' change handlers and the manager's event handler. There are
 no priority comparisons, so scheduling always succeeds, and no version 2
-interfaces yet. Paint.NET stopped at its start before this
-(`REGDB_E_CLASSNOTREG`). `animtest` checks it, 64- and 32-bit.
+interfaces yet. `animtest` checks it, 64- and 32-bit.
+
+Paint.NET 5.1 makes an animation manager when it starts and stopped there
+before this (`REGDB_E_CLASSNOTREG`). It now goes on to ask Direct2D for an
+`ID2D1Factory7`, which NovaOS's Direct2D doesn't have yet (it has
+`ID2D1Factory1` and no effects), so it isn't in the App Store yet. The app
+corpus can now print a program's own log files when its test fails
+(`App(logs=[...])`), which is how Paint.NET's crash log said so.
 
 ## A console's screen belongs to the program that shows it
 

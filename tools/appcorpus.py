@@ -309,9 +309,9 @@ def process_lines(out, width=1500):
 
 def log_text(out, command, limit=6000):
     """What cmd's type showed of a log file in @out, without the kernel's
-    lines and the @command's echo; the end of it, at most @limit characters"""
+    lines ("[UM] ...", "[SCHED] ...") and the @command's echo; the end of it, at most @limit characters"""
     keep = [l.rstrip() for l in ANSI.sub('', out).splitlines()
-            if l.strip() and not l.lstrip().startswith('[UM]') and command not in l
+            if l.strip() and not re.match(r'\s*\[[A-Z0-9]+\] ', l) and command not in l
             and not re.fullmatch(r'\s*[A-Za-z]:\\.*>\s*', l)]
     return '\n'.join(keep)[-limit:]
 

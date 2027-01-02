@@ -104,7 +104,7 @@ class CorpusTests(unittest.TestCase):
     def test_log_text_keeps_the_file_alone(self):
         cmd = r'cmd.exe /c type "C:\P\crash.log"'
         out = ('C:\\Documents> ' + cmd + '\r\n[UM] Started cmd.exe (PID 9): 4 module(s)\r\n'
-               'Exception: System.InvalidCastException\r\n   at A.B()\r\n\r\nC:\\Documents>\r\n')
+               '[SCHED] Created thread \'cmd.exe:9\' TID=3\r\nException: System.InvalidCastException\r\n   at A.B()\r\n\r\nC:\\Documents>\r\n')
         self.assertEqual(appcorpus.log_text(out, cmd), 'Exception: System.InvalidCastException\n   at A.B()')
 
     def test_webview_requires_install_success(self):

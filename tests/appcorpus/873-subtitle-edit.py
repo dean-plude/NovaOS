@@ -5,6 +5,9 @@
 # converts a SubRip file to WebVTT from the command line (its /convert
 # switch), then opens the same file in its main window, which lists the
 # subtitles and must match tests/reference/subtitle edit.png.  Windowed.
+# (Its buttons' labels, "Play" and "Google it", are cut off at the
+# baseline: Wine Mono draws them in the client area less 4 pixels on each
+# side, 15 rows here, and Inter's cell at 11 pt is 19.)
 import os, time
 
 DOC = 'Subtitle Edit (a .NET Framework program on Wine Mono: converts and opens subtitles)'

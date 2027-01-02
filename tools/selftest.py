@@ -1357,6 +1357,38 @@ def store_verdict(nova, t, out):
     return (None if good else m.group(1)), out
 
 
+def program_lines(out):
+    """@out's lines that the programs printed (not the kernel's), for a
+    failure's report: the kernel's lines fill the report's tail, and what
+    the program said last (how far it got) would be cut off"""
+    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[')]
+
+
+DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
+
+
+def thread_dump(out, exe, limit=24000):
+    """The thread dump of @exe (the program a test timed out in) from @out,
+    the last one it holds, at most @limit characters: the dump of every
+    process fills a report's tail, and the hung program's own threads come
+    first in it, so they would be cut off.  (A .NET program with a pool of
+    worker threads, as HandBrake.Worker.exe, has some forty of them, each
+    with its stack: 6000 characters cut it off halfway.)"""
+    lines, keep, block = out.splitlines(), None, None
+    for l in lines:
+        m = DUMP_HEAD.search(l)
+        if m:
+            block = [l] if m.group(1).lower() == exe.lower()[:31] else None
+            if block is not None:
+                keep = block
+        elif block is not None:
+            if l.startswith('[WM]') or not l.lstrip().startswith('[UM]'):
+                block = None
+            else:
+                block.append(l)
+    return '\n'.join(keep or [])[:limit]
+
+
 def verdict(t, out, ok, exe):
     """Why @t failed, or None"""
     if not ok:
@@ -1597,6 +1629,17 @@ def run_boot(a, tests, work, label, **nova_args):
             results.append((t.name, why, time.time() - t0, out))
             print(f'{"PASS" if not why else "FAIL"}  {t.name:18s} {time.time() - t0:6.1f} s  {why or ""}', flush=True)
             if why:
+                if why.startswith('did not finish') and t.cmd.split():
+                    # (the dump of every process fills the tail below: what the program said and where its
+                    #  threads were come first, or they are cut off)
+                    exe = re.split(r'[\\/]', t.cmd.split()[0])[-1]
+                    exe = exe if exe.lower().endswith('.exe') else exe + '.exe'
+                    said = program_lines(out)
+                    if said:
+                        print('    its output:\n      ' + '\n      '.join(said)[-3000:], flush=True)
+                    dump = thread_dump(out, exe, 8000)
+                    if dump:
+                        print('    its threads:\n      ' + dump.replace('\n', '\n      '), flush=True)
                 print('    ' + '\n    '.join(l for l in out.splitlines() if not l.startswith('[SCHED]'))[-4000:], flush=True)
                 try:                                        # (a run cancelled by its job's limit never gets to the end)
                     shutil.copy(nova.serial_path, os.path.join(a.out, log_name))

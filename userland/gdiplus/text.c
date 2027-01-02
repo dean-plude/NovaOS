@@ -226,23 +226,37 @@ static REAL em_world(const GpFont *f, const GpGraphics *g)
     return gdip_unit_to_pixels(f->unit, f->size) / (page > 0 ? page : 1);
 }
 
+/* A font's line height in pixels for an em of @em pixels: its design
+ * height, and no less than the cell (tmHeight) of the GDI font made from it
+ * (GdipGetLogFontW's whole-pixel em, its ascent and descent each rounded
+ * up, as gdi32 measures).  Wine Mono lays a control's one line of text out
+ * in a rectangle as tall as Font.Height and draws it with GDI's DrawText:
+ * a height below GDI's cell cut off the bottoms of its button labels
+ * (Subtitle Edit's "Play" read "Plav").  On Windows the two agree. */
+static REAL line_height_px(const GpFont *f, REAL em)
+{
+    REAL a, d, gap;
+    design_metrics(&f->fam, f->style, &a, &d, &gap);
+    REAL h = em * (a + d + gap) / 2048.f;
+    REAL lem = (REAL)(LONG)(em + .5f);
+    REAL cell = ceilf(lem * a / 2048.f - .001f) + ceilf(lem * d / 2048.f - .001f);
+    return cell > h ? cell : h;
+}
+
 GDIPAPI GpStatus GDIPCALL GdipGetFontHeight(const GpFont *f, const GpGraphics *g, REAL *h)
 {
     if (!f || !h) return InvalidParameter;
-    REAL a, d, gap;
-    design_metrics(&f->fam, f->style, &a, &d, &gap);
-    *h = em_world(f, g) * (a + d + gap) / 2048.f;
+    REAL page = g ? gdip_unit_to_pixels(g->page_unit, g->page_scale) : 1;
+    if (f->unit == UnitWorld || page <= 0) page = 1;
+    *h = line_height_px(f, em_world(f, g) * page) / page;
     return Ok;
 }
 GDIPAPI GpStatus GDIPCALL GdipGetFontHeightGivenDPI(const GpFont *f, REAL dpi, REAL *h)
 {
     if (!f || !h) return InvalidParameter;
-    REAL a, d, gap;
-    design_metrics(&f->fam, f->style, &a, &d, &gap);
-    *h = gdip_unit_to_pixels(f->unit, f->size) * dpi / 96.f * (a + d + gap) / 2048.f;
+    *h = line_height_px(f, gdip_unit_to_pixels(f->unit, f->size) * dpi / 96.f);
     return Ok;
 }
-
 GDIPAPI GpStatus GDIPCALL GdipGetLogFontW(GpFont *f, GpGraphics *g, LOGFONTW *lf)
 {
     if (!f || !g || !lf) return InvalidParameter;

@@ -96,14 +96,39 @@ static void new_console(void)
     check(GetConsoleProcessList(ids, 8) == here, "our console is as it was");
 }
 
+/* The windows titled with our program's name, and their processes: the
+ * Terminals of our CREATE_NEW_CONSOLE children */
+typedef struct { DWORD pids[16]; int n; DWORD skip[16]; int nskip; HWND found; } Terminals;
+
+static BOOL CALLBACK terminal_of(HWND w, LPARAM lp)
+{
+    Terminals *t = (Terminals *)lp;
+    char title[MAX_PATH];
+    DWORD pid = 0;
+    if (!GetWindowTextA(w, title, sizeof(title)) || strcmp(title, g_self) || !GetWindowThreadProcessId(w, &pid)) return TRUE;
+    for (int i = 0; i < t->nskip; i++) if (t->skip[i] == pid) return TRUE;
+    if (t->n < 16) t->pids[t->n++] = pid;
+    if (!t->found) t->found = w;
+    return TRUE;
+}
+
 /* The Terminal that shows a console ends: so do the programs on it, as when
  * a Windows console window is closed */
 static void console_window_ends(void)
 {
     PROCESS_INFORMATION pi;
+    /* (the Terminal of the last test's child may not have closed yet: its window has our name too) */
+    Terminals before = { { 0 }, 0, { 0 }, 0, 0 };
+    EnumWindows(terminal_of, (LPARAM)&before);
     if (!start("sleep", CREATE_NEW_CONSOLE, FALSE, 0, &pi)) { check(0, "CreateProcess(CREATE_NEW_CONSOLE) again"); return; }
     HWND w = 0;
-    for (int i = 0; i < 100 && !(w = FindWindowA(0, g_self)); i++) Sleep(100);
+    for (int i = 0; i < 100 && !w; i++) {
+        Terminals now = { { 0 }, 0, { 0 }, 0, 0 };
+        memcpy(now.skip, before.pids, sizeof(now.skip));
+        now.nskip = before.n;
+        EnumWindows(terminal_of, (LPARAM)&now);
+        if (!(w = now.found)) Sleep(100);
+    }
     check(w != 0, "the new console has a window with the program's name");
     DWORD pid = 0;
     HANDLE terminal = 0;

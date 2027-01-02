@@ -27,25 +27,33 @@ def ppm_pixel(data, x, y):
 
 def look(label, device):
     """The screen @device (None: the primary) where the program says its
-    quadrants are (it keeps presenting them for 6 s)"""
+    quadrants are (it keeps presenting them for 6 s).  Looked at from 2 s
+    on, and again each second until 4 s while it shows something else: the
+    host can take longer than 2 s to show a screen that has just changed
+    its mode (display 2 at scale 2 was once still black at 2 s)"""
     def act(nova):
         nova.monitors_seen = getattr(nova, 'monitors_seen', {})
-        time.sleep(2)
         name = re.sub(r'\W+', '-', label)
-        try:
-            log = open(nova.serial_path, 'rb').read().decode('latin-1')
-            x, y, w, h = map(int, re.findall(rf'present: {label} quadrants at (-?\d+) (-?\d+) (\d+) (\d+)', log)[-1])
-            ppm = os.path.abspath(f'{nova.work}/monitors-{name}.ppm')       # read without Pillow
-            r = nova.qmp.cmd('screendump', filename=ppm, **({'device': device} if device else {}))
-            if 'error' in r:
-                raise RuntimeError(f"screendump: {r['error'].get('desc', r['error'])}")
-            data = open(ppm, 'rb').read()
-            got = [ppm_pixel(data, x + w // 4 + (i & 1) * w // 2, y + h // 4 + (i >> 1) * h // 2) for i in range(4)]
-        except (OSError, IndexError, RuntimeError) as e:
-            nova.monitors_seen[label] = f'no screenshot of the quadrants on {label}: {e}'
-            return
-        bad = [f'{g} instead of {c}' for g, c in zip(got, COLOURS) if max(abs(a - b) for a, b in zip(g, c)) > 24]
-        nova.monitors_seen[label] = f'{label} showed ' + ', '.join(bad) if bad else None
+        start = time.time()
+        time.sleep(2)
+        while True:
+            try:
+                log = open(nova.serial_path, 'rb').read().decode('latin-1')
+                x, y, w, h = map(int, re.findall(rf'present: {label} quadrants at (-?\d+) (-?\d+) (\d+) (\d+)', log)[-1])
+                ppm = os.path.abspath(f'{nova.work}/monitors-{name}.ppm')       # read without Pillow
+                r = nova.qmp.cmd('screendump', filename=ppm, **({'device': device} if device else {}))
+                if 'error' in r:
+                    raise RuntimeError(f"screendump: {r['error'].get('desc', r['error'])}")
+                data = open(ppm, 'rb').read()
+                got = [ppm_pixel(data, x + w // 4 + (i & 1) * w // 2, y + h // 4 + (i >> 1) * h // 2) for i in range(4)]
+            except (OSError, IndexError, RuntimeError) as e:
+                nova.monitors_seen[label] = f'no screenshot of the quadrants on {label}: {e}'
+                return
+            bad = [f'{g} instead of {c}' for g, c in zip(got, COLOURS) if max(abs(a - b) for a, b in zip(g, c)) > 24]
+            nova.monitors_seen[label] = f'{label} showed ' + ', '.join(bad) if bad else None
+            if not bad or time.time() - start >= 4:
+                return
+            time.sleep(1)
     return act
 
 

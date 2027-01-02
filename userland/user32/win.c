@@ -1951,12 +1951,17 @@ USERAPI BOOL EnumChildWindows(HWND hp, WNDENUMPROC fn, LPARAM lp)
     return TRUE;
 }
 
+/* Every top-level window, as on Windows: ours, then the other processes'
+ * (the ones the desktop shows, top-most first) */
 USERAPI BOOL EnumWindows(WNDENUMPROC fn, LPARAM lp)
 {
     HWND list[512];
     int n = 0;
     for (Wnd *c = desktop()->child; c && n < 512; c = c->next) list[n++] = c->h;
-    for (int i = 0; i < n; i++) if (W_quiet(list[i]) && !fn(list[i], lp)) break;
+    for (int i = 0; i < n; i++) if (W_quiet(list[i]) && !fn(list[i], lp)) return TRUE;
+    UINT32 theirs[64];
+    int k = (int)NtNovaGuiCtl(0, CTL_WINDOWS, 0, theirs);
+    for (int i = 0; i < k; i++) if (!fn((HWND)(ULONG_PTR)theirs[i], lp)) break;
     return TRUE;
 }
 

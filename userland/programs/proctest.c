@@ -116,6 +116,14 @@ static HWND terminals(DWORD *pids, int *n, const DWORD *skip, int nskip)
     return found;
 }
 
+static BOOL CALLBACK is_it(HWND w, LPARAM lp)
+{
+    HWND *want = (HWND *)lp;
+    if (w != want[0]) return TRUE;
+    want[1] = w;
+    return FALSE;
+}
+
 /* The Terminal that shows a console ends: so do the programs on it, as when
  * a Windows console window is closed */
 static void console_window_ends(void)
@@ -129,6 +137,9 @@ static void console_window_ends(void)
     HWND w = 0;
     for (int i = 0; i < 100 && !(w = terminals(NULL, NULL, before, nbefore)); i++) Sleep(100);
     check(w != 0, "the new console has a window with the program's name");
+    HWND want[2] = { w, 0 };
+    EnumWindows(is_it, (LPARAM)want);
+    check(w && want[1] == w, "EnumWindows lists it (another process's window)");
     DWORD pid = 0;
     HANDLE terminal = 0;
     if (w && GetWindowThreadProcessId(w, &pid)) terminal = OpenProcess(0x0001 /* PROCESS_TERMINATE */, FALSE, pid);

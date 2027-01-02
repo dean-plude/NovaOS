@@ -101,6 +101,12 @@ class CorpusTests(unittest.TestCase):
             '[UM] a.exe (PID 7) crashed: fail fast, code 7, at m.dll+0x24c639',
             '[UM]   stack +0008: m.dll+0x1234', '[UM]   stack +0010: a.exe+0x99'])
 
+    def test_log_text_keeps_the_file_alone(self):
+        cmd = r'cmd.exe /c type "C:\P\crash.log"'
+        out = ('C:\\Documents> ' + cmd + '\r\n[UM] Started cmd.exe (PID 9): 4 module(s)\r\n'
+               'Exception: System.InvalidCastException\r\n   at A.B()\r\n\r\nC:\\Documents>\r\n')
+        self.assertEqual(appcorpus.log_text(out, cmd), 'Exception: System.InvalidCastException\n   at A.B()')
+
     def test_webview_requires_install_success(self):
         app = next(a for a in appcorpus.APPS if a.name == 'WebView2')
         self.assertEqual(app.tests[0].store, 'WebView2 Runtime')

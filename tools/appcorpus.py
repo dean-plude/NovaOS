@@ -49,7 +49,7 @@ import argparse, hashlib, io, json, http.server, math, os, re, shutil, socket, s
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from novarun import Nova, ROOT, accel_args
-from selftest import Test, verdict, store_verdict, PANIC, REC_HZ, smap_report
+from selftest import Test, verdict, store_verdict, PANIC, REC_HZ, smap_report, program_lines, thread_dump
 import wavcheck
 from download_cache import DownloadCache
 
@@ -349,38 +349,6 @@ def crash_lines(out, limit=40):
         else:
             on = False
     return keep[-limit:]
-
-
-def program_lines(out):
-    """@out's lines that the programs printed (not the kernel's), for a
-    failure's report: the kernel's lines fill the report's tail, and what
-    the program said last (how far it got) would be cut off"""
-    return [l for l in out.splitlines() if l.strip() and not l.lstrip().startswith('[')]
-
-
-DUMP_HEAD = re.compile(r'\[UM\] (\S+) \(PID (\d+)\):\s*$')
-
-
-def thread_dump(out, exe, limit=24000):
-    """The thread dump of @exe (the program a test timed out in) from @out,
-    the last one it holds, at most @limit characters: the dump of every
-    process fills a report's tail, and the hung program's own threads come
-    first in it, so they would be cut off.  (A .NET program with a pool of
-    worker threads, as HandBrake.Worker.exe, has some forty of them, each
-    with its stack: 6000 characters cut it off halfway.)"""
-    lines, keep, block = out.splitlines(), None, None
-    for l in lines:
-        m = DUMP_HEAD.search(l)
-        if m:
-            block = [l] if m.group(1).lower() == exe.lower()[:31] else None
-            if block is not None:
-                keep = block
-        elif block is not None:
-            if l.startswith('[WM]') or not l.lstrip().startswith('[UM]'):
-                block = None
-            else:
-                block.append(l)
-    return '\n'.join(keep or [])[:limit]
 
 
 def stage_7zip(work, sevenzip):

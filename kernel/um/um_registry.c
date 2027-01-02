@@ -895,6 +895,23 @@ static void defaults(void)
         RegKey *pc = kpath(path, false);
         if (!has_value(pc, "")) kset_sz(pc, "", fw_cls[i][0], 1);
     }
+    /* the Windows Animation Manager (uianimation.dll): its manager, timer,
+     * transition library and transition factory */
+    static const char *const anim_cls[][2] = {
+        { "{4C1FC63A-695C-47E8-A339-1A194BE3D0B8}", "UIAnimationManager" },
+        { "{BFCD4A0C-06B6-4384-B768-0DAA792C380E}", "UIAnimationTimer" },
+        { "{1D6322AD-AA85-4EF5-A828-86D71067D145}", "UIAnimationTransitionLibrary" },
+        { "{8A9B1CDD-FCD7-419C-8B44-42FD17DB1887}", "UIAnimationTransitionFactory" },
+    };
+    for (unsigned i = 0; i < sizeof anim_cls / sizeof anim_cls[0]; i++) {
+        char path[112];
+        ksnprintf(path, sizeof path, "Machine\\SOFTWARE\\Classes\\CLSID\\%s", anim_cls[i][0]);
+        RegKey *c = kpath(path, false);
+        if (!has_value(c, "")) kset_sz(c, "", anim_cls[i][1], 1);
+        ksnprintf(path, sizeof path, "Machine\\SOFTWARE\\Classes\\CLSID\\%s\\InprocServer32", anim_cls[i][0]);
+        RegKey *ip = kpath(path, false);
+        if (!has_value(ip, "")) { kset_sz(ip, "", "uianimation.dll", 1); kset_sz(ip, "ThreadingModel", "Both", 1); }
+    }
     /* the Network List Manager (netprofm.dll's NetworkListManager) */
     RegKey *nlm = kpath("Machine\\SOFTWARE\\Classes\\CLSID\\{DCB00C01-570F-4A9B-8D69-199FDBA5723B}\\InprocServer32", false);
     if (!has_value(nlm, "")) { kset_sz(nlm, "", "netprofm.dll", 1); kset_sz(nlm, "ThreadingModel", "Both", 1); }

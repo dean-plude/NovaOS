@@ -262,7 +262,9 @@ file, not this page ([CONTRIBUTING.md](../CONTRIBUTING.md)).
     plutovg rasteriser), `comctl32`, `comdlg32` (classic and `IFileDialog`
     Open and Save As dialogs), `riched20`/`msftedit` (Rich Edit with RTF, and the windowless Rich Edit's
     `CreateTextServices`, also as `WinUIEdit.dll` for XAML's text boxes),
-    `shell32`, `oleacc`, `uxtheme`, `dwmapi`.
+    `shell32`, `oleacc`, `uxtheme`, `dwmapi`, and the Windows Animation
+    Manager (`uianimation`: variables, storyboards, the standard transitions
+    and a program's own interpolators, and the animation timer; version 1).
   - **COM**: `ole32`/`oleaut32` (in-process and local servers, type
     libraries, calls between processes with the standard marshaler, the
     Windows Runtime's strings and activation, in-process runtime classes

@@ -129,12 +129,14 @@ class App:
     program whose threads a test's "did not finish" failure shows (from
     the dump of every process that Ctrl+Alt+F12 writes to the kernel log),
     when that is not the one the test starts (HandBrake's encoder runs in
-    its worker)."""
+    its worker).  @logs: files the program writes about a failure, such as
+    a crash log (Windows paths), which a failing test prints as "its
+    log"."""
     def __init__(self, name, version, url, dir, tests, unpack='zip', strip=0, extra=(),
                  gui=False, net=False, interact=None, https=False, store=None, processes=False,
                  mic=False, sound=None, runtimes=(), pad=None, mutable=False, online=False, reference=True,
                  close_wait=120, closes=1, close_gap=5, printer=False, ssh=False, bt=False, pop3=False,
-                 dump=None):
+                 dump=None, logs=()):
         self.name, self.version, self.url, self.dir, self.tests = name, version, url, dir, tests
         self.unpack, self.strip, self.extra = unpack, strip, list(extra)
         self.gui, self.net, self.interact = gui, net, interact
@@ -149,6 +151,7 @@ class App:
         self.ssh, self.hostkey = ssh, None
         self.bt = bt
         self.dump = dump
+        self.logs = list(logs)
         self.pop3 = pop3
 
 
@@ -302,6 +305,29 @@ def process_lines(out, width=1500):
     program that opened it (a .NET program's error report, started with
     what went wrong on its command line) would be left out"""
     return [l[:width] for l in out.splitlines() if PROCESS_LINE.search(l)]
+
+
+def log_text(out, command, limit=6000):
+    """What cmd's type showed of a log file in @out, without the kernel's
+    lines ("[UM] ...", "[SCHED] ...") and the @command's echo; the end of it, at most @limit characters"""
+    keep = [l.rstrip() for l in ANSI.sub('', out).splitlines()
+            if l.strip() and not re.match(r'\s*\[[A-Z0-9]+\] ', l) and command not in l
+            and not re.fullmatch(r'\s*[A-Za-z]:\\.*>\s*', l)]
+    return '\n'.join(keep)[-limit:]
+
+
+def log_files(nova, paths):
+    """What the program's own log files (@paths, Windows paths) say, each
+    under a "==== PATH" line, for a failure's report: a .NET program's crash
+    log has the exception and its stack"""
+    told = []
+    for p in paths:
+        cmd = f'cmd.exe /c type "{p}"'
+        out, _ = nova.run(cmd, 60)
+        text = log_text(out, cmd)
+        if text:
+            told.append(f'==== {p}\n{text}')
+    return '\n'.join(told)
 
 
 CRASH_LINE = re.compile(r'\[UM\] .+ \(PID \d+\) crashed: ')
@@ -1282,6 +1308,9 @@ def main():
                     said = program_lines(out)
                     if said:
                         print('    its output:\n      ' + '\n      '.join(said)[-4000:])
+                    told = log_files(nova, getattr(app, 'logs', ())) if not stopped and nova.q.poll() is None else ''
+                    if told:
+                        print('    its log:\n      ' + told.replace('\n', '\n      '))
                     print('    ' + '\n    '.join(failure_lines(out))[-6000:])
                     why = why or f'{t.name}: {w}'
                     break
